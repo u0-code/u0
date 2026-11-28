@@ -23,8 +23,13 @@ use u0ui::{
         MarkGroup,
         badge::{Badge, BadgeSize, BadgeVariant},
         button::{Button as CarbonButton, ButtonSize, ButtonVariant},
+        empty::{
+            Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant,
+            EmptyTitle,
+        },
     },
     icons::{CarbonIcon, Icon as CarbonGlyph},
+    t3::shell::{UpdatePill, UpdateState},
     tokens::ColorRole,
     u0::shell::{FilterItem, FilterMenu, FilterMenuTexts},
 };
@@ -55,31 +60,42 @@ impl Desk {
         let store_banner = self.sidebar_banner(faces);
 
         let body = if projects.is_empty() {
+            let add_desk = cx.entity();
             div()
                 .flex()
                 .flex_col()
                 .flex_1()
                 .min_h(px(0.))
                 .px(px(12.))
-                .py(px(16.))
                 .border_t_1()
                 .border_color(theme::border())
                 .child(
-                    ui::text(faces, crate::tr("No projects yet"))
-                        .text_size(px(crate::style::BODY))
-                        .line_height(px(20.))
-                        .weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(theme::text()),
-                )
-                .child(
-                    ui::text(
-                        faces,
-                        crate::tr("Projects you add show up here, with their threads."),
-                    )
-                    .mt(px(4.))
-                    .text_size(px(crate::style::CAPTION))
-                    .line_height(px(16.))
-                    .text_color(theme::text2()),
+                    Empty::new()
+                        .child(
+                            EmptyHeader::new()
+                                .child(
+                                    EmptyMedia::new().variant(EmptyMediaVariant::Default).child(
+                                        CarbonGlyph::carbon(CarbonIcon::FolderAdd)
+                                            .size_length(px(24.))
+                                            .color(EmptyMediaVariant::Default.icon_color()),
+                                    ),
+                                )
+                                .child(EmptyTitle::new(crate::tr("No projects yet")))
+                                .child(EmptyDescription::new(crate::tr(
+                                    "Projects you add show up here, with their threads.",
+                                ))),
+                        )
+                        .child(
+                            EmptyContent::new().child(
+                                CarbonButton::new("sb-empty-add", crate::tr("Add project"))
+                                    .variant(ButtonVariant::Secondary)
+                                    .size(ButtonSize::Sm)
+                                    .icon(CarbonIcon::FolderAdd)
+                                    .on_click(move |_, window, cx| {
+                                        add_desk.update(cx, |d, cx| d.add_project_page(window, cx));
+                                    }),
+                            ),
+                        ),
                 )
                 .into_any_element()
         } else {
@@ -639,68 +655,42 @@ impl Desk {
                 }))
         });
 
-        let update_btn = match &self.updates.now {
+        let update_pill = match &self.updates.now {
             Updating::Found(found) => Some((
-                CarbonIcon::Upgrade,
+                UpdateState::Available,
+                found.name.clone(),
                 crate::tr_with("Update to %{version}", &[("version", &found.name)]),
-                false,
             )),
-            Updating::Installing(what) => Some((CarbonIcon::Upgrade, what.clone().into(), false)),
-            Updating::Ready => Some((CarbonIcon::Restart, crate::tr("Restart to update"), true)),
+            Updating::Installing(what) => {
+                Some((UpdateState::Installing, String::new(), what.clone().into()))
+            }
+            Updating::Ready => Some((
+                UpdateState::Ready,
+                String::new(),
+                crate::tr("Restart to update"),
+            )),
             Updating::Failed(_) => Some((
-                CarbonIcon::WarningFilled,
+                UpdateState::Error,
+                String::new(),
                 crate::tr("Could not download update"),
-                false,
             )),
             Updating::Idle | Updating::Checking | Updating::Newest => None,
         }
-        .map(|(icon, label, ready)| {
-            div()
-                .id("sb-update")
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(6.))
-                .h(px(28.))
-                .px(px(10.))
-                .cursor_pointer()
-                .when(ready, |d| {
-                    d.bg(theme::role(ColorRole::ButtonPrimary))
-                        .hover(|s| s.bg(theme::role(ColorRole::ButtonPrimaryHover)))
-                        .text_color(theme::role(ColorRole::TextOnColor))
-                })
-                .when(!ready, |d| {
-                    d.hover(|s| s.bg(theme::role(ColorRole::LayerHover01)))
-                        .text_color(theme::text2())
-                })
-                .child(
-                    CarbonGlyph::carbon(icon)
-                        .size_length(px(14.))
-                        .color(if ready {
-                            theme::role(ColorRole::IconOnColor)
-                        } else {
-                            theme::muted()
-                        }),
-                )
-                .child(
-                    ui::text(faces, label)
-                        .text_size(px(crate::style::CAPTION))
-                        .text_color(if ready {
-                            theme::role(ColorRole::TextOnColor)
-                        } else {
-                            theme::text2()
-                        }),
-                )
-                .on_click(
-                    cx.listener(move |this, _, window, cx| match &this.updates.now {
+        .map(|(state, version, label)| {
+            let desk_upd = cx.entity();
+            UpdatePill::new("sb-update", state)
+                .version(version)
+                .label(label)
+                .on_click(move |window, cx| {
+                    desk_upd.update(cx, |this, cx| match &this.updates.now {
                         Updating::Found(_) => this.install_update(cx),
                         Updating::Ready => this.reopen(window, cx),
                         _ => this.open_tab(Tab::About, window, cx),
-                    }),
-                )
+                    });
+                })
         });
 
-        div()
+        let settings_row = div()
             .flex()
             .flex_none()
             .items_center()
@@ -712,36 +702,41 @@ impl Desk {
             .border_color(theme::border())
             .child(
                 div()
-                    .id("sb-settings")
-                    .flex()
+                    .id("sb-settings-wrap")
                     .flex_1()
                     .min_w(px(0.))
-                    .items_center()
-                    .gap(px(12.))
-                    .h(px(32.))
-                    .px(px(4.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme::role(ColorRole::LayerHover01)))
                     .tooltip(ui::tip(crate::keys::hint(cx, "Settings", "settings")))
                     .child(
-                        CarbonGlyph::carbon(CarbonIcon::Settings)
-                            .size_length(px(16.))
-                            .color(theme::role(ColorRole::IconPrimary)),
-                    )
-                    .child(
-                        ui::text(faces, crate::tr("Settings"))
-                            .truncate()
-                            .text_size(px(crate::style::BODY))
-                            .text_color(theme::text()),
-                    )
-                    .on_click(|_, window, cx| {
-                        if let Some(action) = crate::keys::action("settings") {
-                            window.dispatch_action(action, cx);
-                        }
-                    }),
+                        CarbonButton::new("sb-settings", crate::tr("Settings"))
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Sm)
+                            .icon(CarbonIcon::Settings)
+                            .full_width(true)
+                            .tooltip(false)
+                            .on_click(|_, window, cx| {
+                                if let Some(action) = crate::keys::action("settings") {
+                                    window.dispatch_action(action, cx);
+                                }
+                            }),
+                    ),
             )
-            .children(update_btn)
-            .children(pill)
+            .children(pill);
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .when_some(update_pill, |d, u| {
+                d.child(
+                    div()
+                        .px(px(12.))
+                        .py(px(8.))
+                        .border_t_1()
+                        .border_color(theme::border())
+                        .child(u),
+                )
+            })
+            .child(settings_row)
     }
 }
 

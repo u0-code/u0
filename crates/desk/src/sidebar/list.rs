@@ -207,30 +207,6 @@ impl Desk {
         self.side_folded(&Row::Server(host).id(), !now_open, cx);
     }
 
-    fn matches_tags(&self, s: &Session) -> bool {
-        self.tag_filter.is_empty()
-            || self
-                .tag_filter
-                .iter()
-                .all(|wanted| s.meta.tags.iter().any(|t| t == wanted))
-    }
-
-    pub(crate) fn in_project(&self, folder: &Place) -> Vec<&Session> {
-        let mut here: Vec<&Session> = self
-            .sessions
-            .all
-            .iter()
-            .filter(|s| {
-                self.listed_under(&Place::project_of(s)) == *folder
-                    && self.listed_now(s)
-                    && s.meta.flags.settled.is_none()
-                    && s.meta.flags.pinned.is_none()
-            })
-            .collect();
-        here.sort_by(|a, b| self.before(a, b));
-        here
-    }
-
     fn before(&self, a: &Session, b: &Session) -> std::cmp::Ordering {
         match self.settings.sort {
             Sort::Name => a
@@ -298,89 +274,248 @@ impl Desk {
         });
         projects.into_iter().map(|(p, _)| p).collect()
     }
+}
 
-    fn side_items(&self) -> (Vec<TreeItem>, Vec<u64>) {
-        let secs = store::secs(SystemTime::now());
-        let shown = |s: &&Session| {
-            (self.filter.is_empty() || self.filter.contains(&Place::project_of(s)))
-                && self.matches_tags(s)
-        };
+struct ShelfGroup<'a> {
+    shelf: Shelf,
+    open: bool,
+    total: usize,
+    shown: Vec<&'a Session>,
+}
+
+struct ProjectGroup<'a> {
+    folder: Place,
+    name: String,
+    open: bool,
+    counts: FolderCounts,
+    sessions: Vec<&'a Session>,
+    hidden_by_tag: usize,
+}
+
+struct MachineGroup<'a> {
+    host: Host,
+    name: &'a str,
+    up: &'a Up,
+    open: bool,
+    projects: Vec<ProjectGroup<'a>>,
+}
+
+struct SidebarProjection<'a> {
+    pinned: Option<ShelfGroup<'a>>,
+    needs_you: Option<ShelfGroup<'a>>,
+    machines: Vec<MachineGroup<'a>>,
+    multi_machine: bool,
+    hidden_projects: usize,
+    snoozed: Option<ShelfGroup<'a>>,
+    settled: Option<ShelfGroup<'a>>,
+}
+
+struct MachineSlot<'a> {
+    host: Host,
+    name: &'a str,
+    up: &'a Up,
+}
+
+struct SidebarSource<'a, 'b> {
+    sessions: &'a [Session],
+    machines: Vec<MachineSlot<'a>>,
+    ordered_projects: Vec<(Place, String)>,
+    filter: &'b [Place],
+    tag_filter: &'b [String],
+    expanded: &'b std::collections::HashSet<String>,
+    closed: &'b std::collections::HashSet<Place>,
+    settled_shown: usize,
+    secs: u64,
+    listed_under: &'b dyn Fn(&Place) -> Place,
+    listed_now: &'b dyn Fn(&Session) -> bool,
+    on_top: &'b dyn Fn(&Session) -> bool,
+    before: &'b dyn Fn(&Session, &Session) -> std::cmp::Ordering,
+}
+
+fn project_sidebar<'a>(src: &SidebarSource<'a, '_>) -> SidebarProjection<'a> {
+    let matches_tags = |s: &Session| {
+        src.tag_filter.is_empty()
+            || src
+                .tag_filter
+                .iter()
+                .all(|wanted| s.meta.tags.iter().any(|t| t == wanted))
+    };
+    let shown_project = |s: &Session| {
+        src.filter.is_empty()
+            || src
+                .filter
+                .contains(&(src.listed_under)(&Place::project_of(s)))
+    };
+    let shown = |s: &&Session| shown_project(s) && matches_tags(s);
+
+    let mut pinned: Vec<&Session> = src
+        .sessions
+        .iter()
+        .filter(|s| s.meta.flags.pinned.is_some() && s.meta.flags.settled.is_none())
+        .filter(|s| (src.listed_now)(s))
+        .filter(shown)
+        .collect();
+    pinned.sort_by_key(|s| s.meta.flags.pinned);
+    let pinned = (!pinned.is_empty()).then(|| ShelfGroup {
+        shelf: Shelf::Pinned,
+        open: shelf_is_open(src.expanded, Shelf::Pinned),
+        total: pinned.len(),
+        shown: pinned,
+    });
+
+    let mut needs: Vec<&Session> = src
+        .sessions
+        .iter()
+        .filter(|s| {
+            s.meta.flags.pinned.is_none()
+                && s.meta.flags.settled.is_none()
+                && (src.listed_now)(s)
+                && (src.on_top)(s)
+        })
+        .filter(shown)
+        .collect();
+    needs.sort_by_key(|s| lists::used(s));
+    let needs_you = (!needs.is_empty()).then(|| ShelfGroup {
+        shelf: Shelf::NeedsYou,
+        open: shelf_is_open(src.expanded, Shelf::NeedsYou),
+        total: needs.len(),
+        shown: needs,
+    });
+
+    let multi_machine = src.machines.len() > 1;
+    let mut machines = Vec::new();
+    for m in &src.machines {
+        let host_projects: Vec<&(Place, String)> = src
+            .ordered_projects
+            .iter()
+            .filter(|(p, _)| p.host == m.host)
+            .collect();
+        // Skip Host::HERE when it has no visible projects (e.g. filtered to a
+        // remote server), while keeping paired remote servers even at 0 projects.
+        if host_projects.is_empty() && (!multi_machine || m.host == Host::HERE) {
+            continue;
+        }
+        let server_open = !src.expanded.contains(&folded_key(m.host));
+        let mut projects = Vec::with_capacity(host_projects.len());
+        for (folder, name) in host_projects {
+            let mut all_active: Vec<&Session> = src
+                .sessions
+                .iter()
+                .filter(|s| {
+                    (src.listed_under)(&Place::project_of(s)) == *folder
+                        && (src.listed_now)(s)
+                        && s.meta.flags.settled.is_none()
+                        && s.meta.flags.pinned.is_none()
+                })
+                .collect();
+            all_active.sort_by(|a, b| (src.before)(a, b));
+            let counts = folder_counts(&all_active);
+            let unfiltered_len = all_active.iter().filter(|s| !(src.on_top)(s)).count();
+            let sessions: Vec<&Session> = all_active
+                .into_iter()
+                .filter(|s| !(src.on_top)(s) && matches_tags(s))
+                .collect();
+            let hidden_by_tag = unfiltered_len.saturating_sub(sessions.len());
+            projects.push(ProjectGroup {
+                folder: folder.clone(),
+                name: name.clone(),
+                open: !src.closed.contains(folder),
+                counts,
+                sessions,
+                hidden_by_tag,
+            });
+        }
+        machines.push(MachineGroup {
+            host: m.host,
+            name: m.name,
+            up: m.up,
+            open: server_open,
+            projects,
+        });
+    }
+
+    let hidden_projects = src
+        .sessions
+        .iter()
+        .filter(|s| (src.listed_now)(s) && !shown_project(s))
+        .count();
+
+    let mut snoozed_list: Vec<&Session> = src
+        .sessions
+        .iter()
+        .filter(|s| s.parent.is_none() && s.beside.is_none() && !s.meta.flags.archived)
+        .filter(|s| s.meta.flags.snoozed.is_some_and(|t| t > src.secs) && matches_tags(s))
+        .filter(|s| shown_project(s))
+        .collect();
+    snoozed_list.sort_by_key(|s| s.meta.flags.snoozed);
+    let snoozed = (!snoozed_list.is_empty()).then(|| ShelfGroup {
+        shelf: Shelf::Snoozed,
+        open: shelf_is_open(src.expanded, Shelf::Snoozed),
+        total: snoozed_list.len(),
+        shown: snoozed_list,
+    });
+
+    let mut settled_list: Vec<&Session> = src
+        .sessions
+        .iter()
+        .filter(|s| s.meta.flags.settled.is_some() && (src.listed_now)(s) && matches_tags(s))
+        .filter(|s| shown_project(s))
+        .collect();
+    settled_list.sort_by_key(|s| std::cmp::Reverse(s.meta.flags.settled));
+    let most = src.settled_shown.max(SETTLED);
+    let settled = (!settled_list.is_empty()).then(|| ShelfGroup {
+        shelf: Shelf::Settled,
+        open: shelf_is_open(src.expanded, Shelf::Settled),
+        total: settled_list.len(),
+        shown: settled_list.into_iter().take(most).collect(),
+    });
+
+    SidebarProjection {
+        pinned,
+        needs_you,
+        machines,
+        multi_machine,
+        hidden_projects,
+        snoozed,
+        settled,
+    }
+}
+
+impl SidebarProjection<'_> {
+    fn tree_items(&self) -> (Vec<TreeItem>, Vec<u64>) {
         let leaf = |s: &Session| TreeItem::new(Row::Session(s.key).id(), s.meta.title.clone());
         let mut order = Vec::new();
         let mut items = Vec::new();
 
-        let mut pinned: Vec<&Session> = self
-            .sessions
-            .all
-            .iter()
-            .filter(|s| s.meta.flags.pinned.is_some() && s.meta.flags.settled.is_none())
-            .filter(|s| self.listed_now(s))
-            .filter(shown)
-            .collect();
-        pinned.sort_by_key(|s| s.meta.flags.pinned);
-        if !pinned.is_empty() {
-            let open = shelf_is_open(&self.expanded, Shelf::Pinned);
-            if open {
-                order.extend(pinned.iter().map(|s| s.key));
-            }
-            items.push(
-                TreeItem::new(Row::Shelf(Shelf::Pinned).id(), "Pinned")
-                    .expanded(open)
-                    .children(pinned.into_iter().map(leaf)),
-            );
-        }
-
-        let mut needs: Vec<&Session> = self
-            .sessions
-            .all
-            .iter()
-            .filter(|s| {
-                s.meta.flags.pinned.is_none()
-                    && s.meta.flags.settled.is_none()
-                    && self.listed_now(s)
-                    && self.on_top(s)
-            })
-            .filter(shown)
-            .collect();
-        needs.sort_by_key(|s| lists::used(s));
-        if !needs.is_empty() {
-            let open = shelf_is_open(&self.expanded, Shelf::NeedsYou);
-            if open {
-                order.extend(needs.iter().map(|s| s.key));
-            }
-            items.push(
-                TreeItem::new(Row::Shelf(Shelf::NeedsYou).id(), "Needs you")
-                    .expanded(open)
-                    .children(needs.into_iter().map(leaf)),
-            );
-        }
-
-        let projects = self.ordered_projects();
-        let grouped = self.machines.len() > 1;
-        for m in &self.machines {
-            let server_open = !self.expanded.contains(&folded_key(m.host));
-            let mut under = Vec::new();
-            for folder in projects.iter().filter(|p| p.host == m.host) {
-                let sessions: Vec<&Session> = self
-                    .in_project(folder)
-                    .into_iter()
-                    .filter(|s| !self.on_top(s))
-                    .filter(shown)
-                    .collect();
-                let open = !self.closed.contains(folder);
-                if open && (server_open || !grouped) {
-                    order.extend(sessions.iter().map(|s| s.key));
+        for (shelf_opt, title) in [(&self.pinned, "Pinned"), (&self.needs_you, "Needs you")] {
+            if let Some(g) = shelf_opt {
+                if g.open {
+                    order.extend(g.shown.iter().map(|s| s.key));
                 }
-                under.push(
-                    TreeItem::new(Row::Project(folder.clone()).id(), self.project_name(folder))
-                        .expanded(open)
-                        .children(sessions.into_iter().map(leaf)),
+                items.push(
+                    TreeItem::new(Row::Shelf(g.shelf).id(), title)
+                        .expanded(g.open)
+                        .children(g.shown.iter().map(|s| leaf(s))),
                 );
             }
-            if grouped {
+        }
+
+        for m in &self.machines {
+            let mut under = Vec::with_capacity(m.projects.len());
+            for p in &m.projects {
+                if p.open && (m.open || !self.multi_machine) {
+                    order.extend(p.sessions.iter().map(|s| s.key));
+                }
+                under.push(
+                    TreeItem::new(Row::Project(p.folder.clone()).id(), p.name.clone())
+                        .expanded(p.open)
+                        .children(p.sessions.iter().map(|s| leaf(s))),
+                );
+            }
+            if self.multi_machine {
                 items.push(
-                    TreeItem::new(Row::Server(m.host).id(), m.name.clone())
-                        .expanded(server_open)
+                    TreeItem::new(Row::Server(m.host).id(), m.name.to_owned())
+                        .expanded(m.open)
                         .children(under),
                 );
             } else {
@@ -388,46 +523,68 @@ impl Desk {
             }
         }
 
-        let mut snoozed: Vec<&Session> = self
-            .sessions
-            .all
-            .iter()
-            .filter(|s| s.parent.is_none() && s.beside.is_none() && !s.meta.flags.archived)
-            .filter(|s| s.meta.flags.snoozed.is_some_and(|t| t > secs))
-            .filter(shown)
-            .collect();
-        snoozed.sort_by_key(|s| s.meta.flags.snoozed);
-        let mut settled: Vec<&Session> = self
-            .sessions
-            .all
-            .iter()
-            .filter(|s| s.meta.flags.settled.is_some() && self.listed_now(s))
-            .filter(shown)
-            .collect();
-        settled.sort_by_key(|s| std::cmp::Reverse(s.meta.flags.settled));
-        for (shelf, list) in [(Shelf::Snoozed, snoozed), (Shelf::Settled, settled)] {
-            if list.is_empty() {
-                continue;
-            }
-            let open = shelf_is_open(&self.expanded, shelf);
-            let most = match shelf {
-                Shelf::Settled => self.settled_shown.max(SETTLED),
-                _ => usize::MAX,
-            };
-            let mut children: Vec<TreeItem> = list.iter().take(most).map(|s| leaf(s)).collect();
-            if list.len() > most {
+        for g in [&self.snoozed, &self.settled].into_iter().flatten() {
+            let mut children: Vec<TreeItem> = g.shown.iter().map(|s| leaf(s)).collect();
+            if g.total > g.shown.len() {
                 children.push(TreeItem::new(Row::More.id(), "More"));
             }
-            if open {
-                order.extend(list.iter().take(most).map(|s| s.key));
+            if g.open {
+                order.extend(g.shown.iter().map(|s| s.key));
             }
             items.push(
-                TreeItem::new(Row::Shelf(shelf).id(), format!("{shelf:?}"))
-                    .expanded(open)
+                TreeItem::new(Row::Shelf(g.shelf).id(), format!("{:?}", g.shelf))
+                    .expanded(g.open)
                     .children(children),
             );
         }
+
         (items, order)
+    }
+}
+
+impl Desk {
+    fn sidebar_projection(&self, secs: u64) -> SidebarProjection<'_> {
+        let ordered_projects = self
+            .ordered_projects()
+            .into_iter()
+            .map(|p| {
+                let name = self.project_name(&p);
+                (p, name)
+            })
+            .collect();
+        let machines = self
+            .machines
+            .iter()
+            .map(|m| MachineSlot {
+                host: m.host,
+                name: &m.name,
+                up: &m.up,
+            })
+            .collect();
+        let listed_under = |p: &Place| self.listed_under(p);
+        let listed_now = |s: &Session| self.listed_now(s);
+        let on_top = |s: &Session| self.on_top(s);
+        let before = |a: &Session, b: &Session| self.before(a, b);
+        project_sidebar(&SidebarSource {
+            sessions: &self.sessions.all,
+            machines,
+            ordered_projects,
+            filter: &self.filter,
+            tag_filter: &self.tag_filter,
+            expanded: &self.expanded,
+            closed: &self.closed,
+            settled_shown: self.settled_shown,
+            secs,
+            listed_under: &listed_under,
+            listed_now: &listed_now,
+            on_top: &on_top,
+            before: &before,
+        })
+    }
+
+    fn side_items(&self) -> (Vec<TreeItem>, Vec<u64>) {
+        self.sidebar_projection(store::secs(SystemTime::now()))
+            .tree_items()
     }
 
     pub(crate) fn side_list(
@@ -472,9 +629,7 @@ impl Desk {
     ) -> Vec<AnyElement> {
         let desk = cx.entity();
         let now = SystemTime::now();
-        let secs = store::secs(now);
-        let shown_project =
-            |s: &&Session| self.filter.is_empty() || self.filter.contains(&Place::project_of(s));
+        let proj = self.sidebar_projection(store::secs(now));
         let mut groups: Vec<AnyElement> = Vec::new();
         let push_group = |groups: &mut Vec<AnyElement>, tight: bool, group: Div| {
             let mt = if groups.is_empty() {
@@ -487,28 +642,18 @@ impl Desk {
             groups.push(group.mt(px(mt)).flex_none().into_any_element());
         };
 
-        let mut pinned: Vec<&Session> = self
-            .sessions
-            .all
-            .iter()
-            .filter(|s| s.meta.flags.pinned.is_some() && s.meta.flags.settled.is_none())
-            .filter(|s| self.listed_now(s) && self.matches_tags(s))
-            .filter(shown_project)
-            .collect();
-        pinned.sort_by_key(|s| s.meta.flags.pinned);
-        if !pinned.is_empty() {
-            let open = shelf_is_open(&self.expanded, Shelf::Pinned);
+        if let Some(g) = &proj.pinned {
             let d = desk.clone();
             let mut grp = div().flex().flex_col().child(
                 SidebarShelfHeader::new("sb-shelf-pinned", crate::tr("Pinned"))
-                    .count(pinned.len())
-                    .expanded(open)
+                    .count(g.total)
+                    .expanded(g.open)
                     .on_toggle(move |_, cx| {
                         d.update(cx, |this, cx| this.toggle_shelf(Shelf::Pinned, cx));
                     }),
             );
-            if open {
-                for s in pinned {
+            if g.open {
+                for s in &g.shown {
                     let kbd = selected_id == Some(Row::Session(s.key).id().as_ref());
                     grp = grp.child(self.thread_item(faces, s, None, kbd, &desk, cx));
                 }
@@ -516,30 +661,13 @@ impl Desk {
             push_group(&mut groups, false, grp);
         }
 
-        let mut needs: Vec<&Session> = self
-            .sessions
-            .all
-            .iter()
-            .filter(|s| {
-                s.meta.flags.pinned.is_none()
-                    && s.meta.flags.settled.is_none()
-                    && self.listed_now(s)
-                    && self.matches_tags(s)
-                    && self.on_top(s)
-            })
-            .filter(shown_project)
-            .collect();
-        needs.sort_by_key(|s| lists::used(s));
-        if !needs.is_empty() {
-            let open = shelf_is_open(&self.expanded, Shelf::NeedsYou);
-            let mut grp = div().flex().flex_col().child(self.needs_you_header(
-                faces,
-                needs.len(),
-                open,
-                &desk,
-            ));
-            if open {
-                for s in needs {
+        if let Some(g) = &proj.needs_you {
+            let mut grp = div()
+                .flex()
+                .flex_col()
+                .child(self.needs_you_header(faces, g.total, g.open, &desk));
+            if g.open {
+                for s in &g.shown {
                     let why = lists::needs_you_why(s).map(crate::tr).unwrap_or_default();
                     let meta = format!("{} · {why}", self.project_on(&Place::project_of(s)));
                     let kbd = selected_id == Some(Row::Session(s.key).id().as_ref());
@@ -549,42 +677,32 @@ impl Desk {
             push_group(&mut groups, false, grp);
         }
 
-        let projects = self.ordered_projects();
-        let multi_machine = self.machines.len() > 1;
-        for m in &self.machines {
-            let host_projects: Vec<&Place> = projects.iter().filter(|p| p.host == m.host).collect();
-            if host_projects.is_empty() {
-                continue;
-            }
-            let server_open = !self.expanded.contains(&folded_key(m.host));
-            if multi_machine {
-                let server_head =
-                    self.render_server_header(m, host_projects.len(), server_open, &desk);
+        for m in &proj.machines {
+            if proj.multi_machine {
+                let server_head = self.render_server_header(
+                    m.host,
+                    m.name,
+                    m.up,
+                    m.projects.len(),
+                    m.open,
+                    &desk,
+                );
                 push_group(&mut groups, false, server_head);
+                if !m.open {
+                    continue;
+                }
             }
-            if multi_machine && !server_open {
-                continue;
-            }
-            for folder in host_projects {
-                let all_active = self.in_project(folder);
-                let counts = folder_counts(&all_active);
-                let unfiltered_len = all_active.iter().filter(|s| !self.on_top(s)).count();
-                let visible: Vec<&Session> = all_active
-                    .into_iter()
-                    .filter(|s| !self.on_top(s) && self.matches_tags(s))
-                    .collect();
-                let hidden_by_tag = unfiltered_len.saturating_sub(visible.len());
-                let open = !self.closed.contains(folder);
+            for p in &m.projects {
                 let mut grp = div()
                     .flex()
                     .flex_col()
-                    .child(self.project_header(faces, folder, counts, open, &desk, cx));
-                if open {
-                    for s in visible {
+                    .child(self.project_header(faces, &p.folder, p.counts, p.open, &desk, cx));
+                if p.open {
+                    for s in &p.sessions {
                         let kbd = selected_id == Some(Row::Session(s.key).id().as_ref());
                         grp = grp.child(self.thread_item(faces, s, None, kbd, &desk, cx));
                     }
-                    if !self.tag_filter.is_empty() && hidden_by_tag > 0 {
+                    if !self.tag_filter.is_empty() && p.hidden_by_tag > 0 {
                         let tags_str = self
                             .tag_filter
                             .iter()
@@ -596,8 +714,8 @@ impl Desk {
                             div()
                                 .id(SharedString::from(format!(
                                     "hidden-tags-{}-{}",
-                                    folder.host.0,
-                                    folder.folder.display()
+                                    p.folder.host.0,
+                                    p.folder.folder.display()
                                 )))
                                 .flex()
                                 .items_center()
@@ -616,7 +734,7 @@ impl Desk {
                                             "{} · {}",
                                             crate::tr_with(
                                                 "%{n} more hidden by %{tags}",
-                                                &[("n", &hidden_by_tag), ("tags", &tags_str)],
+                                                &[("n", &p.hidden_by_tag), ("tags", &tags_str)],
                                             ),
                                             crate::tr("Clear")
                                         ),
@@ -632,10 +750,7 @@ impl Desk {
         }
 
         // What the Projects filter keeps out is said, with the way to see it.
-        let hidden = (self.sessions.all.iter())
-            .filter(|s| self.listed_now(s) && !shown_project(s))
-            .count();
-        if hidden > 0 {
+        if proj.hidden_projects > 0 {
             let clear = desk.clone();
             push_group(
                 &mut groups,
@@ -661,7 +776,7 @@ impl Desk {
                                     "{} · {}",
                                     crate::tr_with(
                                         "%{n} in other projects hidden",
-                                        &[("n", &hidden)]
+                                        &[("n", &proj.hidden_projects)]
                                     ),
                                     crate::tr("Clear")
                                 ),
@@ -673,53 +788,17 @@ impl Desk {
             );
         }
 
-        if self.machines.len() > 1 {
-            let mut mach = div().flex().flex_col();
-            for m in self.machines.iter().skip(1) {
-                mach = mach.child(self.other_mac_row(faces, m, &desk));
-            }
-            push_group(&mut groups, false, mach);
-        }
-
-        let mut snoozed: Vec<&Session> = self
-            .sessions
-            .all
-            .iter()
-            .filter(|s| s.parent.is_none() && s.beside.is_none() && !s.meta.flags.archived)
-            .filter(|s| s.meta.flags.snoozed.is_some_and(|t| t > secs) && self.matches_tags(s))
-            .filter(shown_project)
-            .collect();
-        snoozed.sort_by_key(|s| s.meta.flags.snoozed);
-        let mut settled: Vec<&Session> = self
-            .sessions
-            .all
-            .iter()
-            .filter(|s| {
-                s.meta.flags.settled.is_some() && self.listed_now(s) && self.matches_tags(s)
-            })
-            .filter(shown_project)
-            .collect();
-        settled.sort_by_key(|s| std::cmp::Reverse(s.meta.flags.settled));
-
         let mut prev_shelf = false;
-        for (shelf, list) in [(Shelf::Snoozed, snoozed), (Shelf::Settled, settled)] {
-            if list.is_empty() {
-                continue;
-            }
-            let open = shelf_is_open(&self.expanded, shelf);
-            let total = list.len();
-            let most = match shelf {
-                Shelf::Settled => self.settled_shown.max(SETTLED),
-                _ => usize::MAX,
-            };
-            let label = crate::tr(match shelf {
+        for g in [&proj.snoozed, &proj.settled].into_iter().flatten() {
+            let kind = g.shelf;
+            let label = crate::tr(match kind {
                 Shelf::Snoozed => "Snoozed",
                 _ => "Settled",
             });
             let toggle_desk = desk.clone();
             let drop_desk = desk.clone();
             let mut grp = div()
-                .id(SharedString::from(format!("shelf-wrap-{shelf:?}")))
+                .id(SharedString::from(format!("shelf-wrap-{kind:?}")))
                 .flex()
                 .flex_col()
                 .drag_over::<Dragged>(|st, _, _, _| {
@@ -727,22 +806,22 @@ impl Desk {
                         .shadow(drop_frame())
                 })
                 .on_drop(move |d: &Dragged, _, cx| {
-                    drop_desk.update(cx, |this, cx| this.dropped(d.key, &Row::Shelf(shelf), cx));
+                    drop_desk.update(cx, |this, cx| this.dropped(d.key, &Row::Shelf(kind), cx));
                 })
                 .child(
                     SidebarShelfHeader::new(
-                        SharedString::from(format!("sb-shelf-{shelf:?}")),
+                        SharedString::from(format!("sb-shelf-{kind:?}")),
                         label,
                     )
-                    .count(total)
-                    .expanded(open)
+                    .count(g.total)
+                    .expanded(g.open)
                     .on_toggle(move |_, cx| {
-                        toggle_desk.update(cx, |this, cx| this.toggle_shelf(shelf, cx));
+                        toggle_desk.update(cx, |this, cx| this.toggle_shelf(kind, cx));
                     }),
                 );
-            if open {
-                for s in list.iter().take(most) {
-                    let meta = (shelf == Shelf::Snoozed)
+            if g.open {
+                for s in &g.shown {
+                    let meta = (kind == Shelf::Snoozed)
                         .then(|| {
                             s.meta
                                 .flags
@@ -753,8 +832,8 @@ impl Desk {
                     let kbd = selected_id == Some(Row::Session(s.key).id().as_ref());
                     grp = grp.child(self.thread_item(faces, s, meta, kbd, &desk, cx));
                 }
-                if total > most {
-                    let rest = (total - most).min(SETTLED_MORE);
+                if g.total > g.shown.len() {
+                    let rest = (g.total - g.shown.len()).min(SETTLED_MORE);
                     let more_desk = desk.clone();
                     grp = grp.child(
                         div()
@@ -831,13 +910,15 @@ impl Desk {
 
     fn render_server_header(
         &self,
-        m: &crate::hub::Machine,
+        host: Host,
+        name: &str,
+        up: &Up,
         project_count: usize,
         open: bool,
         desk: &Entity<Self>,
     ) -> Div {
         let _ = self;
-        let (state, label, why) = match &m.up {
+        let (state, label, why) = match up {
             Up::On => (ServerState::Online, crate::tr("Online"), None),
             Up::Reaching => (ServerState::Reaching, crate::tr("Reaching"), None),
             Up::Lost(w) => (ServerState::Offline, crate::tr("Offline"), Some(w.clone())),
@@ -847,12 +928,11 @@ impl Desk {
                 Some(w.clone()),
             ),
         };
-        let host = m.host;
         let (toggle_desk, reach_desk, menu_desk) = (desk.clone(), desk.clone(), desk.clone());
         let id_str = Row::Server(host).id();
         let mut header = ServerHeader::new(
             SharedString::from(format!("sb-server-{}", host.0)),
-            m.name.to_uppercase(),
+            name.to_uppercase(),
         )
         .kind(if host == Host::HERE {
             MachineKind::Laptop
@@ -861,7 +941,6 @@ impl Desk {
         })
         .state(state)
         .state_label(label)
-        .count(project_count)
         .expanded(open)
         .reach_label(crate::tr("Reach it again"))
         .on_toggle(move |_, cx| {
@@ -870,6 +949,9 @@ impl Desk {
         .on_reach(move |_, cx| {
             reach_desk.update(cx, |d, cx| d.reach_again(host, cx));
         });
+        if project_count > 0 {
+            header = header.count(project_count);
+        }
         if host == Host::HERE {
             header = header.version(env!("CARGO_PKG_VERSION"));
         }
@@ -879,119 +961,6 @@ impl Desk {
         div().child(div().child(header).context_menu(move |menu, window, cx| {
             Desk::side_menu(&menu_desk, &id_str, menu, window, cx)
         }))
-    }
-
-    fn other_mac_row(&self, faces: &Faces, m: &crate::hub::Machine, desk: &Entity<Self>) -> Div {
-        let _ = self;
-        let (dot, word, show_reach) = match &m.up {
-            Up::On => (
-                div()
-                    .size(px(8.))
-                    .rounded_full()
-                    .bg(theme::role(ColorRole::SupportSuccess)),
-                crate::tr("Here"),
-                false,
-            ),
-            Up::Reaching => (
-                div()
-                    .size(px(8.))
-                    .rounded_full()
-                    .border(px(1.5))
-                    .border_color(theme::role(ColorRole::SupportWarning)),
-                crate::tr("Reaching"),
-                false,
-            ),
-            Up::Lost(_) => (
-                div()
-                    .size(px(8.))
-                    .rounded_full()
-                    .border(px(1.5))
-                    .border_color(theme::muted()),
-                crate::tr("Offline"),
-                false,
-            ),
-            Up::Refused(_) => (
-                div()
-                    .size(px(8.))
-                    .rounded_full()
-                    .bg(theme::role(ColorRole::SupportError)),
-                crate::tr("Turned away"),
-                true,
-            ),
-        };
-        let host = m.host;
-        let (menu_desk, reach_desk, toggle_desk) = (desk.clone(), desk.clone(), desk.clone());
-        let id_str = Row::Server(host).id();
-        div()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .id(SharedString::from(format!("sb-mrow-{}", host.0)))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .h(px(28.))
-                    .px(px(12.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme::role(ColorRole::LayerHover01)))
-                    .on_click(move |_, _, cx| {
-                        toggle_desk.update(cx, |d, cx| d.toggle_server_open(host, cx));
-                    })
-                    .child(
-                        CarbonGlyph::carbon(CarbonIcon::ChevronRight)
-                            .size_length(px(16.))
-                            .color(theme::muted()),
-                    )
-                    .child(ui::icon("server", 16.).text_color(theme::muted()))
-                    .child(
-                        ui::text(faces, m.name.to_uppercase())
-                            .flex_1()
-                            .min_w(px(96.))
-                            .truncate()
-                            .text_size(px(crate::style::CAPTION))
-                            .weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(theme::text2()),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(dot)
-                            .child(
-                                ui::text(faces, word)
-                                    .text_size(px(crate::style::CAPTION))
-                                    .text_color(theme::text2()),
-                            ),
-                    )
-                    .context_menu(move |menu, window, cx| {
-                        Desk::side_menu(&menu_desk, &id_str, menu, window, cx)
-                    }),
-            )
-            .when(show_reach, |d| {
-                let reach_label = crate::tr_with("Reach %{name} again", &[("name", &m.name)]);
-                d.child(
-                    div()
-                        .id(SharedString::from(format!("sb-mreach-{}", host.0)))
-                        .flex()
-                        .items_center()
-                        .h(px(24.))
-                        .pl(px(60.))
-                        .pr(px(12.))
-                        .cursor_pointer()
-                        .on_click(move |_, _, cx| {
-                            reach_desk.update(cx, |d, cx| d.reach_again(host, cx));
-                        })
-                        .child(
-                            ui::text(faces, reach_label)
-                                .truncate()
-                                .text_size(px(crate::style::CAPTION))
-                                .text_color(theme::link()),
-                        ),
-                )
-            })
     }
 
     fn project_header(
@@ -1570,9 +1539,7 @@ impl Desk {
         }
         let (ix, row, is_folder, is_open, len) = {
             let tree = self.side.read(cx);
-            let len = (0..usize::MAX)
-                .take_while(|i| tree.entry(*i).is_some())
-                .count();
+            let len = tree_len(tree);
             let ix = tree.selected_index();
             let entry = tree.selected_entry();
             let row = entry.and_then(|e| Row::of(&e.item().id));
@@ -1704,6 +1671,26 @@ impl Desk {
             }])
             .child(Input::new(&self.rename).appearance(false).xsmall())
     }
+}
+
+fn tree_len(tree: &TreeState) -> usize {
+    if tree.entry(0).is_none() {
+        return 0;
+    }
+    let mut hi = 1usize;
+    while hi < usize::MAX && tree.entry(hi).is_some() {
+        hi = hi.saturating_mul(2);
+    }
+    let mut lo = hi / 2;
+    while lo + 1 < hi {
+        let mid = lo + (hi - lo) / 2;
+        if tree.entry(mid).is_some() {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    lo + 1
 }
 
 fn folder_counts(sessions: &[&Session]) -> FolderCounts {
@@ -1881,5 +1868,94 @@ mod tests {
         assert_eq!(ago(300), "5m");
         assert_eq!(ago(3 * 3600), "3h");
         assert_eq!(ago(2 * 86_400), "2d");
+    }
+
+    #[test]
+    fn side_items_and_grouped_projection_agree_across_shelves_machines_and_tags() {
+        use std::collections::HashSet;
+
+        let local = Place::new(Host::HERE, "/local/app");
+        let remote = Place::new(Host(1), "/remote/api");
+
+        let mut pinned = Session::new(1, "codex", "/local/app".into());
+        pinned.items.push(Item::You("hi".into()));
+        pinned.meta.flags.pinned = Some(1);
+        pinned.meta.tags = vec!["rust".into()];
+
+        let mut needs = Session::new(2, "codex", "/local/app".into());
+        needs.items.push(Item::You("hi".into()));
+        needs.state = State::SignIn;
+        needs.meta.tags = vec!["rust".into()];
+
+        let mut local_kept = Session::new(3, "codex", "/local/app".into());
+        local_kept.items.push(Item::You("hi".into()));
+        local_kept.meta.tags = vec!["rust".into()];
+
+        let mut local_filtered = Session::new(4, "codex", "/local/app".into());
+        local_filtered.items.push(Item::You("hi".into()));
+
+        let mut remote_kept = Session::new(5, "codex", "/remote/api".into());
+        remote_kept.host = Host(1);
+        remote_kept.items.push(Item::You("hi".into()));
+        remote_kept.meta.tags = vec!["rust".into()];
+
+        let sessions = vec![pinned, needs, local_kept, local_filtered, remote_kept];
+        let tag_filter = vec!["rust".to_owned()];
+        let expanded = HashSet::new();
+        let closed = HashSet::new();
+        let listed_under = |p: &Place| p.clone();
+        let listed_now = |_: &Session| true;
+        let on_top = |s: &Session| lists::needs_you_why(s).is_some();
+        let before = |a: &Session, b: &Session| a.key.cmp(&b.key);
+
+        let lost = Up::Lost("sleeping".into());
+        let proj = project_sidebar(&SidebarSource {
+            sessions: &sessions,
+            machines: vec![
+                MachineSlot {
+                    host: Host::HERE,
+                    name: "This Mac",
+                    up: &Up::On,
+                },
+                MachineSlot {
+                    host: Host(1),
+                    name: "build-box",
+                    up: &Up::On,
+                },
+                MachineSlot {
+                    host: Host(2),
+                    name: "empty-mac",
+                    up: &lost,
+                },
+            ],
+            ordered_projects: vec![(local, "app".into()), (remote, "api".into())],
+            filter: &[],
+            tag_filter: &tag_filter,
+            expanded: &expanded,
+            closed: &closed,
+            settled_shown: SETTLED,
+            secs: 0,
+            listed_under: &listed_under,
+            listed_now: &listed_now,
+            on_top: &on_top,
+            before: &before,
+        });
+
+        // Each paired remote machine appears once: with projects AND at 0 projects.
+        let hosts: Vec<Host> = proj.machines.iter().map(|m| m.host).collect();
+        assert_eq!(hosts, vec![Host::HERE, Host(1), Host(2)]);
+        assert_eq!(proj.machines[1].projects.len(), 1);
+        assert_eq!(proj.machines[2].projects.len(), 0);
+        // Tag filter hides `local_filtered` (key 4) while counting it as hidden_by_tag.
+        assert_eq!(proj.machines[0].projects[0].hidden_by_tag, 1);
+
+        let (tree, order) = proj.tree_items();
+        assert_eq!(order, vec![1, 2, 3, 5]);
+        let tree_ids: Vec<&str> = tree.iter().map(|i| i.id.as_ref()).collect();
+        assert_eq!(tree_ids, vec!["h:pinned", "h:needs", "m:0", "m:1", "m:2"]);
+        // Server m:1 has project /remote/api once with session 5; m:2 has 0 projects.
+        assert_eq!(tree[3].children.len(), 1);
+        assert_eq!(tree[3].children[0].children.len(), 1);
+        assert_eq!(tree[4].children.len(), 0);
     }
 }
