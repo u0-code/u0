@@ -366,8 +366,6 @@ pub struct Desk {
     pub viewer: Viewer,
     /// The PRs and Issues pages.
     pub forge: forge::Forge,
-    /// How far the column's tabs are scrolled, to bring one opened into view.
-    pub tab_scroll: gpui::ScrollHandle,
     pub output_scroll: gpui::UniformListScrollHandle,
     /// gpui-kit's view of each edit opened in the thread, by its card.
     pub edits: std::cell::RefCell<HashMap<String, Entity<gpui::component::diff::DiffState>>>,
@@ -713,7 +711,6 @@ impl Desk {
             web: crate::aside::Web::default(),
             viewer: Viewer::new(window, cx),
             forge: forge::Forge::new(&settings::home(), window, cx),
-            tab_scroll: gpui::ScrollHandle::new(),
             output_scroll: gpui::UniformListScrollHandle::new(),
             edits: std::cell::RefCell::default(),
             registry_read: None,

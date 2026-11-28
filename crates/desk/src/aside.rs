@@ -25,12 +25,11 @@ pub use tabs::{Column, Surface};
 use std::rc::Rc;
 
 use agent_client_protocol::v1::schema::{
-    SessionConfigOptionCategory, ToolCallContent, ToolCallStatus,
+    PlanEntryStatus, SessionConfigOptionCategory, ToolCallContent, ToolCallStatus,
 };
 use gpui::component::InteractiveElementExt as _;
 use gpui::component::{
     Sizable as _,
-    button::Button as KitButton,
     input::Input,
     list::ListItem,
     menu::PopupMenu,
@@ -40,14 +39,20 @@ use gpui::component::{
 };
 use gpui::{Context, Div, Entity, SharedString, div, prelude::*, px};
 use u0ui::{
-    components::{Button, ButtonSize, ButtonVariant},
+    components::{Button, ButtonSize, ButtonVariant, Empty, EmptyDescription, EmptyHeader},
     icons::{CarbonIcon, Icon},
-    t3::review::{
-        ContextMeter, IssueState, PullRequestState, ThreadDetailsSection, thread::meter_percent,
+    t3::{
+        review::{
+            ContextMeter, IssueState, PullRequestState, ThreadDetailsSection, thread::meter_percent,
+        },
+        timeline::{SubagentRow, SubagentStatus, SubagentTexts},
     },
     tokens::{ColorRole, TypeStyle},
     typography::TypeStyled as _,
-    u0::panels::{LinkedItem, LinkedItemsSection, LinkedItemsTexts},
+    u0::{
+        panels::{LinkedItem, LinkedItemsSection, LinkedItemsTexts},
+        thread::{PlanChecklist, PlanChecklistTexts, PlanItem, PlanStatus},
+    },
 };
 
 use crate::{
@@ -55,8 +60,7 @@ use crate::{
     fonts::Faces,
     session::{Item, Session, State},
     settings::Detail,
-    theme,
-    thread::{self, drawn},
+    theme, thread,
     ui::{self, Weight},
     usage::Use,
     when,
@@ -184,11 +188,8 @@ fn frow() -> Div {
         .text_size(px(crate::style::LABEL))
 }
 
-fn empty(faces: &Faces, text: impl Into<SharedString>) -> Div {
-    ui::text(faces, text)
-        .text_size(px(crate::style::CAPTION))
-        .line_height(px(18.))
-        .text_color(theme::role(ColorRole::TextSecondary))
+pub(super) fn empty(text: impl Into<SharedString>) -> Empty {
+    Empty::new().child(EmptyHeader::new().child(EmptyDescription::new(text)))
 }
 
 /// One `.dt` definition row (`96px` key in `text-secondary`, value in `text-primary`).
@@ -236,7 +237,7 @@ impl Desk {
             .flex()
             .flex_col()
             .children(inspecting)
-            .child(self.strip(faces, s, cx));
+            .child(self.strip(s, cx));
         let scrolled = |body: Div| {
             div()
                 .id("aside")
@@ -258,12 +259,9 @@ impl Desk {
                 scrolled(self.pull_request(faces, s, cx).unwrap_or_else(|| {
                     section(faces, crate::tr("Pull request"), None)
                         .border_b_0()
-                        .child(empty(
-                            faces,
-                            crate::tr(
-                                "None for this branch yet: commit, push and open one from the Diff tab.",
-                            ),
-                        ))
+                        .child(empty(crate::tr(
+                            "None for this branch yet: commit, push and open one from the Diff tab.",
+                        )))
                 }))
                 .into_any_element()
             }
@@ -318,7 +316,7 @@ impl Desk {
             .when(shown(Detail::Linked), |d| {
                 d.child(Self::linked_items(s, cx))
             })
-            .when(shown(Detail::Plan), |d| d.child(Self::plan(faces, s)))
+            .when(shown(Detail::Plan), |d| d.child(Self::plan(s)))
             .when(shown(Detail::Background), |d| {
                 d.children(self.background(faces, s, cx))
             })
@@ -508,10 +506,9 @@ impl Desk {
             kin.push((word, o));
         }
         if kin.is_empty() {
-            return section.child(empty(
-                faces,
-                crate::tr("Branches, subagents and side chats of this thread."),
-            ));
+            return section.child(empty(crate::tr(
+                "Branches, subagents and side chats of this thread.",
+            )));
         }
         let count = kin.len();
         let mut list = div().flex().flex_col();
@@ -614,34 +611,44 @@ impl Desk {
                 .mx(px(-6.))
                 .hover(|st| st.bg(theme::role(ColorRole::LayerHover01)))
         };
-        let title = |text: &str| {
-            ui::one_line(ui::text(faces, text.to_owned()).text_size(px(crate::style::LABEL)))
-                .flex_1()
-                .min_w(px(0.))
+        let sub_texts = SubagentTexts {
+            open: crate::tr("Open chat"),
+            stop: crate::tr("Stop it"),
+            label: Rc::new(|st| {
+                crate::tr(match st {
+                    SubagentStatus::Running => "Running",
+                    SubagentStatus::Queued => "Queued",
+                    SubagentStatus::Waiting => "Needs you",
+                    SubagentStatus::Idle => "Idle",
+                    SubagentStatus::Completed => "Done",
+                    SubagentStatus::Failed => "Failed",
+                    SubagentStatus::Stopped => "Stopped",
+                })
+            }),
         };
-        let stop =
-            |id: SharedString| ui::icon_button(id, "square", crate::tr("Stop it")).size(px(20.));
         let sub_row = |c: &Session, cx: &mut Context<Self>| {
             let key = c.key;
-            row_of(SharedString::from(format!("bg-sub-{key}")))
-                .cursor_pointer()
-                .when(key == s.key, |d| d.bg(theme::role(ColorRole::LayerHover01)))
-                .child(crate::thread::subagent::mark(c))
-                .child(title(&c.meta.title))
-                .children(c.sub.time().map(|t| fine(faces, t)))
-                .when(c.sub.working() && c.sub.stoppable, |d| {
-                    d.child(
-                        stop(SharedString::from(format!("bg-sub-stop-{key}"))).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.stop_sub(key, cx);
-                            }),
-                        ),
-                    )
-                })
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.show(key, window, cx);
-                }))
+            let desk = cx.entity();
+            let d_stop = desk.clone();
+            let mut row = SubagentRow::new(
+                SharedString::from(format!("bg-sub-{key}")),
+                self.name_of(&c.meta.agent),
+                c.meta.title.clone(),
+            )
+            .status(crate::thread::subagent::status(c))
+            .texts(sub_texts.clone())
+            .on_open(move |window, cx| {
+                desk.update(cx, |this, cx| this.show(key, window, cx));
+            });
+            if let Some(took) = c.sub.took() {
+                row = row.elapsed(took.as_secs());
+            }
+            if c.sub.working() && c.sub.stoppable {
+                row = row.on_stop(move |_, cx| {
+                    d_stop.update(cx, |this, cx| this.stop_sub(key, cx));
+                });
+            }
+            row
         };
         let mut list = div().flex().flex_col();
         for c in kids.iter().filter(|c| c.sub.needs_you) {
@@ -778,17 +785,42 @@ impl Desk {
         )
     }
 
-    fn plan(faces: &Faces, s: &Session) -> ThreadDetailsSection {
+    fn plan(s: &Session) -> ThreadDetailsSection {
         let Some(plan) = s.plan.as_ref().filter(|p| !p.entries.is_empty()) else {
             return ThreadDetailsSection::new("det-plan", crate::tr(Detail::Plan.head()))
                 .default_open(false)
-                .child(empty(faces, crate::tr("Shown when the agent makes one.")));
+                .child(empty(crate::tr("Shown when the agent makes one.")));
         };
-        let steps = thread::plan_steps(plan);
+        let items: Vec<PlanItem> = plan
+            .entries
+            .iter()
+            .map(|e| {
+                let status = match e.status {
+                    PlanEntryStatus::Completed => PlanStatus::Done,
+                    PlanEntryStatus::InProgress => PlanStatus::InProgress,
+                    _ => PlanStatus::Pending,
+                };
+                PlanItem::new(e.content.clone(), status)
+            })
+            .collect();
+        let count = items.len();
+        let texts = PlanChecklistTexts {
+            progress: Rc::new(|done, all| {
+                crate::tr_with("%{done} of %{all} done", &[("done", &done), ("all", &all)])
+            }),
+            ..PlanChecklistTexts::default()
+        };
         ThreadDetailsSection::new("det-plan", crate::tr(Detail::Plan.head()))
-            .count(steps.len())
+            .count(count)
             .default_open(false)
-            .child(drawn::plan(faces, &steps))
+            .child(
+                PlanChecklist::new(
+                    SharedString::from(format!("det-plan-list-{}", s.key)),
+                    crate::tr(Detail::Plan.head()),
+                )
+                .items(items)
+                .texts(texts),
+            )
     }
 
     /// Dev servers in `Details` (`ThreadDetailsSection`).
@@ -853,7 +885,7 @@ impl Desk {
         if commands.is_empty() {
             return ThreadDetailsSection::new("det-terminals", crate::tr(Detail::Terminals.head()))
                 .default_open(false)
-                .child(empty(faces, crate::tr("Commands the agent runs, live.")));
+                .child(empty(crate::tr("Commands the agent runs, live.")));
         }
         let running = commands
             .iter()
@@ -885,7 +917,7 @@ impl Desk {
                 fine(faces, t.running().map(when::took).unwrap_or_default())
                     .text_color(theme::role(ColorRole::LinkPrimary))
             } else if failed {
-                fine(faces, "failed").text_color(theme::role(ColorRole::SupportError))
+                fine(faces, crate::tr("failed")).text_color(theme::role(ColorRole::SupportError))
             } else {
                 fine(faces, t.took_said().map(when::took).unwrap_or_default())
             };
@@ -1138,19 +1170,4 @@ impl Desk {
             .children(meter)
             .child(dl)
     }
-}
-
-/// A button that does a git action with the commit message typed.
-fn git_button(
-    id: &'static str,
-    label: &'static str,
-    weight: Weight,
-    cx: &mut Context<Desk>,
-    make: fn(String) -> crate::repo::GitAction,
-) -> KitButton {
-    ui::button(id, crate::tr(label), weight).on_click(cx.listener(move |this, _, _, cx| {
-        let message = this.commit_message(cx);
-        this.review.committing = false;
-        this.git_action(make(message), cx);
-    }))
 }

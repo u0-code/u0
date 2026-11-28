@@ -16,22 +16,21 @@ use gpui::component::scroll::ScrollableElement as _;
 use gpui::{Context, Div, FontWeight, SharedString, div, prelude::*, px};
 use u0ui::{
     components::{
-        Button, ButtonSize, ButtonVariant, Checkbox, MenuItem, Textarea, ToggleGroup,
-        ToggleGroupItem, Tooltip, toggle::ToggleSize,
+        Button, ButtonSize, ButtonVariant, Checkbox, MenuItem, ToggleGroup, ToggleGroupItem,
+        alert::AlertVariant, toggle::ToggleSize,
     },
     icons::{CarbonIcon, Icon},
     t3::{
-        review::{DiffFileTree, DiffStat, TreeFile},
+        review::DiffStat,
         shell::{Crumb, IconMenu, WorkspaceBreadcrumb},
     },
-    theme::LayerLevel,
     tokens::{ColorRole, TypeStyle},
     typography::TypeStyled as _,
-    u0::panels::{CommitGraph, CommitRow, StashRow, StashRowTexts, git::check_box},
+    u0::panels::{CommitGraph, CommitRow, StashRow, StashRowTexts},
 };
 
 use super::{
-    diff::{file_status_of, files_of, is_test},
+    diff::{files_of, is_test},
     empty,
 };
 use crate::{
@@ -39,7 +38,7 @@ use crate::{
     fonts::Faces,
     git::Scope,
     repo::GitAction,
-    session::{Item, Session, State},
+    session::{Item, Session},
     theme, ui,
 };
 
@@ -95,7 +94,7 @@ impl Desk {
         let header = self.review_header(faces, s, cx);
         let subbar = self.review_subbar(faces, s, cx);
         let left_rail = self.review_left_rail(faces, s, cx);
-        let center_diff = self.review_center_diff(faces, s, cx);
+        let center_diff = self.review_center_diff(s, cx);
         let right_rail = self.review_commit_rail(faces, s, cx);
 
         div()
@@ -392,40 +391,8 @@ impl Desk {
             .iter()
             .filter(|f| s.git.viewed.contains(&f.path))
             .count();
-        let tree_files: Vec<TreeFile> = files
-            .iter()
-            .filter(|f| !(self.settings.hide_test_files && is_test(&f.path)))
-            .map(|f| {
-                TreeFile::new(f.path.clone(), file_status_of(f), f.added, f.gone)
-                    .viewed(s.git.viewed.contains(&f.path))
-            })
-            .collect();
-        let selected_file = self
-            .review
-            .selected_file
-            .clone()
-            .filter(|sel| tree_files.iter().any(|f| f.path.as_ref() == sel.as_str()))
-            .or_else(|| tree_files.first().map(|f| f.path.to_string()))
-            .map(SharedString::from);
-
         let desk = cx.entity();
-        let diff_state = self.review.diff.clone();
-        let d_select = desk.clone();
-        let file_tree = DiffFileTree::new("rc-file-tree")
-            .files(tree_files)
-            .selected(selected_file)
-            .viewed_label(crate::tr("Viewed"))
-            .on_select(move |path, _, cx| {
-                let path_str = path.to_string();
-                d_select.update(cx, |this, cx| {
-                    this.review.selected_file = Some(path_str.clone());
-                    cx.notify();
-                });
-                diff_state.update(cx, |st, cx| {
-                    st.set_file_collapsed(&path_str, false, cx);
-                    st.scroll_to_file(&path_str, cx);
-                });
-            });
+        let file_tree = self.diff_file_tree("rc-file-tree", s, cx);
 
         let mut rail = div()
             .flex()
@@ -594,7 +561,7 @@ impl Desk {
 
     /// Center column: syntax-highlighted `Diff` with `Viewed` checkboxes and
     /// inline pending review comment cards.
-    fn review_center_diff(&self, faces: &Faces, s: &Session, cx: &mut Context<Self>) -> Div {
+    fn review_center_diff(&self, s: &Session, cx: &mut Context<Self>) -> Div {
         let files = files_of(s, &self.review.scope);
         let reading = matches!(
             self.review.scope,
@@ -609,17 +576,17 @@ impl Desk {
         let content = if reading {
             div()
                 .flex_1()
-                .p(px(24.))
-                .child(empty(faces, crate::tr("Reading git…")))
+                .px(px(24.))
+                .child(empty(crate::tr("Reading git…")))
         } else if shown == 0 {
-            div().flex_1().p(px(24.)).child(empty(
-                faces,
-                if s.git_dir().is_some() {
+            div()
+                .flex_1()
+                .px(px(24.))
+                .child(empty(if s.git_dir().is_some() {
                     crate::tr("Nothing changed here.")
                 } else {
                     crate::tr("Files the agent changes show here.")
-                },
-            ))
+                }))
         } else {
             div()
                 .flex_1()
@@ -639,11 +606,10 @@ impl Desk {
             .child(content)
     }
 
-    /// 400px right `Commit` rail: pending comments card + staged files, commit
-    /// message `Textarea`, unsent-comments warning, `Commit N files` & `Commit & push`.
+    /// 400px right `Commit` rail: pending comments card, unsent-comments
+    /// warning, and `CommitComposer`.
     fn review_commit_rail(&self, faces: &Faces, s: &Session, cx: &mut Context<Self>) -> Div {
         let desk = cx.entity();
-        let key = s.key;
         let comment_count = self.review.comments.len();
         let agent_short = self.name_of(&s.meta.agent);
 
@@ -708,292 +674,21 @@ impl Desk {
             )
         });
 
-        let work_files = files_of(s, &Scope::All).unwrap_or_default();
-        let total_files = work_files.len();
-        let staged_files = work_files
-            .iter()
-            .filter(|f| !s.git.left_out.contains(&f.path))
-            .count();
-        let branch = s.branch.as_deref().unwrap_or("HEAD");
-        let idle = !matches!(s.state, State::Working | State::Opening);
-
-        let mut file_rows = div().flex().flex_col().pb(px(16.));
-        for (i, f) in work_files.iter().enumerate() {
-            let path = f.path.clone();
-            let checked = !s.git.left_out.contains(&path);
-            let d_chk = desk.clone();
-            let p_toggle = path.clone();
-            file_rows = file_rows.child(
-                div()
-                    .id(SharedString::from(format!("rc-stage-{i}")))
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .h(px(32.))
-                    .px(px(16.))
-                    .cursor_pointer()
-                    .hover(|st| st.bg(theme::role(ColorRole::LayerHover02)))
-                    .on_click(move |_, _, cx| {
-                        let p = p_toggle.clone();
-                        d_chk.update(cx, |this, cx| {
-                            if let Some(s) = this.sessions.at_mut(key)
-                                && !s.git.left_out.remove(&p)
-                            {
-                                s.git.left_out.insert(p);
-                            }
-                            cx.notify();
-                        });
-                    })
-                    .child(check_box(checked, false))
-                    .child(
-                        ui::one_line(
-                            ui::mono(faces, path)
-                                .type_style(TypeStyle::Code01)
-                                .text_color(theme::role(ColorRole::TextPrimary)),
-                        )
-                        .flex_1()
-                        .min_w(px(0.)),
-                    )
-                    .child(DiffStat::new(f.added, f.gone)),
-            );
-        }
-
-        let writer = self.writer_of(s);
-        let writer_tip = crate::tr_with(
-            "%{name} writes the message from the changes, in a thread of its own",
-            &[("name", &self.name_of(&writer))],
-        );
-        let d_write = desk.clone();
-        let write_btn = Tooltip::new(
-            "rc-write-tip",
-            Button::new(
-                "rc-write-msg",
-                if s.git.writing_message {
-                    crate::tr("Writing…")
-                } else {
-                    crate::tr("Write it for me")
-                },
-            )
-            .variant(ButtonVariant::Ghost)
-            .size(ButtonSize::Sm)
-            .icon(CarbonIcon::MagicWand)
-            .disabled(s.git.writing_message || total_files == 0)
-            .on_click(move |_, _, cx| {
-                d_write.update(cx, |this, cx| this.ask_message(key, cx));
-            }),
-        )
-        .content(writer_tip);
-
         let warn_banner = (comment_count > 0).then(|| {
-            let (bold_part, rest_part) = if comment_count == 1 {
-                (
-                    crate::tr("1 comment isn’t sent yet."),
-                    crate::tr("Committing now leaves it for a later turn."),
-                )
+            let title = if comment_count == 1 {
+                crate::tr("1 comment isn’t sent yet.")
             } else {
-                (
-                    crate::tr_with("%{n} comments aren’t sent yet.", &[("n", &comment_count)]),
-                    crate::tr("Committing now leaves them for a later turn."),
-                )
+                crate::tr_with("%{n} comments aren’t sent yet.", &[("n", &comment_count)])
             };
-            div()
-                .relative()
-                .flex()
-                .items_start()
-                .gap(px(8.))
-                .mt(px(16.))
-                .mx(px(16.))
-                .px(px(12.))
-                .py(px(8.))
-                .bg(theme::role(ColorRole::NotificationBackgroundWarning))
-                .child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top_0()
-                        .bottom_0()
-                        .w(px(3.))
-                        .bg(theme::role(ColorRole::SupportWarning)),
-                )
-                .child(
-                    Icon::carbon(CarbonIcon::WarningAltFilled)
-                        .size_length(px(16.))
-                        .color(theme::role(ColorRole::SupportWarning))
-                        .flex_none(),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .gap_x(px(4.))
-                        .child(
-                            ui::text(faces, bold_part)
-                                .type_style(TypeStyle::Label01)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme::role(ColorRole::TextPrimary)),
-                        )
-                        .child(
-                            ui::text(faces, rest_part)
-                                .type_style(TypeStyle::Label01)
-                                .text_color(theme::role(ColorRole::TextPrimary)),
-                        ),
-                )
-        });
-
-        let commit_label = if staged_files == 1 {
-            crate::tr("Commit 1 file")
-        } else {
-            crate::tr_with("Commit %{n} files", &[("n", &staged_files)])
-        };
-        let can_commit = s.git_dir().is_some() && staged_files > 0 && idle;
-        let (d_do_commit, d_do_push) = (desk.clone(), desk);
-
-        let ahead = s.git.upstream.0;
-        let first_unpushed_sha = s
-            .git
-            .commits
-            .iter()
-            .find(|c| c.unpushed)
-            .map(|c| c.id.clone());
-        let ahead_note = (ahead > 0).then(|| {
-            let (lead, tail) = if ahead == 1 {
-                let tail = match first_unpushed_sha {
-                    Some(sha) => crate::tr_with(
-                        "(%{sha}). Commit & push sends it with this one.",
-                        &[("sha", &sha)],
-                    ),
-                    None => crate::tr("Commit & push sends it with this one."),
-                };
-                (crate::tr("1 earlier commit isn’t pushed"), tail)
+            let body = if comment_count == 1 {
+                crate::tr("Committing now leaves it for a later turn.")
             } else {
-                (
-                    crate::tr_with("%{n} earlier commits aren’t pushed.", &[("n", &ahead)]),
-                    crate::tr("Commit & push sends them with this one."),
-                )
+                crate::tr("Committing now leaves them for a later turn.")
             };
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(px(4.))
-                .px(px(16.))
-                .pb(px(16.))
-                .child(
-                    ui::text(faces, lead)
-                        .type_style(TypeStyle::Label01)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme::role(ColorRole::TextPrimary)),
-                )
-                .child(
-                    ui::text(faces, tail)
-                        .type_style(TypeStyle::Label01)
-                        .text_color(theme::role(ColorRole::TextSecondary)),
-                )
+            crate::ui::alert("rc-unsent-comments", AlertVariant::Warning)
+                .title(title)
+                .words(body)
         });
-
-        let commit_card = div()
-            .flex()
-            .flex_col()
-            .bg(theme::role(ColorRole::Layer02))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .h(px(40.))
-                    .px(px(16.))
-                    .child(
-                        ui::text(faces, crate::tr("Changes"))
-                            .type_style(TypeStyle::HeadingCompact01)
-                            .text_color(theme::role(ColorRole::TextPrimary)),
-                    )
-                    .child(
-                        ui::text(
-                            faces,
-                            crate::tr_with(
-                                "%{staged} of %{total} staged",
-                                &[("staged", &staged_files), ("total", &total_files)],
-                            ),
-                        )
-                        .type_style(TypeStyle::Label01)
-                        .text_color(theme::role(ColorRole::TextSecondary)),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.))
-                            .child(
-                                Icon::carbon(CarbonIcon::Branch)
-                                    .size_length(px(16.))
-                                    .color(theme::role(ColorRole::TextPrimary)),
-                            )
-                            .child(
-                                ui::mono(faces, branch.to_owned())
-                                    .type_style(TypeStyle::Code01)
-                                    .text_color(theme::role(ColorRole::TextPrimary)),
-                            ),
-                    ),
-            )
-            .when(total_files > 0, |d| d.child(file_rows))
-            .child(
-                div()
-                    .px(px(16.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .h(px(32.))
-                            .child(
-                                ui::text(faces, crate::tr("Commit message"))
-                                    .type_style(TypeStyle::Label01)
-                                    .text_color(theme::role(ColorRole::TextSecondary)),
-                            )
-                            .child(write_btn),
-                    )
-                    .child(
-                        Textarea::new("rc-commit-msg", &self.review.message)
-                            .placeholder(crate::tr("Commit message"))
-                            .rows(5)
-                            .layer(LayerLevel::Two),
-                    ),
-            )
-            .children(warn_banner)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .p(px(16.))
-                    .child(
-                        Button::new("rc-do-commit", commit_label)
-                            .variant(ButtonVariant::Primary)
-                            .size(ButtonSize::Sm)
-                            .disabled(!can_commit)
-                            .on_click(move |_, _, cx| {
-                                d_do_commit.update(cx, |this, cx| {
-                                    let msg = this.commit_message(cx);
-                                    this.git_action(GitAction::Commit(msg), cx);
-                                });
-                            }),
-                    )
-                    .child(
-                        Button::new("rc-do-push", crate::tr("Commit & push"))
-                            .variant(ButtonVariant::Ghost)
-                            .size(ButtonSize::Sm)
-                            .disabled(!can_commit)
-                            .on_click(move |_, _, cx| {
-                                d_do_push.update(cx, |this, cx| {
-                                    let msg = this.commit_message(cx);
-                                    this.git_action(GitAction::CommitPush(msg), cx);
-                                });
-                            }),
-                    ),
-            )
-            .children(ahead_note);
 
         div()
             .flex()
@@ -1012,9 +707,12 @@ impl Desk {
                     .flex_1()
                     .min_h(px(0.))
                     .p(px(16.))
-                    .gap(px(24.))
+                    .gap(px(16.))
                     .children(pending_card)
-                    .when(s.git_dir().is_some(), |d| d.child(commit_card))
+                    .children(warn_banner)
+                    .when(s.git_dir().is_some(), |d| {
+                        d.child(Self::commit_composer("rc-commit-composer", s, false, cx))
+                    })
                     .overflow_y_scrollbar(),
             )
     }

@@ -11,7 +11,6 @@ use gpui::{AppContext as _, Context, Entity, Window};
 use gpui::component::{
     diff::{DiffLinePosition, DiffState},
     input::{InputEvent, InputState, TextareaState},
-    tree::TreeState,
 };
 
 use super::Desk;
@@ -36,7 +35,6 @@ pub struct Review {
     pub comment: Entity<InputState>,
     pub comments: Vec<(PathBuf, usize, String)>,
     pub diff: Entity<DiffState>,
-    pub tree: Entity<TreeState>,
     pub shown: Option<(u64, Scope, usize, usize)>,
     pub tree_open: bool,
     pub find: Entity<InputState>,
@@ -83,7 +81,6 @@ impl Review {
             comment,
             comments: Vec::new(),
             diff: cx.new(|cx| DiffState::new([], cx)),
-            tree: cx.new(|cx| TreeState::new(cx)),
             shown: None,
             tree_open: false,
             find,

@@ -72,12 +72,6 @@ impl Desk {
         self.call(host, Call::Write(order));
     }
 
-    /// The agent that writes for `s`: the writer chosen on its server,
-    /// while it is switched on there, or else its own.
-    pub(crate) fn writer_of(&self, s: &crate::session::Session) -> String {
-        self.writer_on(s.host, s.meta.agent.clone())
-    }
-
     /// The agent that writes on `host`: the writer chosen there, while it
     /// is switched on, or else `own`.
     fn writer_on(&self, host: crate::hub::Host, own: String) -> String {

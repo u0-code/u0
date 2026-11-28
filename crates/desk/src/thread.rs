@@ -11,7 +11,6 @@ mod cards;
 mod composer;
 mod dialogs;
 pub mod drawer;
-pub mod drawn;
 mod fold;
 mod form;
 pub mod kinds;

@@ -11,11 +11,12 @@ use gpui::{ClipboardItem, Context, Div, Entity, SharedString, canvas, div, prelu
 use gpui_webview::WebView;
 use u0ui::{
     components::{
-        Button, ButtonSize, ButtonVariant, EmptyDescription, EmptyHeader, EmptyTitle, MenuItem,
+        Button, ButtonSize, ButtonVariant, Empty, EmptyContent, EmptyDescription, EmptyHeader,
+        EmptyMedia, EmptyTitle, MenuItem,
     },
     icons::{CarbonIcon, Icon},
     t3::workspace::{ForwardedPortNote, PreviewChrome, PreviewChromeTexts, PreviewStrip},
-    tokens::{ColorRole, SPACING_03, SPACING_05, SPACING_06, SPACING_07},
+    tokens::ColorRole,
     typography::Phrase,
 };
 
@@ -379,42 +380,37 @@ impl Desk {
         // state's words with no padding of their own, then `.wv-acts`, a
         // column 8px apart.
         div()
-            .flex()
-            .flex_col()
             .flex_1()
             .min_h(px(0.))
-            .gap(px(SPACING_05.px_value()))
-            .px(px(SPACING_06.px_value()))
-            .pt(px(SPACING_07.px_value()))
-            .pb(px(SPACING_06.px_value()))
+            .px(px(24.))
             .overflow_hidden()
             .child(
-                Icon::carbon(CarbonIcon::ErrorFilled)
-                    .size_length(px(32.))
-                    .color(theme::role(ColorRole::SupportError)),
-            )
-            .child(
-                EmptyHeader::new()
-                    .child(EmptyTitle::new(crate::tr_with(
-                        "Can't reach %{address}",
-                        &[("address", &at)],
-                    )))
-                    .child(EmptyDescription::new(why)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_start()
-                    .gap(px(SPACING_03.px_value()))
+                Empty::new()
                     .child(
-                        Button::new("page-again", crate::tr("Try again"))
-                            .variant(ButtonVariant::Primary)
-                            .size(ButtonSize::Sm)
-                            .icon(CarbonIcon::Renew)
-                            .on_click(move |_, _, cx| {
-                                desk.update(cx, |d, cx| d.reload_page(key, false, cx));
-                            }),
+                        EmptyMedia::new().child(
+                            Icon::carbon(CarbonIcon::ErrorFilled)
+                                .size_length(px(32.))
+                                .color(theme::role(ColorRole::SupportError)),
+                        ),
+                    )
+                    .child(
+                        EmptyHeader::new()
+                            .child(EmptyTitle::new(crate::tr_with(
+                                "Can't reach %{address}",
+                                &[("address", &at)],
+                            )))
+                            .child(EmptyDescription::new(why)),
+                    )
+                    .child(
+                        EmptyContent::new().child(
+                            Button::new("page-again", crate::tr("Try again"))
+                                .variant(ButtonVariant::Primary)
+                                .size(ButtonSize::Sm)
+                                .icon(CarbonIcon::Renew)
+                                .on_click(move |_, _, cx| {
+                                    desk.update(cx, |d, cx| d.reload_page(key, false, cx));
+                                }),
+                        ),
                     ),
             )
     }

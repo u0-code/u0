@@ -19,6 +19,7 @@ use u0ui::{
         alert::{Alert, AlertVariant},
     },
     icons::{CarbonIcon, Icon},
+    t3::workspace::{DeviceAction, DeviceControlsRail},
     theme::LayerLevel,
     tokens::{ColorRole, TypeStyle},
     typography::TypeStyled as _,
@@ -60,7 +61,7 @@ const WHEELED: Duration = Duration::from_millis(400);
 )]
 pub struct Sims {
     pub listed: Option<(Vec<Device>, Vec<String>)>,
-    pub asked: bool,
+    pub asked_host: Option<Host>,
     pub axe_installing: bool,
     pub axe_outcome: Option<Result<(), String>>,
     pub on: Option<String>,
@@ -79,7 +80,7 @@ impl Sims {
     pub fn new(window: &mut Window, cx: &mut Context<Desk>) -> Self {
         Self {
             listed: None,
-            asked: false,
+            asked_host: None,
             axe_installing: false,
             axe_outcome: None,
             on: None,
@@ -161,15 +162,20 @@ impl Desk {
         if !on_devices && !beside_file {
             return;
         }
-        if !self.sims.asked {
-            self.sims.asked = true;
-            self.call(self.device_host(), Call::Devices);
+        let host = self.device_host();
+        if self.sims.asked_host != Some(host) {
+            self.sims.asked_host = Some(host);
+            self.sims.listed = None;
+            self.sims.on = None;
+            self.sims.screen = None;
+            self.sims.reading = false;
+            self.call(host, Call::Devices);
         }
         if let Some(device) = self.device().filter(|d| d.running)
             && !self.sims.reading
         {
             self.sims.reading = true;
-            self.call(self.device_host(), Call::Screen { device });
+            self.call(host, Call::Screen { device });
         }
     }
 
@@ -262,7 +268,7 @@ impl Desk {
                     .disabled(self.sims.axe_installing)
                     .on_click(move |_, _, cx| {
                         d_ref.update(cx, |this, cx| {
-                            (this.sims.listed, this.sims.asked) = (None, false);
+                            (this.sims.listed, this.sims.asked_host) = (None, None);
                             cx.notify();
                         });
                     }),
@@ -497,10 +503,11 @@ impl Desk {
                             .icon(CarbonIcon::Download)
                             .on_click(move |_, _, cx| {
                                 d_axe.update(cx, |this, cx| {
+                                    let host = this.device_host();
                                     this.sims.axe_installing = true;
                                     this.sims.axe_outcome = None;
-                                    this.call(this.device_host(), Call::InstallAxe);
-                                    this.sims.asked = true;
+                                    this.call(host, Call::InstallAxe);
+                                    this.sims.asked_host = Some(host);
                                     cx.notify();
                                 });
                             }),
@@ -659,45 +666,50 @@ impl Desk {
                 this.device_act(scrolled.clone(), Act::Scroll { toward });
             }));
 
-        let tool_btn = |id: &'static str, label: &'static str, act: Act| {
-            let d_btn = desk.clone();
-            let target = device.clone();
-            Button::new(id, crate::tr(label))
-                .variant(ButtonVariant::Ghost)
-                .size(ButtonSize::Sm)
-                .on_click(move |_, _, cx| {
-                    let dev = target.clone();
-                    let next = act.clone();
-                    d_btn.update(cx, |this, _| this.device_act(dev, next));
-                })
-        };
-
-        let mut tools = div()
-            .flex()
-            .flex_wrap()
-            .gap(px(4.))
-            .child(tool_btn("dev-dark", "Dark", Act::Dark { dark: true }))
-            .child(tool_btn("dev-light", "Light", Act::Dark { dark: false }))
-            .child(tool_btn("dev-home", "Home", Act::Key { key: Key::Home }))
-            .child(tool_btn(
-                "dev-rot-l",
-                "Rotate left",
+        let mut rail_items = vec![
+            (
+                DeviceAction::new(crate::tr("Dark")).icon(CarbonIcon::Moon),
+                Act::Dark { dark: true },
+            ),
+            (
+                DeviceAction::new(crate::tr("Light")).icon(CarbonIcon::Sun),
+                Act::Dark { dark: false },
+            ),
+            (
+                DeviceAction::new(crate::tr("Home")).icon(CarbonIcon::Home),
+                Act::Key { key: Key::Home },
+            ),
+            (
+                DeviceAction::new(crate::tr("Rotate left")).icon(CarbonIcon::Undo),
                 Act::Rotate { right: false },
-            ))
-            .child(tool_btn(
-                "dev-rot-r",
-                "Rotate right",
+            ),
+            (
+                DeviceAction::new(crate::tr("Rotate right")).icon(CarbonIcon::Rotate),
                 Act::Rotate { right: true },
-            ));
+            ),
+        ];
         if device.android {
-            tools = tools
-                .child(tool_btn("dev-back", "Back", Act::Key { key: Key::Back }))
-                .child(tool_btn(
-                    "dev-recents",
-                    "Recents",
-                    Act::Key { key: Key::Recents },
-                ));
+            rail_items.push((
+                DeviceAction::new(crate::tr("Back")).icon(CarbonIcon::ArrowLeft),
+                Act::Key { key: Key::Back },
+            ));
+            rail_items.push((
+                DeviceAction::new(crate::tr("Recents")).icon(CarbonIcon::Grid),
+                Act::Key { key: Key::Recents },
+            ));
         }
+        let actions: Vec<DeviceAction> = rail_items.iter().map(|(a, _)| a.clone()).collect();
+        let acts: Vec<Act> = rail_items.into_iter().map(|(_, act)| act).collect();
+        let (d_rail, rail_dev) = (desk.clone(), device.clone());
+        let tools = DeviceControlsRail::new("sims-device-rail")
+            .layer(LayerLevel::Two)
+            .actions(actions)
+            .on_action(move |ix, _, cx| {
+                if let Some(act) = acts.get(ix).cloned() {
+                    let target = rail_dev.clone();
+                    d_rail.update(cx, |this, _| this.device_act(target, act));
+                }
+            });
 
         let d_type = desk;
         let typed_dev = device;
@@ -735,7 +747,16 @@ impl Desk {
             .flex_col()
             .gap(px(8.))
             .pt(px(4.))
-            .child(picture)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_start()
+                    .justify_center()
+                    .gap(px(8.))
+                    .child(picture)
+                    .child(tools),
+            )
             .child(
                 ui::text(
                     faces,
@@ -746,7 +767,6 @@ impl Desk {
                 .type_style(TypeStyle::Label01)
                 .text_color(theme::role(ColorRole::TextSecondary)),
             )
-            .child(tools)
             .child(type_row)
     }
 }

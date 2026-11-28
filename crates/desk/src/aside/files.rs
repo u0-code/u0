@@ -14,7 +14,7 @@
 //!   `DeviceControlsRail`.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -27,8 +27,8 @@ use gpui::component::{
     scroll::ScrollableElement as _,
 };
 use gpui::{
-    AnyElement, App, AppContext as _, BoxShadow, Context, Div, Entity, FontWeight, ImageFormat,
-    SharedString, Window, div, img, point, prelude::*, px, rgb,
+    AnyElement, App, AppContext as _, BoxShadow, Context, Div, Entity, ImageFormat, SharedString,
+    Window, div, img, point, prelude::*, px, rgb,
 };
 use u0ui::{
     components::{
@@ -110,6 +110,15 @@ pub enum Shown {
     Trouble(String),
 }
 
+/// An open file buffer kept across tab and session switches when unsaved.
+pub struct OpenFile {
+    pub shown: Shown,
+    pub editor: Entity<EditorState>,
+    pub lines: Option<(usize, usize)>,
+    pub raw_table: bool,
+    pub pdf_page: usize,
+}
+
 /// State of the Files browser, open file viewer, and split Device pane.
 #[allow(
     clippy::struct_excessive_bools,
@@ -117,9 +126,11 @@ pub enum Shown {
 )]
 pub struct Viewer {
     pub listed_for: Option<crate::desk::Place>,
+    pub active_place: Option<crate::desk::Place>,
     pub path: Option<PathBuf>,
     pub shown: Option<Shown>,
     pub editor: Entity<EditorState>,
+    pub drafts: HashMap<(crate::desk::Place, PathBuf), OpenFile>,
     pub drawn: bool,
     pub raw_table: bool,
     pub zoom_fit: bool,
@@ -147,6 +158,7 @@ impl Viewer {
         .detach();
         Self {
             listed_for: None,
+            active_place: None,
             path: None,
             shown: None,
             editor: cx.new(|cx| {
@@ -155,6 +167,7 @@ impl Viewer {
                     .searchable(true)
                     .soft_wrap(true)
             }),
+            drafts: HashMap::new(),
             drawn: true,
             raw_table: false,
             zoom_fit: true,
@@ -329,25 +342,51 @@ fn fv_frame() -> Div {
 }
 
 impl Desk {
-    /// Whether `full` is the open file in `self.viewer` with unsaved editor changes.
-    pub(super) fn is_file_unsaved(&self, full: &Path, cx: &App) -> bool {
-        if self.viewer.path.as_deref() != Some(full) {
-            return false;
-        }
-        let original = match &self.viewer.shown {
+    fn shown_is_unsaved(
+        shown: Option<&Shown>,
+        raw_table: bool,
+        editor: &Entity<EditorState>,
+        cx: &App,
+    ) -> bool {
+        let original = match shown {
             Some(Shown::Text {
                 original,
                 truncated: false,
                 ..
             }) => Some(original.as_str()),
-            Some(Shown::Table { raw, .. }) if self.viewer.raw_table => Some(raw.as_str()),
+            Some(Shown::Table { raw, .. }) if raw_table => Some(raw.as_str()),
             _ => None,
         };
-        original.is_some_and(|was| was != self.viewer.editor.read(cx).value().as_ref())
+        original.is_some_and(|was| was != editor.read(cx).value().as_ref())
+    }
+
+    /// Whether `full` in `place` has unsaved editor changes (active or stashed).
+    pub(super) fn is_file_unsaved(
+        &self,
+        place: &crate::desk::Place,
+        full: &Path,
+        cx: &App,
+    ) -> bool {
+        if self.viewer.active_place.as_ref() == Some(place)
+            && self.viewer.path.as_deref() == Some(full)
+        {
+            return Self::shown_is_unsaved(
+                self.viewer.shown.as_ref(),
+                self.viewer.raw_table,
+                &self.viewer.editor,
+                cx,
+            );
+        }
+        self.viewer
+            .drafts
+            .get(&(place.clone(), full.to_path_buf()))
+            .is_some_and(|open| {
+                Self::shown_is_unsaved(Some(&open.shown), open.raw_table, &open.editor, cx)
+            })
     }
 
     /// Keep the Files tab's listing and the open file's contents in sync.
-    pub(crate) fn sync_files(&mut self, _cx: &mut Context<Self>) {
+    pub(crate) fn sync_files(&mut self, cx: &mut Context<Self>) {
         let Some(s) = self.session() else { return };
         let folder = crate::desk::Place::folder_of(s);
         let surface = self.surface();
@@ -358,24 +397,63 @@ impl Desk {
             }
             return;
         }
-        if let Some(Surface::File(path)) = surface {
-            let full = if path.is_absolute() {
-                path
+        let Some(Surface::File(path)) = surface else {
+            return;
+        };
+        let full = if path.is_absolute() {
+            path
+        } else {
+            folder.folder.join(&path)
+        };
+        if self.viewer.active_place.as_ref() == Some(&folder)
+            && self.viewer.path.as_ref() == Some(&full)
+        {
+            return;
+        }
+        if let (Some(prev_place), Some(prev_path)) =
+            (self.viewer.active_place.take(), self.viewer.path.take())
+        {
+            let unsaved = Self::shown_is_unsaved(
+                self.viewer.shown.as_ref(),
+                self.viewer.raw_table,
+                &self.viewer.editor,
+                cx,
+            );
+            if unsaved && let Some(shown) = self.viewer.shown.take() {
+                self.viewer.drafts.insert(
+                    (prev_place, prev_path),
+                    OpenFile {
+                        shown,
+                        editor: self.viewer.editor.clone(),
+                        lines: self.viewer.lines.take(),
+                        raw_table: self.viewer.raw_table,
+                        pdf_page: self.viewer.pdf_page,
+                    },
+                );
             } else {
-                folder.folder.join(&path)
-            };
-            if self.viewer.path.as_ref() != Some(&full) {
-                self.viewer.path = Some(full.clone());
-                self.viewer.lines = None;
-                self.viewer.raw_table = false;
-                self.viewer.pdf_page = 0;
+                self.viewer.drafts.remove(&(prev_place, prev_path));
                 self.viewer.shown = None;
-                self.read_file(folder.host, full);
+                self.viewer.lines = None;
             }
+        }
+        self.viewer.active_place = Some(folder.clone());
+        self.viewer.path = Some(full.clone());
+        if let Some(open) = self.viewer.drafts.remove(&(folder.clone(), full.clone())) {
+            self.viewer.shown = Some(open.shown);
+            self.viewer.editor = open.editor;
+            self.viewer.lines = open.lines;
+            self.viewer.raw_table = open.raw_table;
+            self.viewer.pdf_page = open.pdf_page;
+        } else {
+            self.viewer.lines = None;
+            self.viewer.raw_table = false;
+            self.viewer.pdf_page = 0;
+            self.viewer.shown = None;
+            self.read_file(folder.host, full);
         }
     }
 
-    /// A file read: shown, its text in the editor with its syntax.
+    /// A file read: shown, its text in a dedicated editor with its syntax.
     pub(crate) fn file_read(
         &mut self,
         path: &Path,
@@ -386,26 +464,32 @@ impl Desk {
         if self.viewer.path.as_deref() != Some(path) {
             return;
         }
-        let set_editor = |editor: &Entity<EditorState>,
-                          text: &str,
-                          window: &mut Window,
-                          cx: &mut Context<Self>| {
+        let wrap = self.viewer.wrap;
+        let make_editor = |text: &str, window: &mut Window, cx: &mut Context<Self>| {
             let language = path
                 .extension()
                 .map_or_else(|| "text".to_owned(), |e| e.to_string_lossy().into_owned());
+            let editor = cx.new(|cx| {
+                EditorState::new(window, cx)
+                    .line_number(true)
+                    .searchable(true)
+                    .soft_wrap(wrap)
+            });
             editor.update(cx, |e, cx| {
                 e.set_highlighter(language, cx);
                 e.set_value(text, window, cx);
             });
+            editor
         };
-        self.viewer.shown = Some(match body.map(|b| *b) {
+        let mut next_editor = None;
+        let shown = match body.map(|b| *b) {
             Ok(Body::Text {
                 text,
                 total_bytes,
                 truncated,
                 minified,
             }) => {
-                set_editor(&self.viewer.editor, &text, window, cx);
+                next_editor = Some(make_editor(&text, window, cx));
                 Shown::Text {
                     original: text,
                     total_bytes,
@@ -419,7 +503,7 @@ impl Desk {
                 total_rows,
                 raw,
             }) => {
-                set_editor(&self.viewer.editor, &raw, window, cx);
+                next_editor = Some(make_editor(&raw, window, cx));
                 Shown::Table {
                     headers,
                     rows,
@@ -447,7 +531,11 @@ impl Desk {
             ),
             Ok(Body::Binary(_)) => Shown::Binary,
             Err(e) => Shown::Trouble(e),
-        });
+        };
+        if let Some(editor) = next_editor {
+            self.viewer.editor = editor;
+        }
+        self.viewer.shown = Some(shown);
         cx.notify();
     }
 
@@ -974,52 +1062,9 @@ impl Desk {
                 let host = s.host;
                 let remaining = total_bytes.saturating_sub(100 * 1024);
 
-                // `.fv-warn`: a 3px `support-warning` edge on its left, a
-                // `border-subtle-01` line under it.
-                let warn = div()
-                    .relative()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(8.))
-                    .px(px(12.))
-                    .py(px(10.))
-                    .bg(theme::role(ColorRole::Layer01))
-                    .border_b_1()
-                    .border_color(theme::role(ColorRole::BorderSubtle01))
-                    .child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .left_0()
-                            .w(px(3.))
-                            .bg(theme::role(ColorRole::SupportWarning)),
-                    )
-                    .child(
-                        Icon::carbon(CarbonIcon::WarningAltFilled)
-                            .size_length(px(16.))
-                            .color(theme::role(ColorRole::SupportWarning)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_baseline()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .child(
-                                ui::mono(faces, file_name.clone())
-                                    .type_style(TypeStyle::Code01)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme::role(ColorRole::TextPrimary)),
-                            )
-                            .child(
-                                ui::text(faces, warn_detail)
-                                    .type_style(TypeStyle::BodyCompact01)
-                                    .text_color(theme::role(ColorRole::TextPrimary)),
-                            ),
-                    );
+                let warn = crate::ui::alert("file-trunc-warn", AlertVariant::Warning)
+                    .title(file_name.clone())
+                    .words(warn_detail.trim_start_matches(" \u{00b7} ").to_owned());
 
                 let foot = div()
                     .flex()
@@ -1839,12 +1884,12 @@ impl Desk {
             .flex_none()
             .rounded(px(34.))
             .p(px(5.))
-            .bg(rgb(0x0026_2626))
+            .bg(theme::role(ColorRole::Layer03))
             // The hardware's outline, outside its 236 × 500: the screen keeps
             // its 226 × 490 that a touch is read against.
             .shadow(vec![
                 BoxShadow {
-                    color: rgb(0x00c6_c6c6).into(),
+                    color: theme::role(ColorRole::BorderStrong01),
                     offset: point(px(0.), px(0.)),
                     blur_radius: px(0.),
                     spread_radius: px(1.),

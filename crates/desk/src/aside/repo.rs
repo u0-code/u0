@@ -4,22 +4,27 @@
 //! and the `Pull request` tab with `.pr-box` merge readiness, `Watch` switch,
 //! `ChecksList`, and conflict resolution card.
 
+use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
+
 use gpui::component::{menu::PopupMenu, popover::Popover};
 use gpui::{Context, Div, Entity, SharedString, div, prelude::*, px};
 use u0ui::{
     components::{
         Badge, BadgeSize, BadgeVariant, Button, ButtonSize, ButtonVariant, FieldSize, Select,
-        SelectType, Switch, SwitchSize, Textarea, Tooltip, list_box::ListItem as SelectItem,
+        SelectType, Switch, SwitchSize, Tooltip, list_box::ListItem as SelectItem,
     },
     icons::{CarbonIcon, Icon},
     t3::review::{Check, ChecksList, ChecksStatus, ReviewDecision, ReviewDecisionBadge},
     theme::LayerLevel,
     tokens::{ColorRole, TypeStyle},
     typography::TypeStyled as _,
+    u0::{
+        foundations::truncate::{Truncate, TruncateMode},
+        panels::{ChangedFile, CommitComposer, CommitComposerTexts},
+    },
 };
 
-use super::git_button;
-use u0ui::u0::foundations::truncate::{Truncate, TruncateMode};
+use super::diff::{file_status_of, files_of};
 
 /// The repository picker's width (`.rp-menu`): the 400px column less 12px
 /// each side.
@@ -28,9 +33,9 @@ use crate::{
     desk::{Desk, Popup},
     fonts::Faces,
     git::{Method, Scope},
+    repo::GitAction,
     session::Session,
-    theme,
-    ui::{self, Weight},
+    theme, ui,
 };
 
 impl Desk {
@@ -399,103 +404,131 @@ impl Desk {
         }
     }
 
-    /// Inline commit message form under the diff.
-    pub(super) fn commit_form(&self, faces: &Faces, s: &Session, cx: &mut Context<Self>) -> Div {
+    /// Shared `CommitComposer` for the inline diff footer and the Review & Commit right rail.
+    pub(super) fn commit_composer(
+        id: &'static str,
+        s: &Session,
+        close_on_commit: bool,
+        cx: &mut Context<Self>,
+    ) -> CommitComposer {
+        fn apply_staged(
+            this: &mut Desk,
+            key: u64,
+            close_on_commit: bool,
+            paths: &[String],
+            selected: &[SharedString],
+        ) {
+            if let Some(s) = this.sessions.at_mut(key) {
+                let kept: BTreeSet<&str> = selected.iter().map(SharedString::as_ref).collect();
+                s.git.left_out = paths
+                    .iter()
+                    .filter(|p| !kept.contains(p.as_str()))
+                    .cloned()
+                    .collect();
+            }
+            if close_on_commit {
+                this.review.committing = false;
+            }
+        }
         let key = s.key;
         let desk = cx.entity();
-        let writer = self.writer_of(s);
-        let write_tip = crate::tr_with(
-            "%{name} writes the message from the changes, in a thread of its own",
-            &[("name", &self.name_of(&writer))],
-        );
-        let write_label = if s.git.writing_message {
-            crate::tr("Writing…")
-        } else {
-            crate::tr("Write it for me")
+        let work_files = files_of(s, &Scope::All).unwrap_or_default();
+        let all_paths: Rc<Vec<String>> =
+            Rc::new(work_files.iter().map(|f| f.path.clone()).collect());
+        let files: Vec<ChangedFile> = work_files
+            .iter()
+            .map(|f| ChangedFile::new(f.path.clone(), file_status_of(f), f.added, f.gone))
+            .collect();
+        let branch = s.branch.as_deref().unwrap_or("HEAD").to_owned();
+        let ahead = s.git.upstream.0;
+        let texts = CommitComposerTexts {
+            changes: crate::tr("Changes"),
+            staged: Rc::new(|staged, total| {
+                crate::tr_with(
+                    "%{staged} of %{total} staged",
+                    &[("staged", &staged), ("total", &total)],
+                )
+            }),
+            message: crate::tr("Commit message"),
+            generate: crate::tr("Write it for me"),
+            generating: crate::tr("Writing…"),
+            commit: Rc::new(|n| {
+                if n == 1 {
+                    crate::tr("Commit 1 file")
+                } else {
+                    crate::tr_with("Commit %{n} files", &[("n", &n)])
+                }
+            }),
+            commit_and_push: crate::tr("Commit & push"),
+            ..CommitComposerTexts::default()
         };
-        let write = Tooltip::new(
-            "ask-msg-tip",
-            Button::new("ask-message", write_label)
-                .variant(ButtonVariant::Ghost)
-                .size(ButtonSize::Sm)
-                .icon(CarbonIcon::MagicWand)
-                .disabled(s.git.writing_message)
-                .on_click(move |_, _, cx| {
-                    desk.update(cx, |this, cx| this.ask_message(key, cx));
-                }),
-        )
-        .content(write_tip);
-        let branch = s
-            .branch
-            .clone()
-            .map_or_else(|| crate::tr("its branch"), Into::into);
-        let what = crate::tr_with(
-            "All of %{folder} on %{branch}, committed as you",
-            &[
-                ("folder", &Desk::shown(&s.meta.folder)),
-                ("branch", &branch),
-            ],
-        );
+
+        let (d_gen, d_commit, d_push) = (desk.clone(), desk.clone(), desk);
+        let (paths_commit, paths_push) = (all_paths.clone(), all_paths);
+
+        CommitComposer::new(id, files)
+            .branch(branch)
+            .ahead(ahead)
+            .generating(s.git.writing_message)
+            .texts(texts)
+            .on_generate(move |setter, window, cx| {
+                let before = d_gen.read(cx).review.message.read(cx).value().to_string();
+                let sub: Rc<RefCell<Option<gpui::Subscription>>> = Rc::default();
+                let sub_drop = sub.clone();
+                let obs = window.observe(&d_gen, cx, move |desk_entity, window, cx| {
+                    let desk = desk_entity.read(cx);
+                    let writing = desk.sessions.at(key).is_some_and(|s| s.git.writing_message);
+                    if writing {
+                        return;
+                    }
+                    let text = desk.review.message.read(cx).value().to_string();
+                    if text != before && !text.trim().is_empty() {
+                        setter(SharedString::from(text), window, cx);
+                    }
+                    sub_drop.borrow_mut().take();
+                });
+                *sub.borrow_mut() = Some(obs);
+                d_gen.update(cx, |this, cx| this.ask_message(key, cx));
+            })
+            .on_commit(move |message, selected, _, cx| {
+                let paths = paths_commit.clone();
+                d_commit.update(cx, |this, cx| {
+                    apply_staged(this, key, close_on_commit, &paths, &selected);
+                    this.git_action(GitAction::Commit(message.trim().to_owned()), cx);
+                });
+            })
+            .on_commit_and_push(move |message, selected, _, cx| {
+                let paths = paths_push.clone();
+                d_push.update(cx, |this, cx| {
+                    apply_staged(this, key, close_on_commit, &paths, &selected);
+                    this.git_action(GitAction::CommitPush(message.trim().to_owned()), cx);
+                });
+            })
+    }
+
+    /// Inline commit composer under the diff.
+    pub(super) fn commit_form(s: &Session, cx: &mut Context<Self>) -> Div {
+        let key = s.key;
         div()
             .flex()
             .flex_col()
             .gap(px(8.))
+            .child(Self::commit_composer("diff-commit-composer", s, true, cx))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .h(px(28.))
-                    .child(
-                        ui::text(faces, crate::tr("Commit message"))
-                            .type_style(TypeStyle::Label01)
-                            .text_color(theme::role(ColorRole::TextSecondary)),
-                    )
-                    .child(write),
-            )
-            .child(
-                Textarea::new("commit-msg", &self.review.message)
-                    .placeholder(crate::tr("Commit message"))
-                    .rows(3)
-                    .layer(LayerLevel::One),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(
-                        git_button(
-                            "do-commit",
-                            "Commit",
-                            Weight::Primary,
-                            cx,
-                            crate::repo::GitAction::Commit,
-                        )
-                        .tooltip(what),
-                    )
-                    .child(
-                        git_button(
-                            "do-push",
-                            "Commit & push",
-                            Weight::Secondary,
-                            cx,
-                            crate::repo::GitAction::CommitPush,
-                        )
-                        .tooltip(crate::tr(
-                            "On the main branch, a branch of its own is made first",
-                        )),
-                    )
-                    .child(
-                        ui::button("do-pr", crate::tr("Create PR"), Weight::Secondary)
-                            .tooltip(crate::tr(
-                                "Its title and description by the writer, from the branch's work",
-                            ))
+                div().flex().px(px(16.)).pb(px(12.)).child(
+                    Tooltip::new(
+                        "do-pr-tip",
+                        Button::new("do-pr", crate::tr("Create PR"))
+                            .variant(ButtonVariant::Secondary)
+                            .size(ButtonSize::Sm)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.ask_pr(key, cx);
                             })),
-                    ),
+                    )
+                    .content(crate::tr(
+                        "Its title and description by the writer, from the branch's work",
+                    )),
+                ),
             )
     }
 

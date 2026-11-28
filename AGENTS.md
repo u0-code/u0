@@ -230,7 +230,7 @@ crates/desk/src/
                 waits beside it (later), what an agent asks for (form), the model
                 picker (picker) and the mode menu (modes), the start,
                 the drawer, the top bar; calls read (kinds);
-                drawing helpers: plans (drawn), command output
+                drawing helpers: command output
   aside/        the column's tabs (tabs), the Diff tab as gpui-kit's diff view
                 reads the patches (diff), the Files tab and a file read
                 (files), full tool output (output), git's scopes, commits and

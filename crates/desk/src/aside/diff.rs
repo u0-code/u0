@@ -15,16 +15,15 @@ use gpui::component::{
         DiffInlineUnit, DiffLinePosition, DiffMode, DiffSide, DiffSpanHighlight, DiffState,
     },
     input::Input,
-    list::ListItem,
-    tree::{TreeItem, tree},
+    scroll::ScrollableElement as _,
 };
 use gpui::{AnyElement, Context, Div, SharedString, div, prelude::*, px};
 use u0ui::{
     components::{AvatarColor, Badge, BadgeSize, BadgeVariant, Button, ButtonSize, ButtonVariant},
     icons::{CarbonIcon, Icon},
     t3::review::{
-        DiffFileHeader, DiffFileHeaderTexts, DiffStat, FileStatus, ReviewComment, ReviewThreadCard,
-        ReviewThreadTexts,
+        DiffFileHeader, DiffFileHeaderTexts, DiffFileTree, DiffStat, FileStatus, ReviewComment,
+        ReviewThreadCard, ReviewThreadTexts, TreeFile,
     },
     tokens::{ColorRole, TypeStyle},
     typography::TypeStyled as _,
@@ -174,43 +173,17 @@ fn found(files: &[DiffFile], words: &str) -> Vec<(DiffLinePosition, std::ops::Ra
     hits
 }
 
-/// A folder of a tree being built: its folders by name, and its files.
-#[derive(Default)]
-struct Node {
-    dirs: std::collections::BTreeMap<String, Node>,
-    files: Vec<String>,
-}
-
-fn items(node: &Node, prefix: &str) -> Vec<TreeItem> {
-    let mut out: Vec<TreeItem> = node
-        .dirs
+/// Build `TreeFile` entries for a diff file tree, honoring `hide_tests`.
+pub(super) fn diff_tree_files(s: &Session, scope: &Scope, hide_tests: bool) -> Vec<TreeFile> {
+    files_of(s, scope)
+        .unwrap_or_default()
         .iter()
-        .map(|(name, sub)| {
-            let id = format!("{prefix}{name}/");
-            TreeItem::new(id.clone(), name.clone())
-                .children(items(sub, &id))
-                .expanded(true)
+        .filter(|f| !(hide_tests && is_test(&f.path)))
+        .map(|f| {
+            TreeFile::new(f.path.clone(), file_status_of(f), f.added, f.gone)
+                .viewed(s.git.viewed.contains(&f.path))
         })
-        .collect();
-    out.extend(node.files.iter().map(|path| {
-        let name = path.rsplit('/').next().unwrap_or(path).to_owned();
-        TreeItem::new(path.clone(), name)
-    }));
-    out
-}
-
-/// A tree of `paths` by folder, each folder open.
-pub fn tree_of<'a>(paths: impl IntoIterator<Item = &'a str>) -> Vec<TreeItem> {
-    let mut root = Node::default();
-    for path in paths {
-        let mut at = &mut root;
-        let parts: Vec<&str> = path.split('/').collect();
-        for dir in &parts[..parts.len() - 1] {
-            at = at.dirs.entry((*dir).to_owned()).or_default();
-        }
-        at.files.push(path.to_owned());
-    }
-    items(&root, "")
+        .collect()
 }
 
 /// One `.ft` contextual git card under the diff (`RightColumnStates` Column 4).
@@ -292,7 +265,6 @@ impl Desk {
                 .filter(|f| f.added + f.gone > LARGE)
                 .map(|f| f.path.clone().into())
                 .collect();
-            let paths: Vec<String> = shown.iter().map(|f| f.path.clone()).collect();
             let words = self.review.find.read(cx).value().to_string();
             self.review.hits = if words.trim().is_empty() {
                 Vec::new()
@@ -303,9 +275,6 @@ impl Desk {
                 st.set_files(parsed, cx);
                 st.set_all_files_collapsed(folded, cx);
                 st.set_files_collapsed(large, true, cx);
-            });
-            self.review.tree.update(cx, |t, cx| {
-                t.set_items(tree_of(paths.iter().map(String::as_str)), cx);
             });
             self.review.shown = Some(held);
         }
@@ -345,9 +314,14 @@ impl Desk {
         true
     }
 
-    /// What was found again, the view told to read it afresh.
+    /// Recompute diff search matches over the parsed files already held.
     pub(crate) fn find_in_diff(&mut self, cx: &mut Context<Self>) {
-        self.review.shown = None;
+        let words = self.review.find.read(cx).value().to_string();
+        self.review.hits = if words.trim().is_empty() {
+            Vec::new()
+        } else {
+            found(self.review.diff.read(cx).files(), &words)
+        };
         self.review.hit = 0;
         cx.notify();
     }
@@ -541,23 +515,23 @@ impl Desk {
         let body = if reading {
             div()
                 .flex_1()
-                .p(px(16.))
-                .child(empty(faces, crate::tr("Reading git…")))
+                .px(px(16.))
+                .child(empty(crate::tr("Reading git…")))
         } else if shown == 0 {
-            div().flex_1().p(px(16.)).child(empty(
-                faces,
-                if s.git_dir().is_some() {
+            div()
+                .flex_1()
+                .px(px(16.))
+                .child(empty(if s.git_dir().is_some() {
                     crate::tr("Nothing changed here.")
                 } else {
                     crate::tr("Files the agent changes show here.")
-                },
-            ))
+                }))
         } else {
             div()
                 .flex()
                 .flex_1()
                 .min_h(px(0.))
-                .when(self.review.tree_open, |d| d.child(self.diff_tree(cx)))
+                .when(self.review.tree_open, |d| d.child(self.diff_tree(s, cx)))
                 .child(
                     div()
                         .flex_1()
@@ -646,55 +620,51 @@ impl Desk {
         )
     }
 
+    /// Carbon `DiffFileTree` over the current scope's changed files.
+    pub(super) fn diff_file_tree(
+        &self,
+        id: &'static str,
+        s: &Session,
+        cx: &mut Context<Self>,
+    ) -> DiffFileTree {
+        let tree_files = diff_tree_files(s, &self.review.scope, self.settings.hide_test_files);
+        let selected_file = self
+            .review
+            .selected_file
+            .clone()
+            .filter(|sel| tree_files.iter().any(|f| f.path.as_ref() == sel.as_str()))
+            .or_else(|| tree_files.first().map(|f| f.path.to_string()))
+            .map(SharedString::from);
+        let desk = cx.entity();
+        let diff_state = self.review.diff.clone();
+        DiffFileTree::new(id)
+            .files(tree_files)
+            .selected(selected_file)
+            .viewed_label(crate::tr("Viewed"))
+            .on_select(move |path, _, cx| {
+                let path_str = path.to_string();
+                desk.update(cx, |this, cx| {
+                    this.review.selected_file = Some(path_str.clone());
+                    cx.notify();
+                });
+                diff_state.update(cx, |st, cx| {
+                    st.set_file_collapsed(&path_str, false, cx);
+                    st.scroll_to_file(&path_str, cx);
+                });
+            })
+    }
+
     /// The tree of the files shown: a click brings one into view.
-    fn diff_tree(&self, cx: &mut Context<Self>) -> Div {
-        let state = self.review.diff.clone();
-        let faces = crate::fonts::faces(cx).clone();
+    fn diff_tree(&self, s: &Session, cx: &mut Context<Self>) -> impl IntoElement {
         div()
+            .id("diff-tree-scroll")
             .flex_none()
             .w(px(180.))
             .h_full()
             .border_r_1()
             .border_color(theme::role(ColorRole::BorderSubtle01))
-            .py(px(4.))
-            .child(tree(&self.review.tree, move |ix, entry, selected, _, _| {
-                let item = entry.item();
-                let path = item.id.clone();
-                let state = state.clone();
-                let folder = entry.is_folder();
-                ListItem::new(ix)
-                    .selected(selected)
-                    .h(px(24.))
-                    .pl(px(8. + 12. * entry.depth() as f32))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(
-                                Icon::carbon(match (folder, entry.is_expanded()) {
-                                    (false, _) => CarbonIcon::Document,
-                                    (true, true) => CarbonIcon::ChevronDown,
-                                    (true, false) => CarbonIcon::ChevronRight,
-                                })
-                                .size_length(px(12.))
-                                .color(theme::role(ColorRole::IconSecondary)),
-                            )
-                            .child(ui::one_line(
-                                ui::mono(&faces, item.label.clone())
-                                    .text_size(px(crate::style::CAPTION))
-                                    .text_color(theme::role(ColorRole::TextSecondary)),
-                            )),
-                    )
-                    .when(!folder, |d| {
-                        d.on_click(move |_, _, cx| {
-                            state.update(cx, |st, cx| {
-                                st.set_file_collapsed(&path, false, cx);
-                                st.scroll_to_file(&path, cx);
-                            });
-                        })
-                    })
-            }))
+            .child(self.diff_file_tree("diff-file-tree", s, cx))
+            .overflow_y_scrollbar()
     }
 
     /// gpui-kit's view of the files, with Carbon `.t3-rthread--pending` inline
@@ -1109,7 +1079,7 @@ impl Desk {
         }
 
         if self.review.committing && has_repo {
-            cards.push(self.commit_form(faces, s, cx));
+            cards.push(Self::commit_form(s, cx));
         }
         if let Some(step) = &s.git.step {
             cards.push(
@@ -1237,10 +1207,31 @@ mod tests {
     }
 
     #[test]
-    fn a_tree_holds_each_folder_once_above_its_files() {
-        let items = tree_of(["src/a.rs", "src/ui/b.rs", "README.md"]);
-        let names: Vec<&str> = items.iter().map(|i| i.label.as_ref()).collect();
-        assert_eq!(names, ["src", "README.md"]);
-        assert_eq!(items[0].children.len(), 2);
+    fn tree_file_statuses_match_diff_patches() {
+        let mk = |path: &str, patch: &str| FileDiff {
+            path: path.into(),
+            added: 1,
+            gone: 0,
+            patch: patch.into(),
+        };
+        assert_eq!(
+            file_status_of(&mk("src/a.rs", "--- /dev/null\n+++ b/src/a.rs\n")),
+            FileStatus::Added
+        );
+        assert_eq!(
+            file_status_of(&mk("src/b.rs", "--- a/src/b.rs\n+++ /dev/null\n")),
+            FileStatus::Deleted
+        );
+        assert_eq!(
+            file_status_of(&mk(
+                "src/c.rs",
+                "diff --git a/old.rs b/src/c.rs\nrename from old.rs\n"
+            )),
+            FileStatus::Renamed
+        );
+        assert_eq!(
+            file_status_of(&mk("README.md", "--- a/README.md\n+++ b/README.md\n")),
+            FileStatus::Modified
+        );
     }
 }

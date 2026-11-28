@@ -5,14 +5,10 @@
 //! letter; a tab closes from its close button, ⌘W or the menu; the last one
 //! closed opens again with ⇧⌘T.
 
-use gpui::component::{
-    kbd::Kbd,
-    list::ListItem,
-    menu::{PopupMenu, PopupMenuItem},
-};
-use gpui::{Context, Div, Entity, Keystroke, SharedString, div, prelude::*, px};
+use gpui::component::{kbd::Kbd, list::ListItem};
+use gpui::{Context, Div, Keystroke, SharedString, div, prelude::*, px};
 use u0ui::{
-    components::MenuItem,
+    components::{DropdownMenu, DropdownMenuKind, DropdownMenuSize, MenuItem},
     icons::{CarbonIcon, Icon},
     t3::shell::{RightPanelTabs, SurfaceKind, SurfaceTab},
 };
@@ -152,8 +148,9 @@ impl Desk {
         }
         if let Some(c) = self.column_mut() {
             c.open(surface);
-            let on = c.on;
-            self.tab_scroll.scroll_to_item(on);
+        }
+        if self.surface() != Some(Surface::Diff) {
+            self.panes.whole = false;
         }
         self.panes.right = true;
         cx.notify();
@@ -164,6 +161,9 @@ impl Desk {
         if let Some(c) = self.column_mut() {
             c.on = n.min(c.tabs.len().saturating_sub(1));
         }
+        if self.surface() != Some(Surface::Diff) {
+            self.panes.whole = false;
+        }
         cx.notify();
     }
 
@@ -171,6 +171,9 @@ impl Desk {
     pub fn close_tabs(&mut self, which: impl Fn(usize) -> bool, cx: &mut Context<Self>) {
         if let Some(c) = self.column_mut() {
             c.close(which);
+        }
+        if self.surface() != Some(Surface::Diff) {
+            self.panes.whole = false;
         }
         cx.notify();
     }
@@ -194,6 +197,9 @@ impl Desk {
         if let Some(c) = self.column_mut() {
             c.reopen();
         }
+        if self.surface() != Some(Surface::Diff) {
+            self.panes.whole = false;
+        }
         self.panes.right = true;
         cx.notify();
     }
@@ -209,19 +215,28 @@ impl Desk {
         cx.notify();
     }
 
+    /// Surfaces offered in the Open… menu and empty-tabs list, filtered to
+    /// what settings allow (`Devices` only where enabled).
+    fn surface_offers(&self) -> impl Iterator<Item = (&'static str, CarbonIcon, char)> + '_ {
+        OFFERS
+            .iter()
+            .copied()
+            .filter(|(_, _, letter)| *letter != 'V' || self.offered('V'))
+    }
+
     /// Open what the letter `key` stands for in the Open… menu, while it
     /// is open: true when it stood for one.
     pub(crate) fn surface_key(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
         if self.popup != Popup::Surfaces || key.modifiers.modified() {
             return false;
         }
-        let Some((_, _, letter)) = OFFERS
-            .iter()
+        let Some((_, _, letter)) = self
+            .surface_offers()
             .find(|(_, _, l)| key.key.eq_ignore_ascii_case(&l.to_string()))
         else {
             return false;
         };
-        self.offer(*letter, cx);
+        self.offer(letter, cx);
         true
     }
 
@@ -261,12 +276,7 @@ impl Desk {
     /// The tab strip: Carbon's `RightPanelTabs`, with + for the Open… menu
     /// (`Main`: no other control in the row, + and … centred in it, ghost
     /// `sm`, 4 from its end; ⇧⌘B widens the column).
-    pub(super) fn strip(
-        &self,
-        faces: &Faces,
-        s: &Session,
-        cx: &mut Context<Self>,
-    ) -> RightPanelTabs {
+    pub(super) fn strip(&self, s: &Session, cx: &mut Context<Self>) -> RightPanelTabs {
         let column = self.column().cloned().unwrap_or_default();
         let desk = cx.entity();
         let tabs: Vec<SurfaceTab> = column
@@ -279,15 +289,12 @@ impl Desk {
             })
             .collect();
         let active_id = format!("tab-{}", column.on);
-        let add_items: Vec<MenuItem> = OFFERS
-            .iter()
-            // Devices is offered only where the settings use devices.
-            .filter(|(_, _, letter)| *letter != 'V' || self.offered('V'))
+        let add_items: Vec<MenuItem> = self
+            .surface_offers()
             .map(|(name, icon, letter)| {
                 let desk = desk.clone();
-                let letter = *letter;
                 MenuItem::item(crate::tr(name))
-                    .icon(*icon)
+                    .icon(icon)
                     .shortcut(letter.to_string())
                     .disabled(!self.offered(letter))
                     .on_select(move |_, cx| {
@@ -297,7 +304,21 @@ impl Desk {
             .collect();
         let select_desk = desk.clone();
         let close_desk = desk.clone();
-        let mut strip = RightPanelTabs::new("column-tab-bar", tabs)
+        let open_desk = desk;
+        let add_menu = DropdownMenu::new("column-surfaces-add")
+            .kind(DropdownMenuKind::Ghost)
+            .size(DropdownMenuSize::Sm)
+            .overflow_icon(CarbonIcon::Add)
+            .overflow_label(crate::keys::hint(cx, "Open another tab", "open_surface"))
+            .open(self.popup == Popup::Surfaces)
+            .on_open_change(move |open, _, cx| {
+                open_desk.update(cx, |d, cx| {
+                    d.popup = if open { Popup::Surfaces } else { Popup::Closed };
+                    cx.notify();
+                });
+            })
+            .items(add_items);
+        RightPanelTabs::new("column-tab-bar", tabs)
             .center_controls(true)
             .value(active_id)
             .max_visible(match (self.panes.whole, self.right_over) {
@@ -310,7 +331,6 @@ impl Desk {
                 crate::tr("Close {}"),
                 crate::tr("{} more surfaces"),
             )
-            .add_menu(add_items)
             .on_value_change(move |id, _, cx| {
                 if let Some(n) = id
                     .strip_prefix("tab-")
@@ -326,21 +346,8 @@ impl Desk {
                 {
                     close_desk.update(cx, |d, cx| d.close_tabs(|at| at == n, cx));
                 }
-            });
-        // Keyboard-opened Open… menu (⌘T) anchor so letter keys continue to work.
-        if self.popup == Popup::Surfaces {
-            let faces2 = faces.clone();
-            let kbd_menu = self
-                .menu(
-                    Popup::Surfaces,
-                    ui::opener("kbd-surfaces").size(px(1.)),
-                    move |d, menu, desk, _| d.surface_menu(&faces2, menu, desk),
-                    cx,
-                )
-                .anchor(gpui::Anchor::TopLeft);
-            strip = strip.trailing(kbd_menu);
-        }
-        strip
+            })
+            .trailing(add_menu)
     }
 
     /// A tab's display label, `SurfaceKind`, and whether it shows a permanent
@@ -365,7 +372,8 @@ impl Desk {
                     || path.display().to_string(),
                     |n| n.to_string_lossy().into_owned(),
                 );
-                let unsaved = self.is_file_unsaved(&full, cx);
+                let folder = crate::desk::Place::folder_of(s);
+                let unsaved = self.is_file_unsaved(&folder, &full, cx);
                 let label = if unsaved {
                     format!("{base_name} \u{00b7} {}", crate::tr("unsaved"))
                 } else {
@@ -429,39 +437,11 @@ impl Desk {
         })
     }
 
-    /// The Open… menu (for ⌘T): what can be opened in the column, each with
-    /// its letter.
-    fn surface_menu(&self, faces: &Faces, mut menu: PopupMenu, desk: &Entity<Self>) -> PopupMenu {
-        for (name, icon, letter) in OFFERS {
-            let faces = faces.clone();
-            menu = menu.item(
-                PopupMenuItem::element(move |_, _| {
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .w(px(200.))
-                        .child(Icon::carbon(icon).size_length(px(16.)))
-                        .child(
-                            ui::text(&faces, crate::tr(name))
-                                .flex_1()
-                                .text_size(px(crate::style::LABEL)),
-                        )
-                        .child(Self::letter_key(letter))
-                })
-                .accessibility_label(name)
-                .disabled(!self.offered(letter))
-                .on_click(Self::does(desk, move |this, _, cx| this.offer(letter, cx))),
-            );
-        }
-        menu
-    }
-
     /// What can be opened in the column, each with its letter: the
     /// column's page when every tab is closed.
     pub(super) fn surface_list(&self, faces: &Faces, cx: &mut Context<Self>) -> Div {
         let mut list = div().flex().flex_col();
-        for (name, icon, letter) in OFFERS {
+        for (name, icon, letter) in self.surface_offers() {
             let on = self.offered(letter);
             list = list.child(
                 ListItem::new(SharedString::from(format!("offer-{letter}")))
