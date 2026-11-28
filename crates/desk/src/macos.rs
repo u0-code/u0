@@ -15,24 +15,19 @@ const PNG: &[u8] = include_bytes!("../../../assets/app/icon.png");
 /// Give the running app its icon. Call once the app has started.
 #[cfg(target_os = "macos")]
 pub fn set() {
-    use cocoa::{
-        appkit::{NSApp, NSApplication, NSImage},
-        base::{id, nil},
-        foundation::NSData,
-    };
+    use objc2::{AnyThread, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::NSData;
 
-    // SAFETY: called on the main thread after GPUI has made the shared
-    // NSApplication; the data and image are plain Foundation objects made
-    // here, and AppKit retains the image it is given.
-    unsafe {
-        let data: id = NSData::dataWithBytes_length_(
-            nil,
-            PNG.as_ptr().cast(),
-            u64::try_from(PNG.len()).unwrap_or(0),
-        );
-        let image: id = NSImage::initWithData_(NSImage::alloc(nil), data);
-        if image != nil {
-            NSApp().setApplicationIconImage_(image);
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let data = NSData::with_bytes(PNG);
+    if let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) {
+        // SAFETY: `image` is a valid `NSImage` made from the bundled PNG,
+        // and AppKit retains it on the main thread.
+        unsafe {
+            NSApplication::sharedApplication(mtm).setApplicationIconImage(Some(&image));
         }
     }
 }
@@ -41,16 +36,17 @@ pub fn set() {
 /// is typed there, as by the keyboard.
 #[cfg(target_os = "macos")]
 pub fn dictate() {
-    use cocoa::{
-        appkit::NSApp,
-        base::{id, nil},
+    use objc2::{MainThreadMarker, msg_send, runtime::AnyObject};
+    use objc2_app_kit::NSApplication;
+
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
     };
-    use objc::{msg_send, sel, sel_impl};
+    let app = NSApplication::sharedApplication(mtm);
     // SAFETY: called on the main thread; `startDictation:` is a standard
     // NSApplication action that takes a sender, which may be nil.
     unsafe {
-        let app: id = NSApp();
-        let _: () = msg_send![app, startDictation: nil];
+        let _: () = msg_send![&*app, startDictation: Option::<&AnyObject>::None];
     }
 }
 
@@ -61,21 +57,12 @@ pub fn dictate() {}
 /// it), or pressed; none when it is not a key at all (a menu clicked).
 #[cfg(target_os = "macos")]
 pub fn key_held() -> Option<bool> {
-    use cocoa::{
-        appkit::{NSApp, NSEvent, NSEventType},
-        base::{id, nil},
-    };
-    use objc::{msg_send, sel, sel_impl};
-    // SAFETY: called on the main thread while AppKit dispatches an event;
-    // `currentEvent` is that event or nil, and is only read here.
-    unsafe {
-        let event: id = msg_send![NSApp(), currentEvent];
-        if event == nil || event.eventType() != NSEventType::NSKeyDown {
-            return None;
-        }
-        let held: bool = msg_send![event, isARepeat];
-        Some(held)
-    }
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSEventType};
+
+    let mtm = MainThreadMarker::new()?;
+    let event = NSApplication::sharedApplication(mtm).currentEvent()?;
+    (event.r#type() == NSEventType::KeyDown).then(|| event.isARepeat())
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -86,24 +73,16 @@ pub fn key_held() -> Option<bool> {
 /// Say on the Dock's icon how many things wait for you; nothing at none.
 #[cfg(target_os = "macos")]
 pub fn badge(n: usize) {
-    use cocoa::{
-        appkit::NSApp,
-        base::{id, nil},
-        foundation::NSString,
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSApplication;
+    use objc2_foundation::NSString;
+
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
     };
-    use objc::{msg_send, sel, sel_impl};
-    // SAFETY: called on the main thread; the dock tile is the shared
-    // NSApplication's, and the label a Foundation string made here (nil
-    // clears it).
-    unsafe {
-        let tile: id = msg_send![NSApp(), dockTile];
-        let label: id = if n == 0 {
-            nil
-        } else {
-            NSString::alloc(nil).init_str(&n.to_string())
-        };
-        let _: () = msg_send![tile, setBadgeLabel: label];
-    }
+    let tile = NSApplication::sharedApplication(mtm).dockTile();
+    let label = (n > 0).then(|| NSString::from_str(&n.to_string()));
+    tile.setBadgeLabel(label.as_deref());
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -122,19 +101,11 @@ fn apple_quoted(text: &str) -> String {
 /// Play macOS's Glass, the sound a notification is asked to make.
 #[cfg(target_os = "macos")]
 pub fn chime() {
-    use cocoa::{
-        base::{id, nil},
-        foundation::NSString,
-    };
-    use objc::{class, msg_send, sel, sel_impl};
-    // SAFETY: called on the main thread; NSSound's named sounds are the
-    // system's, and the name a Foundation string made here.
-    unsafe {
-        let name = NSString::alloc(nil).init_str("Glass");
-        let sound: id = msg_send![class!(NSSound), soundNamed: name];
-        if sound != nil {
-            let _: bool = msg_send![sound, play];
-        }
+    use objc2_app_kit::NSSound;
+    use objc2_foundation::NSString;
+
+    if let Some(sound) = NSSound::soundNamed(&NSString::from_str("Glass")) {
+        let _ = sound.play();
     }
 }
 
