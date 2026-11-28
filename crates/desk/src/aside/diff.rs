@@ -20,15 +20,14 @@ use gpui::component::{
 };
 use gpui::{AnyElement, Context, Div, SharedString, div, prelude::*, px};
 use u0ui::{
-    components::{
-        AvatarColor, Badge, BadgeSize, BadgeVariant, Button, ButtonSize, ButtonVariant, CopyButton,
-    },
+    components::{AvatarColor, Badge, BadgeSize, BadgeVariant, Button, ButtonSize, ButtonVariant},
     icons::{CarbonIcon, Icon},
-    t3::review::{DiffFileStatus, DiffStat, FileStatus, StartTruncatedPath},
-    theme::LayerLevel,
+    t3::review::{
+        DiffFileHeader, DiffFileHeaderTexts, DiffStat, FileStatus, ReviewComment, ReviewThreadCard,
+        ReviewThreadTexts,
+    },
     tokens::{ColorRole, TypeStyle},
     typography::TypeStyled as _,
-    u0::panels::git::check_box,
 };
 
 use super::{empty, fine};
@@ -733,7 +732,6 @@ impl Desk {
             .collect();
         let diff_state = self.review.diff.clone();
         let key = s.key;
-        let faces = crate::fonts::faces(cx).clone();
         Diff::new(&self.review.diff)
             .size_full()
             .soft_wrap(self.settings.diff_wrap)
@@ -741,7 +739,7 @@ impl Desk {
             .span_highlights(lit)
             .annotations(notes)
             .render_annotation({
-                let (desk, faces) = (desk.clone(), faces.clone());
+                let desk = desk.clone();
                 move |note, _, _| -> AnyElement {
                     let Some(at) = note.position() else {
                         return div().into_any_element();
@@ -765,144 +763,31 @@ impl Desk {
                         .unwrap_or_default();
                     let (d_edit, d_del) = (desk.clone(), desk.clone());
                     let edit_path = path.clone();
-                    // `.t3-rthread--pending`: Layer02 card with 1px BorderSubtle01 frame
-                    // and 3px SupportWarning start bar.
-                    let (avatar_bg, avatar_ink) = AvatarColor::Gray.colors();
+                    // A comment keeps no time: the head says who and where.
+                    let you = ReviewComment::new(crate::tr("You"), "", said)
+                        .note(crate::tr_with("on line %{n}", &[("n", &line)]))
+                        .icon(CarbonIcon::User)
+                        .color(AvatarColor::Gray);
                     wrap.child(
-                        div()
-                            .relative()
-                            .flex()
-                            .flex_col()
-                            .bg(theme::role(ColorRole::Layer02))
-                            .border_1()
-                            .border_color(theme::role(ColorRole::BorderSubtle01))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_start()
-                                    .gap(px(12.))
-                                    .p(px(12.))
-                                    .border_b_1()
-                                    .border_color(theme::role(ColorRole::BorderSubtle01))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_none()
-                                            .items_center()
-                                            .justify_center()
-                                            .size(px(24.))
-                                            .rounded_full()
-                                            .bg(avatar_bg)
-                                            .child(
-                                                Icon::carbon(CarbonIcon::User)
-                                                    .size_length(px(16.))
-                                                    .color(avatar_ink),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .flex_1()
-                                            .min_w(px(0.))
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(px(8.))
-                                                    .child(
-                                                        ui::text(&faces, crate::tr("You"))
-                                                            .type_style(TypeStyle::Label01)
-                                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                            .text_color(theme::role(
-                                                                ColorRole::TextPrimary,
-                                                            )),
-                                                    )
-                                                    .child(
-                                                        ui::text(
-                                                            &faces,
-                                                            crate::tr_with(
-                                                                "on line %{n}",
-                                                                &[("n", &line)],
-                                                            ),
-                                                        )
-                                                        .type_style(TypeStyle::Label01)
-                                                        .text_color(theme::role(
-                                                            ColorRole::TextSecondary,
-                                                        )),
-                                                    )
-                                                    .child(
-                                                        Badge::new(crate::tr("Pending"))
-                                                            .variant(BadgeVariant::WarmGray)
-                                                            .size(BadgeSize::Sm),
-                                                    ),
-                                            )
-                                            .child(
-                                                ui::text(&faces, said)
-                                                    .mt(px(4.))
-                                                    .type_style(TypeStyle::Body01)
-                                                    .text_color(theme::role(
-                                                        ColorRole::TextPrimary,
-                                                    )),
-                                            ),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.))
-                                    .pl(px(16.))
-                                    .pr(px(8.))
-                                    .py(px(8.))
-                                    .child(
-                                        ui::text(&faces, crate::tr("Not sent yet"))
-                                            .flex_1()
-                                            .type_style(TypeStyle::Label01)
-                                            .text_color(theme::role(ColorRole::TextHelper)),
-                                    )
-                                    .child(
-                                        Button::new(
-                                            SharedString::from(format!("edit-comment-{line}")),
-                                            crate::tr("Edit"),
-                                        )
-                                        .variant(ButtonVariant::Ghost)
-                                        .size(ButtonSize::Sm)
-                                        .on_click(
-                                            move |_, window, cx| {
-                                                let p = edit_path.clone();
-                                                d_edit.update(cx, |d, cx| {
-                                                    d.begin_comment(p, line, window, cx);
-                                                });
-                                            },
-                                        ),
-                                    )
-                                    .child(
-                                        Button::new(
-                                            SharedString::from(format!("del-comment-{line}")),
-                                            crate::tr("Delete"),
-                                        )
-                                        .variant(ButtonVariant::Ghost)
-                                        .size(ButtonSize::Sm)
-                                        .on_click(
-                                            move |_, _, cx| {
-                                                let p = path.clone();
-                                                d_del.update(cx, |d, cx| {
-                                                    d.drop_comment(&p, line, cx);
-                                                });
-                                            },
-                                        ),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .absolute()
-                                    .top_0()
-                                    .left_0()
-                                    .bottom_0()
-                                    .w(px(3.))
-                                    .bg(theme::role(ColorRole::SupportWarning)),
-                            ),
+                        ReviewThreadCard::new(SharedString::from(format!("comment-{line}")))
+                            .draft(true)
+                            .in_diff(true)
+                            .comments([you])
+                            .texts(ReviewThreadTexts {
+                                pending: crate::tr("Pending"),
+                                not_sent: crate::tr("Not sent yet"),
+                                edit: crate::tr("Edit"),
+                                delete: crate::tr("Delete"),
+                                ..ReviewThreadTexts::default()
+                            })
+                            .on_edit(move |window, cx| {
+                                let p = edit_path.clone();
+                                d_edit.update(cx, |d, cx| d.begin_comment(p, line, window, cx));
+                            })
+                            .on_delete(move |_, cx| {
+                                let p = path.clone();
+                                d_del.update(cx, |d, cx| d.drop_comment(&p, line, cx));
+                            }),
                     )
                     .into_any_element()
                 }
@@ -916,16 +801,9 @@ impl Desk {
                 }
             })
             .render_header({
-                let faces = faces.clone();
                 let said = said_paths.clone();
                 move |file, _, cx| {
                     let path = file.path().to_string();
-                    let shown: SharedString = match (file.original_path(), file.modified_path()) {
-                        (Some(old), Some(new)) if old != new => {
-                            format!("{old} \u{2192} {new}").into()
-                        }
-                        _ => file.path().clone(),
-                    };
                     let status = match file.status() {
                         KitStatus::Added => FileStatus::Added,
                         KitStatus::Deleted => FileStatus::Deleted,
@@ -933,29 +811,33 @@ impl Desk {
                         _ => FileStatus::Modified,
                     };
                     let folded = diff_state.read(cx).is_file_collapsed(file.path());
-                    let notes = said.iter().filter(|p| **p == path).count();
-                    let is_viewed = viewed_set.contains(&path);
                     let (desk, diff_state) = (desk.clone(), diff_state.clone());
                     let vpath = path.clone();
-                    // `.t3-viewed`: the box and its 12px word, ticked as you go;
+                    // The column hides the stat's bar (`.t3-dfh .t3-diffstat-bar`);
                     // a file viewed folds.
-                    let viewed = div()
-                        .id(SharedString::from(format!("viewed-{path}")))
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(px(4.))
-                        .h(px(24.))
-                        .px(px(8.))
-                        .cursor_pointer()
-                        .child(check_box(is_viewed, false))
-                        .child(
-                            ui::text(&faces, crate::tr("Viewed"))
-                                .type_style(TypeStyle::Label01)
-                                .text_color(theme::role(ColorRole::TextSecondary)),
+                    DiffFileHeader::new(SharedString::from(format!("head-{path}")), path.clone())
+                        .bare(true)
+                        .bar(whole)
+                        .status(status)
+                        .stat(file.additions(), file.deletions())
+                        .collapsed(folded)
+                        .comments(said.iter().filter(|p| **p == path).count())
+                        .viewed(viewed_set.contains(&path))
+                        .when_some(
+                            match (file.original_path(), file.modified_path()) {
+                                (Some(old), Some(new)) if old != new => Some(old.clone()),
+                                _ => None,
+                            },
+                            DiffFileHeader::renamed_from,
                         )
-                        .on_click(move |_, _, cx| {
-                            let next = !is_viewed;
+                        .texts(DiffFileHeaderTexts {
+                            // Bare: the toggle is gpui-kit's, so its names are unused.
+                            copy: crate::tr("Copy path"),
+                            copied: crate::tr("Copied!"),
+                            viewed: crate::tr("Viewed"),
+                            ..DiffFileHeaderTexts::default()
+                        })
+                        .on_viewed(move |next, _, cx| {
                             let p = vpath.clone();
                             desk.update(cx, |d, cx| {
                                 if let Some(s) = d.sessions.at_mut(key) {
@@ -968,46 +850,7 @@ impl Desk {
                                 cx.notify();
                             });
                             diff_state.update(cx, |st, cx| st.set_file_collapsed(&p, next, cx));
-                        });
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .w_full()
-                        .min_w(px(0.))
-                        .child(DiffFileStatus::new(status))
-                        .child(div().min_w(px(0.)).child(StartTruncatedPath::new(shown)))
-                        .child(
-                            CopyButton::new(SharedString::from(format!("copy-{path}")), path)
-                                .label(crate::tr("Copy path"))
-                                .feedback(crate::tr("Copied!"))
-                                .size(32.)
-                                .layer(LayerLevel::One),
-                        )
-                        .child(div().flex_1())
-                        // `.dfh-ccount`: a folded file's comments not sent yet.
-                        .when(folded && notes > 0, |d| {
-                            d.child(
-                                div()
-                                    .flex()
-                                    .flex_none()
-                                    .items_center()
-                                    .gap(px(4.))
-                                    .child(
-                                        Icon::carbon(CarbonIcon::Chat)
-                                            .size_length(px(16.))
-                                            .color(theme::role(ColorRole::TextSecondary)),
-                                    )
-                                    .child(
-                                        ui::text(&faces, notes.to_string())
-                                            .type_style(TypeStyle::Label01)
-                                            .text_color(theme::role(ColorRole::TextSecondary)),
-                                    ),
-                            )
                         })
-                        // The column hides the stat's bar (`.t3-dfh .t3-diffstat-bar`).
-                        .child(DiffStat::new(file.additions(), file.deletions()).bar(whole))
-                        .child(viewed)
                 }
             })
     }

@@ -172,21 +172,10 @@ impl Desk {
             .as_deref()
             .and_then(|r| r.file_name().map(|n| n.to_string_lossy().into_owned()))
             .unwrap_or_else(|| crate::tr("Repository").into());
-        let link = theme::role(ColorRole::LinkPrimary);
-        let chip = ui::opener("repository")
-            .h(px(32.))
-            .px(px(12.))
-            .gap(px(8.))
-            .child(
-                ui::text(faces, shown)
-                    .type_style(TypeStyle::BodyCompact01)
-                    .text_color(link),
-            )
-            .child(
-                Icon::carbon(CarbonIcon::ChevronDown)
-                    .size_length(px(16.))
-                    .color(link),
-            );
+        let chip = Button::new("repository", shown)
+            .variant(ButtonVariant::Ghost)
+            .size(ButtonSize::Sm)
+            .icon(CarbonIcon::ChevronDown);
         let (faces, key) = (faces.clone(), s.key);
         self.popover(
             Popup::Repository,
