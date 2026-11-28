@@ -53,6 +53,8 @@ pub struct Pages {
     pub settings_search: Entity<InputState>,
     pub agent_search: Entity<InputState>,
     pub prefix: Entity<InputState>,
+    /// The first port of this Mac a dev server on another is brought to.
+    pub forward_port: Entity<InputState>,
     /// Your snooze presets as you write them, commas between.
     pub snoozes: Entity<InputState>,
     /// Settings › Keybindings: what is looked for among the actions, which
@@ -214,6 +216,18 @@ impl Pages {
             }
         })
         .detach();
+        let forward_port = cx
+            .new(|cx| InputState::new(window, cx).default_value(settings.forward_port.to_string()));
+        cx.subscribe(&forward_port, |this, input, e: &InputEvent, cx| {
+            if let InputEvent::Change = e
+                && let Ok(port) = input.read(cx).value().trim().parse::<u16>()
+                && port >= 1024
+            {
+                this.settings.forward_port = port;
+                this.save_settings();
+            }
+        })
+        .detach();
         let keys_search = field("Search commands, or type keys like ⌘J", window, cx);
         cx.subscribe(&keys_search, |_, _, _: &InputEvent, cx| cx.notify())
             .detach();
@@ -227,6 +241,7 @@ impl Pages {
             agent_search,
             prefix,
             snoozes,
+            forward_port,
             keys_search,
             keys_show: crate::pages::keybindings::Show::All,
             editing_keys: None,

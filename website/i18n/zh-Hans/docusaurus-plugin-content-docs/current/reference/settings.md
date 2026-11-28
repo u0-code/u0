@@ -223,7 +223,7 @@ u0 把设置保存在其主目录（`~/.u0`，或 `U0_HOME`）中的 `settings.j
 | `ask_browser` | bool | `false` | 目前没有任何功能读取它：链接在 `browser` 中打开。保留它，是为了让带有此项的已保存设置文件仍能读取。 |
 | `cmd_click_urls` | bool | `true` | 按住 `⌘` 点击终端打印的地址时在网页打开的位置打开；按住 `⌥⌘` 点击则在你的浏览器中打开。 |
 | `dev_server` | `"show"`、`"open"`、`"ignore"` | `"show"` | 开发服务器启动时的处理方式。 |
-| `forward_port` | 数字 | `41873` | 转发远程开发服务器端口时的起始本地端口。 |
+| `forward_port` | 数字 | `41873` | 转发远程开发服务器端口时的起始本地端口。**浏览器 › 开发服务器 › 转发的起始端口**。 |
 | `snapshots` | `{shortcut, include_text, never_capture, sound, flash, animations}` | 见默认值 | 桌面窗口快照捕获与反馈设置。 |
 | `use_devices` | bool | `true` | 在右侧栏显示模拟器与设备面板。 |
 | `agent_devices` | `"ask"`、`"allowed"`、`"off"` | `"ask"` | 智能体是否可通过 MCP 操控模拟器与设备。 |

@@ -253,7 +253,7 @@ writes for you (titles, branch names, commit messages, pull requests):
 | `ask_browser` | bool | `false` | Read by nothing yet: links open in `browser`. It stays so settings files saved with it keep reading. |
 | `cmd_click_urls` | bool | `true` | `⌘`-clicking a terminal URL opens it where pages open; `⌥⌘`-click, in your browser. |
 | `dev_server` | `"show"`, `"open"`, `"ignore"` | `"show"` | What happens when a dev server starts. |
-| `forward_port` | number | `41873` | First local port used when forwarding a remote dev server. |
+| `forward_port` | number | `41873` | First local port used when forwarding a remote dev server. **Browser › Dev servers › First port for forwarding**. |
 | `snapshots` | `{shortcut, include_text, never_capture, sound, flash, animations}` | see defaults | Desktop window snapshot capture and feedback settings. |
 | `use_devices` | bool | `true` | Show the Simulators & devices surface in the right panel. |
 | `agent_devices` | `"ask"`, `"allowed"`, `"off"` | `"ask"` | Whether agents may drive simulators and devices over MCP. |

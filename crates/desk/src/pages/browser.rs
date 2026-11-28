@@ -21,6 +21,27 @@ impl Desk {
         ));
         page = page
             .group(group(crate::tr("Pages"), Self::pages_items(w)))
+            .group(group(
+                crate::tr("Dev servers"),
+                vec![
+                    item(
+                        w,
+                        crate::tr("First port for forwarding"),
+                        crate::tr("Another Mac's dev server opens here on it, or the next free."),
+                        |d, faces, _| {
+                            super::srow::field(
+                                gpui::component::input::Input::new(&d.pages.forward_port),
+                                faces,
+                                true,
+                                false,
+                            )
+                            .w(gpui::px(120.))
+                            .into_any_element()
+                        },
+                    )
+                    .keywords(["port", "forward", "localhost"]),
+                ],
+            ))
             .group(group(crate::tr("Your browser"), self.browsers(w)));
         #[cfg(target_os = "macos")]
         {
