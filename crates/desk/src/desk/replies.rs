@@ -492,7 +492,7 @@ impl Desk {
             Event::TermClosed { id, busy } => self.terminal_closed(id, busy, cx),
 
             Event::Forges(seen) => self.pages.forges = seen,
-            Event::Secrets { .. } => {}
+            Event::Secrets { providers, .. } => self.pages.secret_providers = providers,
             Event::Devices { found, missing, .. } => self.devices_listed(found, missing),
             Event::AxeInstalled(result) => self.axe_installed(result),
             Event::Screen { id, picture } => self.device_screen(id, picture),

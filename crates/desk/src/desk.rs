@@ -2059,6 +2059,10 @@ impl Desk {
             }
             crate::pages::Tab::Appearance => self.read_themes(cx),
             crate::pages::Tab::SourceControl => self.call(on, Call::Forges),
+            crate::pages::Tab::Secrets => {
+                self.pages.secret_providers.clear();
+                self.call(on, Call::Secrets);
+            }
             crate::pages::Tab::Usage => self.read_used(),
             crate::pages::Tab::Diagnostics => {
                 self.diagnose(on);

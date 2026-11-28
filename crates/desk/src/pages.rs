@@ -18,6 +18,7 @@ pub(crate) mod pr;
 mod prefs;
 mod projects;
 mod scope;
+mod secrets;
 mod settings;
 mod simulators;
 mod srow;
@@ -113,6 +114,8 @@ pub struct Pages {
     /// What is known of each forge here, and a token of yours for each,
     /// as it is typed (by `forge::Host::ALL`).
     pub forges: Vec<crate::forge::Seen>,
+    /// Where the server shown reads secrets from, as it last said.
+    pub secret_providers: Vec<crate::secrets::SecretProvider>,
     pub tokens: [Entity<InputState>; 5],
     /// Themes of yours that did not read, each said.
     pub themes_refused: Vec<String>,
@@ -292,6 +295,7 @@ impl Pages {
             agents: Folder::default(),
             scope: None,
             forges: Vec::new(),
+            secret_providers: Vec::new(),
             themes_refused: Vec::new(),
             theme_search,
             vsx: None,

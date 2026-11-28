@@ -85,6 +85,12 @@ Any of these values may be a 1Password reference
 (`op://vault/item/field`); u0 reads it with 1Password's `op` CLI each
 time it is used.
 
+**Settings › Secrets** shows, for the machine chosen, whether each
+**Secret provider** is there (1Password's CLI, a 1Password service
+account's `OP_SERVICE_ACCOUNT_TOKEN`, the Keychain), and under **Kept
+secret** each agent whose variables are kept in the Keychain or read
+from 1Password, with **Change** to its page. No value is shown.
+
 The Keychain is macOS's. `u0-server` on Linux keeps no secrets: an
 agent variable or token marked secret cannot be used there.
 

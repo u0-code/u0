@@ -59,6 +59,8 @@ u0 的主目录及其 `logs/` 只有你可访问（0700）。u0 整体写入的�
 
 这些值都可以是 1Password 引用（`op://vault/item/field`）；每次使用时，u0 都会用 1Password 的 `op` CLI 读取它。
 
+**设置 › 机密** 针对所选机器显示每个 **机密来源** 是否可用（1Password 的 CLI、1Password 服务账号的 `OP_SERVICE_ACCOUNT_TOKEN`、钥匙串），并在 **保密的变量** 下列出变量存放在钥匙串中或从 1Password 读取的每个智能体，用 **更改** 前往它的页面。不会显示任何值。
+
 钥匙串是 macOS 的功能。Linux 上的 `u0-server` 不保存任何机密：标记为机密的智能体变量或令牌无法在那里使用。
 
 ## 远程控制 {#remote-control}
