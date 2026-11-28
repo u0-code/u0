@@ -254,7 +254,7 @@ pub fn capped<T>(lines: &[T]) -> (&[T], usize) {
 /// The line under output cut at `MOST`, saying how much of it is not
 /// drawn in the thread, with `Show all` to open the whole output in the
 /// right column (`LongAndMany`).
-fn left_out(faces: &Faces, n: usize, show_all: Option<gpui::AnyElement>) -> Div {
+pub fn left_out(faces: &Faces, n: usize, show_all: Option<gpui::AnyElement>) -> Div {
     let said = if n == 1 {
         crate::tr("… 1 more line not drawn")
     } else {
