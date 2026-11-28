@@ -158,7 +158,6 @@ impl Desk {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .child(Self::sidebar_toggle(true, cx))
                     .child(
                         CarbonButton::new("sb-back", crate::keys::hint(cx, "Back", "back"))
                             .variant(ButtonVariant::Ghost)
@@ -185,39 +184,35 @@ impl Desk {
             )
     }
 
-    /// The sidebar's toggle (⌘B): in its head while it is `shown`, hiding
-    /// it; at the start of the bar over the thread while it is not,
-    /// showing it.
-    pub(crate) fn sidebar_toggle(shown: bool, cx: &mut Context<Self>) -> CarbonButton {
+    /// What stands at the start of a bar while the sidebar is hidden:
+    /// New thread, and Show the sidebar where no layout buttons
+    /// (`layout_controls`) are drawn to show it (`App`: one control each).
+    pub(crate) fn sidebar_folded(show: bool, cx: &mut Context<Self>) -> Div {
         let desk = cx.entity();
-        let (label, icon) = if shown {
-            ("Hide the sidebar", CarbonIcon::SidePanelClose)
-        } else {
-            ("Show the sidebar", CarbonIcon::SidePanelOpen)
-        };
-        CarbonButton::new("sb-toggle", crate::keys::hint(cx, label, "toggle_sidebar"))
-            .variant(ButtonVariant::Ghost)
-            .size(ButtonSize::Sm)
-            .icon(icon)
-            .icon_only(true)
-            .on_click(move |_, window, cx| {
-                desk.update(cx, |d, cx| d.toggle_sidebar(window, cx));
-            })
-    }
-
-    /// What stands at the start of the bar over the thread while the
-    /// sidebar is hidden: its toggle, and New thread.
-    pub(crate) fn sidebar_folded(cx: &mut Context<Self>) -> Div {
         div()
             .flex()
             .flex_none()
             .items_center()
-            .child(Self::sidebar_toggle(false, cx))
+            .when(show, |strip| {
+                strip.child(
+                    CarbonButton::new(
+                        "sb-show",
+                        crate::keys::hint(cx, "Show the sidebar", "toggle_sidebar"),
+                    )
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Sm)
+                    .icon(CarbonIcon::SidePanelOpen)
+                    .icon_only(true)
+                    .on_click(move |_, window, cx| {
+                        desk.update(cx, |d, cx| d.toggle_sidebar(window, cx));
+                    }),
+                )
+            })
             .child(Self::new_thread_button(cx))
     }
 
     /// New thread (⌘N; with ⇧, in the last project at once): in the
-    /// sidebar's head, and beside its toggle while it is hidden.
+    /// sidebar's head, and at the start of the bar while it is hidden.
     pub(crate) fn new_thread_button(cx: &mut Context<Self>) -> CarbonButton {
         let desk = cx.entity();
         CarbonButton::new("sb-new", crate::keys::hint(cx, "New thread", "new_session"))
