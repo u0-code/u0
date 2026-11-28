@@ -150,21 +150,21 @@ Each entry of `prefs`:
 | `motion` | `"system"`, `"reduce"`, `"full"` | `"system"` | Motion in the window: as macOS's Reduce motion says, cut down (panels fade instead of sliding), or in full. |
 | `mono` | `"plex_mono"`, `"jet_brains"`, `"sf_mono"`, `"menlo"` | `"plex_mono"` | The font for code and numbers. |
 | `width` | `"comfortable"`, `"wide"`, `"full"` | `"comfortable"` | How wide the thread and composer read (720 pt, 880 pt, or the whole pane). |
-| `blue_orange` | bool | `false` | Lines added and removed in blue and orange, not green and red. |
+| `blue_orange` | bool | `false` | Lines added and removed in blue and orange, not green and red. **Diffs & pull requests › Diff colors**. |
 | `twelve` | bool | `false` | Times on a twelve-hour clock. **General › Language and time › Time format**. |
 | `language` | `"en"`, `"zh-CN"`, `"de"`, `"es"`, `"fr"`, `"ja"`, `"ko"`, `"pt-BR"`, `"ru"`, `"sv"` or `null` | `null` | The window's language. `null`: the system's where u0 has it, else English. **General › Language and time**. |
 | `terminal_size` | `"small"`, `"medium"`, `"large"` | `"medium"` | Text size in terminals. |
 | `shell` | `"login"`, `"zsh"`, `"bash"`, `"fish"` | `"login"` | The shell a terminal runs. `"login"`: your `$SHELL`. |
 | `diff_wrap` | bool | `true` | Wrap a diff's long lines instead of cutting them at the edge. |
-| `no_spacing` | bool | `false` | Leave changes only in spacing out of diffs. |
-| `side_by_side` | bool | `false` | Open a file's diff side by side, widening the right column. |
-| `diff_folded` | bool | `false` | Show a diff's files folded, each opened as wanted. |
+| `no_spacing` | bool | `false` | Leave changes only in spacing out of diffs. **Diffs & pull requests › Hide whitespace changes**. |
+| `side_by_side` | bool | `false` | Open a file's diff split, side by side, widening the right column. **Diffs & pull requests › Diff layout**. |
+| `diff_folded` | bool | `false` | Show a diff's files folded, each opened as wanted. **Diffs & pull requests › Default diff file state › Collapsed**. |
 | `diff_theme_colors` | bool | `false` | Use theme colors in diffs. |
 | `diff_auto_layout` | bool | `true` | Choose unified vs split diff layout automatically from width. |
 | `diff_context` | number | `3` | Unchanged lines shown around each change in a diff. |
-| `highlight_words` | bool | `true` | Highlight changed words inside modified lines. |
-| `collapse_large_diffs` | bool | `true` | Collapse diff files over 400 changed lines. |
-| `hide_test_files` | bool | `false` | Collapse test files under one summary row in diffs. |
+| `highlight_words` | bool | `true` | Mark the words that changed inside a line. **Diffs & pull requests › Highlight changed words**. |
+| `collapse_large_diffs` | bool | `true` | Fold a diff's files of more than 400 changed lines, where `diff_folded` does not fold them all. **Collapse large files**. |
+| `hide_test_files` | bool | `false` | Leave test files and folders out of the Diff tab; its toolbar's **Hide test files** sets it too. **Diffs & pull requests › Hide test files**. |
 | `open_prs_here` | bool | `true` | Open pull request links in u0's pull request view. |
 | `proactive_panels` | bool | `true` | Open diff and pull request panels proactively. |
 | `hidden_details` | list of `"context"`, `"plan"`, `"background"`, `"servers"`, `"terminals"`, `"lineage"`, `"linked"` | `[]` | Sections of a thread's details hidden from the right column. |

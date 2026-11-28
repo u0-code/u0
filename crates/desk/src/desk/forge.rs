@@ -886,7 +886,11 @@ impl Desk {
             }
             Answer::Diffed(n, Ok(patch)) if self.forge.chosen == Some(n) => {
                 let parsed = DiffFile::parse(&patch).unwrap_or_default();
-                self.forge.diff.update(cx, |d, cx| d.set_files(parsed, cx));
+                let unit = crate::aside::diff::inline_unit(&self.settings);
+                self.forge.diff.update(cx, |d, cx| {
+                    d.set_inline_unit(unit, cx);
+                    d.set_files(parsed, cx);
+                });
                 // What you viewed is known by the pull request's address,
                 // once it is read.
                 if matches!(self.forge.detail, Some(Ok(_))) {

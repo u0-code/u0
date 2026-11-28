@@ -43,10 +43,6 @@ impl Desk {
             "shell",
             "diff_wrap",
             "width",
-            "blue_orange",
-            "side_by_side",
-            "diff_folded",
-            "no_spacing",
             "glass",
             "backdrop",
         ]
@@ -58,7 +54,6 @@ impl Desk {
             self.mode_sgroup(&defaults, cx),
             self.fonts_sgroup(&defaults, cx),
             self.layout_sgroup(&defaults, cx),
-            self.diffs_sgroup(&defaults, cx),
             self.motion_sgroup(&defaults, cx),
         ];
         let tail = self.themes_library_section(query, faces, cx);
@@ -353,59 +348,6 @@ impl Desk {
             ],
         )
         .description(crate::tr("Density and how wide a thread is."))
-    }
-
-    fn diffs_sgroup(&self, defaults: &Settings, cx: &mut Context<Self>) -> SGroup {
-        SGroup::new(
-            crate::tr("Diffs"),
-            vec![
-                self.global_segmented_srow(
-                    "blue_orange",
-                    "What a change added and took away",
-                    "Blue and orange tell them apart without green and red.",
-                    [("Green and red", false), ("Blue and orange", true)],
-                    self.settings.blue_orange,
-                    defaults.blue_orange,
-                    |s, v| s.blue_orange = v,
-                    false,
-                    cx,
-                ),
-                self.global_segmented_srow(
-                    "side_by_side",
-                    "A file's diff opens",
-                    "Side by side widens the column beside the thread.",
-                    [("Stacked", false), ("Side by side", true)],
-                    self.settings.side_by_side,
-                    defaults.side_by_side,
-                    |s, v| s.side_by_side = v,
-                    false,
-                    cx,
-                ),
-                self.global_segmented_srow(
-                    "diff_folded",
-                    "A diff's files",
-                    "Folded, each shows its name and counts until opened.",
-                    [("Open", false), ("Folded", true)],
-                    self.settings.diff_folded,
-                    defaults.diff_folded,
-                    |s, v| s.diff_folded = v,
-                    false,
-                    cx,
-                ),
-                self.global_segmented_srow(
-                    "no_spacing",
-                    "Changes only in spacing",
-                    "Left out, a diff shows what changed in the words alone.",
-                    [("Shown", false), ("Left out", true)],
-                    self.settings.no_spacing,
-                    defaults.no_spacing,
-                    |s, v| s.no_spacing = v,
-                    false,
-                    cx,
-                ),
-            ],
-        )
-        .description(crate::tr("How a change is shown."))
     }
 
     fn motion_sgroup(&self, defaults: &Settings, cx: &mut Context<Self>) -> SGroup {

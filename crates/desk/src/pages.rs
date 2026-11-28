@@ -7,6 +7,7 @@ mod begin;
 mod browser;
 mod devices;
 mod diagnostics;
+mod diffs;
 mod flows;
 pub(crate) mod forge;
 mod hosts;
@@ -57,6 +58,8 @@ pub struct Pages {
     pub prefix: Entity<InputState>,
     /// The first port of this Mac a dev server on another is brought to.
     pub forward_port: Entity<InputState>,
+    /// Settings › Diffs & pull requests: the change its preview shows.
+    pub diff_preview: Entity<gpui::component::diff::DiffState>,
     /// The untracked files copied into a new worktree, as you write them.
     pub copy_untracked: Entity<InputState>,
     /// Your snooze presets as you write them, commas between.
@@ -260,6 +263,7 @@ impl Pages {
             settings_search,
             agent_search,
             prefix,
+            diff_preview: diffs::preview(cx),
             copy_untracked,
             snoozes,
             forward_port,

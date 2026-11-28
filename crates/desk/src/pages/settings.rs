@@ -92,15 +92,17 @@ pub enum Tab {
     Telemetry,
     Worktrees,
     Threads,
+    Diffs,
 }
 
 impl Tab {
     /// Each tab, in canonical index order.
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::General,
         Self::Devices,
         Self::Appearance,
         Self::Chat,
+        Self::Diffs,
         Self::Keybindings,
         Self::Browser,
         Self::Voice,
@@ -120,10 +122,11 @@ impl Tab {
         Self::About,
     ];
 
-    const APP_TABS: [Self; 6] = [
+    const APP_TABS: [Self; 7] = [
         Self::General,
         Self::Appearance,
         Self::Chat,
+        Self::Diffs,
         Self::Keybindings,
         Self::Browser,
         Self::Voice,
@@ -177,6 +180,7 @@ impl Tab {
             Self::Telemetry => "Telemetry",
             Self::Worktrees => "Worktrees",
             Self::Threads => "Threads",
+            Self::Diffs => "Diffs & pull requests",
         })
     }
 
@@ -203,6 +207,7 @@ impl Tab {
             Self::Telemetry => CarbonIcon::View,
             Self::Worktrees => CarbonIcon::Fork,
             Self::Threads => CarbonIcon::ListBulleted,
+            Self::Diffs => CarbonIcon::PullRequest,
             Self::About => CarbonIcon::Information,
         }
     }
@@ -230,6 +235,7 @@ impl Tab {
             Self::Telemetry => "gauge",
             Self::Worktrees => "fork",
             Self::Threads => "list",
+            Self::Diffs => "pull-request",
         }
     }
 
@@ -240,6 +246,7 @@ impl Tab {
             Self::General
                 | Self::Appearance
                 | Self::Chat
+                | Self::Diffs
                 | Self::Browser
                 | Self::Voice
                 | Self::Keybindings

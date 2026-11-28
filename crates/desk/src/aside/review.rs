@@ -394,7 +394,7 @@ impl Desk {
             .count();
         let tree_files: Vec<TreeFile> = files
             .iter()
-            .filter(|f| !(self.review.no_tests && is_test(&f.path)))
+            .filter(|f| !(self.settings.hide_test_files && is_test(&f.path)))
             .map(|f| {
                 TreeFile::new(f.path.clone(), file_status_of(f), f.added, f.gone)
                     .viewed(s.git.viewed.contains(&f.path))
@@ -603,7 +603,7 @@ impl Desk {
         let files = files.unwrap_or_default();
         let shown = files
             .iter()
-            .filter(|f| !(self.review.no_tests && is_test(&f.path)))
+            .filter(|f| !(self.settings.hide_test_files && is_test(&f.path)))
             .count();
 
         let content = if reading {

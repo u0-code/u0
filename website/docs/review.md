@@ -47,6 +47,13 @@ spacing**, **Hide test files**, **Find in the diff**, and **Read the
 changes again**. In a folder of several repositories, a chip chooses the
 repository.
 
+**Settings › Diffs & pull requests** sets how every diff is drawn, with
+a preview that follows what you pick: **Diff colors**, **Diff layout**
+(**Unified** or **Split**), **Highlight changed words**, **Default diff
+file state** (**Expanded**, **Collapsed**, or **Collapse large files**:
+those of more than 400 changed lines), **Hide whitespace changes** and
+**Hide test files**. The toolbar's toggles change the same settings.
+
 Each file's header has its status, its path, **Copy path**, its lines
 added and removed, and **Viewed**: a file you tick folds.
 

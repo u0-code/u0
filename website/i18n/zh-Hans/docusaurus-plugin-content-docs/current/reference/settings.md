@@ -140,21 +140,21 @@ u0 把设置保存在其主目录（`~/.u0`，或 `U0_HOME`）中的 `settings.j
 | `motion` | `"system"`、`"reduce"`、`"full"` | `"system"` | 窗口里的动效：跟随 macOS 的“减弱动态效果”，始终减弱（面板淡入而不滑动），或完整显示。 |
 | `mono` | `"plex_mono"`、`"jet_brains"`、`"sf_mono"`、`"menlo"` | `"plex_mono"` | 代码和数字使用的字体。 |
 | `width` | `"comfortable"`、`"wide"`、`"full"` | `"comfortable"` | 对话和输入框的显示宽度（720 pt、880 pt，或整个面板）。 |
-| `blue_orange` | bool | `false` | 新增和删除的行用蓝色和橙色显示，而不是绿色和红色。 |
+| `blue_orange` | bool | `false` | 新增和删除的行用蓝色和橙色显示，而不是绿色和红色。**差异与拉取请求 › 差异颜色**。 |
 | `twelve` | bool | `false` | 时间使用十二小时制。**通用 › 语言和时间 › 时间格式**。 |
 | `language` | `"en"`、`"zh-CN"`、`"de"`、`"es"`、`"fr"`、`"ja"`、`"ko"`、`"pt-BR"`、`"ru"`、`"sv"` 或 `null` | `null` | 窗口的语言。`null`：如果 u0 支持系统语言则使用系统语言，否则使用英语。**通用 › 语言和时间**。 |
 | `terminal_size` | `"small"`、`"medium"`、`"large"` | `"medium"` | 终端中的文字大小。 |
 | `shell` | `"login"`、`"zsh"`、`"bash"`、`"fish"` | `"login"` | 终端运行的 shell。`"login"`：你的 `$SHELL`。 |
 | `diff_wrap` | bool | `true` | diff 中的长行自动换行，而不是在边缘截断。 |
-| `no_spacing` | bool | `false` | diff 中不显示仅涉及空白的改动。 |
-| `side_by_side` | bool | `false` | 以并排方式打开文件的 diff，并加宽右侧栏。 |
-| `diff_folded` | bool | `false` | diff 中的文件默认折叠显示，按需逐个展开。 |
+| `no_spacing` | bool | `false` | diff 中不显示仅涉及空白的改动。**差异与拉取请求 › 隐藏空白改动**。 |
+| `side_by_side` | bool | `false` | 以并排方式打开文件的 diff，并加宽右侧栏。**差异与拉取请求 › 差异布局**。 |
+| `diff_folded` | bool | `false` | diff 中的文件默认折叠显示，按需逐个展开。**差异与拉取请求 › 差异文件的默认状态 › 折叠**。 |
 | `diff_theme_colors` | bool | `false` | 在 diff 中使用主题配色。 |
 | `diff_auto_layout` | bool | `true` | 按面板宽度自动选择统一或并排 diff 布局。 |
 | `diff_context` | 数字 | `3` | diff 中每处改动周围显示的未改动行数。 |
-| `highlight_words` | bool | `true` | 高亮改动行内部变更的词与字符。 |
-| `collapse_large_diffs` | bool | `true` | 自动折叠超过 400 行改动的 diff 文件。 |
-| `hide_test_files` | bool | `false` | 在 diff 中将测试文件折叠为单行汇总。 |
+| `highlight_words` | bool | `true` | 标出一行中改动的词。**差异与拉取请求 › 突出显示改动的词**。 |
+| `collapse_large_diffs` | bool | `true` | 在 `diff_folded` 没有折叠全部文件时，折叠改动超过 400 行的文件。**折叠大文件**。 |
+| `hide_test_files` | bool | `false` | 在差异标签页中略去测试文件和文件夹；工具栏的 **隐藏测试文件** 也会设置它。**差异与拉取请求 › 隐藏测试文件**。 |
 | `open_prs_here` | bool | `true` | 在 u0 内置拉取请求视图中打开 PR 链接。 |
 | `proactive_panels` | bool | `true` | 编辑文件或关联 PR 时主动展开右侧面板。 |
 | `hidden_details` | `"context"`、`"plan"`、`"background"`、`"servers"`、`"terminals"`、`"lineage"`、`"linked"` 的列表 | `[]` | 在右侧栏中隐藏的线程详情部分。 |

@@ -649,6 +649,13 @@ impl SGroup {
         self
     }
 
+    /// What the section shows above its rows (a preview), which a search
+    /// leaves out.
+    pub fn lead(mut self, shown: AnyElement) -> Self {
+        self.rows.insert(0, (SharedString::default(), shown));
+        self
+    }
+
     fn into_section(self, query: &str) -> Option<AnyElement> {
         let q = query.to_lowercase();
         let group_hit = !q.is_empty()

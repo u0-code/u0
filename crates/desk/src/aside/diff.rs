@@ -12,7 +12,7 @@ use gpui::component::{
     Sizable as _,
     diff::{
         Diff, DiffAnnotation, DiffChangeIndicator, DiffFile, DiffFileStatus as KitStatus,
-        DiffLinePosition, DiffMode, DiffSide, DiffSpanHighlight, DiffState,
+        DiffInlineUnit, DiffLinePosition, DiffMode, DiffSide, DiffSpanHighlight, DiffState,
     },
     input::Input,
     list::ListItem,
@@ -253,6 +253,16 @@ fn ft_card(
         )
 }
 
+/// How many lines a file's diff changes before it is large: folded where
+/// the settings fold large files (`collapse_large_diffs`).
+const LARGE: usize = 400;
+
+/// The unit a diff marks the changes inside a line in, as the settings
+/// say (`highlight_words`): words, or none.
+pub(crate) fn inline_unit(settings: &crate::settings::Settings) -> Option<DiffInlineUnit> {
+    settings.highlight_words.then_some(DiffInlineUnit::Word)
+}
+
 impl Desk {
     /// Give the column's diff view the files the scope picks now, when they
     /// are not what it holds: drawn each frame, so set only on a change.
@@ -261,7 +271,7 @@ impl Desk {
         let files = files_of(s, &self.review.scope).unwrap_or_default();
         let shown: Vec<&FileDiff> = files
             .iter()
-            .filter(|f| !(self.review.no_tests && is_test(&f.path)))
+            .filter(|f| !(self.settings.hide_test_files && is_test(&f.path)))
             .collect();
         let held = (
             s.key,
@@ -278,6 +288,11 @@ impl Desk {
         if self.review.shown.as_ref() != Some(&held) {
             let parsed = parsed(&shown);
             let folded = self.settings.diff_folded;
+            let large: Vec<SharedString> = (shown.iter())
+                .filter(|_| !folded && self.settings.collapse_large_diffs)
+                .filter(|f| f.added + f.gone > LARGE)
+                .map(|f| f.path.clone().into())
+                .collect();
             let paths: Vec<String> = shown.iter().map(|f| f.path.clone()).collect();
             let words = self.review.find.read(cx).value().to_string();
             self.review.hits = if words.trim().is_empty() {
@@ -288,6 +303,7 @@ impl Desk {
             state.update(cx, |st, cx| {
                 st.set_files(parsed, cx);
                 st.set_all_files_collapsed(folded, cx);
+                st.set_files_collapsed(large, true, cx);
             });
             self.review.tree.update(cx, |t, cx| {
                 t.set_items(tree_of(paths.iter().map(String::as_str)), cx);
@@ -295,8 +311,10 @@ impl Desk {
             self.review.shown = Some(held);
         }
         let reveal = self.review.reveal.take();
+        let unit = inline_unit(&self.settings);
         state.update(cx, |st, cx| {
             st.set_mode(mode, cx);
+            st.set_inline_unit(unit, cx);
             if let Some(path) = reveal.filter(|p| st.files().iter().any(|f| f.path() == p)) {
                 st.set_file_collapsed(&path, false, cx);
                 st.scroll_to_file(&path, cx);
@@ -365,7 +383,12 @@ impl Desk {
             .iter()
             .fold((0, 0), |(a, g), f| (a + f.added, g + f.gone));
         let tests = files.iter().filter(|f| is_test(&f.path)).count();
-        let shown = files.len() - if self.review.no_tests { tests } else { 0 };
+        let shown = files.len()
+            - if self.settings.hide_test_files {
+                tests
+            } else {
+                0
+            };
         let head = self.diff_bar(faces, s, cx);
 
         let tool = |id: &'static str, icon: &'static str, tip: &'static str, on: bool| {
@@ -452,10 +475,11 @@ impl Desk {
                         "diff-tests",
                         "file",
                         "Hide test files",
-                        self.review.no_tests,
+                        self.settings.hide_test_files,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.review.no_tests = !this.review.no_tests;
+                        this.settings.hide_test_files = !this.settings.hide_test_files;
+                        this.save_settings();
                         cx.notify();
                     })),
                 )
