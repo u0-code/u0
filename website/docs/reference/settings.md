@@ -75,11 +75,11 @@ Each entry of `prefs`:
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `settle_days` | days or `null` | `7` | A thread left this long is marked done. `null`: never. **General › Done for now**. |
+| `settle_days` | days or `null` | `7` | A thread left this long is marked done. `null`: never. **Threads › Settling and archiving**. |
 | `settle_merged` | bool | `true` | A thread whose pull request merged or closed is done. |
 | `keep_with_pr` | bool | `false` | A thread with an open pull request is never done, however long it is left. |
 | `snoozes` | list of strings | `["1h", "tomorrow", "next week"]` | The snooze choices offered first, each as you would type it in **Custom…**. |
-| `resume_at_reset` | bool | `true` | A turn an agent's usage limit stopped goes on by itself when the limit resets, where the agent says when. **General › In the background**. |
+| `resume_at_reset` | bool | `true` | A turn an agent's usage limit stopped goes on by itself when the limit resets, where the agent says when. **Threads › Snooze and limits**. |
 | `sort` | `"used"`, `"updated"`, `"begun"`, `"name"` | `"used"` | How the sidebar orders a project's threads: by your last message, by any activity, by when it began, or by name. **General › Sidebar › Thread order**. |
 | `project_grouping` | `"by_project"`, `"by_machine"`, `"flat"` | `"by_project"` | How threads are grouped in the sidebar. |
 | `project_order` | `"manual"`, `"activity"`, `"name"` | `"manual"` | How the sidebar orders projects, pinned ones first: as you drag them in **Projects** (`folders`' order), by their threads' latest activity, or by name. **General › Sidebar › Project order**. |
@@ -91,7 +91,7 @@ Each entry of `prefs`:
 | `default_modes` | map: agent id → mode id | `{}` | The mode a new thread of each agent begins with, where nothing was last chosen in its project. **New threads › Everywhere › Mode**. |
 | `ask_before_push` | bool | `true` | Ask before `git push` runs in a thread. |
 | `streaming` | bool | `true` | Stream replies as they are written. |
-| `archive_after` | days or `null` | `30` | Days after settling before a thread is archived (`null`: never). |
+| `archive_after` | days or `null` | `30` | Days a thread stays settled before it is archived; a pinned one, or the one on screen, is not. `null`: never. **Threads › Archive settled threads after**. |
 | `snooze_until_reset` | bool | `true` | Offer snoozing until usage limits reset. |
 | `views` | list of `{name, kind, state, part, search}` | `[]` | Saved views of the PRs and Issues pages. `kind` is `"Pr"` or `"Issue"`. |
 

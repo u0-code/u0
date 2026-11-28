@@ -91,11 +91,12 @@ pub enum Tab {
     Workflows,
     Telemetry,
     Worktrees,
+    Threads,
 }
 
 impl Tab {
     /// Each tab, in canonical index order.
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::General,
         Self::Devices,
         Self::Appearance,
@@ -111,6 +112,7 @@ impl Tab {
         Self::Writing,
         Self::Tasks,
         Self::Workflows,
+        Self::Threads,
         Self::Archive,
         Self::Usage,
         Self::Diagnostics,
@@ -136,6 +138,7 @@ impl Tab {
                 Self::Writing,
                 Self::Tasks,
                 Self::Workflows,
+                Self::Threads,
                 Self::Archive,
                 Self::Usage,
             ],
@@ -173,6 +176,7 @@ impl Tab {
             Self::Workflows => "Workflows",
             Self::Telemetry => "Telemetry",
             Self::Worktrees => "Worktrees",
+            Self::Threads => "Threads",
         })
     }
 
@@ -198,6 +202,7 @@ impl Tab {
             Self::Diagnostics => CarbonIcon::Activity,
             Self::Telemetry => CarbonIcon::View,
             Self::Worktrees => CarbonIcon::Fork,
+            Self::Threads => CarbonIcon::ListBulleted,
             Self::About => CarbonIcon::Information,
         }
     }
@@ -224,6 +229,7 @@ impl Tab {
             Self::Workflows => "list",
             Self::Telemetry => "gauge",
             Self::Worktrees => "fork",
+            Self::Threads => "list",
         }
     }
 

@@ -1044,19 +1044,38 @@ impl Desk {
 
     /// Settle what has been left as many days as its server's settings
     /// say, unless it is pinned or settled, or has a pull request open and
-    /// they say to keep those.
-    /// The sessions settled so come back, for what runs as they settle.
+    /// they say to keep those; and archive what has been settled as many
+    /// days as they say after (`archive_after`), unless it is pinned or on
+    /// screen. The sessions settled so come back, for what runs as they
+    /// settle.
     pub(crate) fn settle_idle(&mut self) -> Vec<u64> {
-        let rules: Vec<(crate::hub::Host, Option<u32>, bool)> = (self.machines.iter())
+        let rules: Vec<(crate::hub::Host, Option<u32>, bool, Option<u32>)> = (self.machines.iter())
             .map(|m| {
                 let s = self.settings_on(m.host);
-                (m.host, s.settle_days, s.keep_with_pr)
+                (m.host, s.settle_days, s.keep_with_pr, s.archive_after)
             })
             .collect();
         let now = SystemTime::now();
         let mut settled = Vec::new();
+        let mut archived = Vec::new();
         for s in &mut self.sessions.all {
-            let Some(&(_, Some(days), keep_with_pr)) = rules.iter().find(|r| r.0 == s.host) else {
+            let Some(&(_, settle_days, keep_with_pr, archive_after)) =
+                rules.iter().find(|r| r.0 == s.host)
+            else {
+                continue;
+            };
+            let resting = matches!(s.state, State::Closed | State::Idle);
+            if resting
+                && Some(s.key) != self.current
+                && !s.meta.flags.archived
+                && s.meta.flags.pinned.is_none()
+                && archive_due(s.meta.flags.settled, archive_after, store::secs(now))
+            {
+                s.meta.flags.archived = true;
+                archived.push(s.key);
+                continue;
+            }
+            let Some(days) = settle_days else {
                 continue;
             };
             let after = Duration::from_secs(u64::from(days) * 24 * 3600);
@@ -1073,7 +1092,10 @@ impl Desk {
                 settled.push(s.key);
             }
         }
-        if !settled.is_empty() {
+        for &key in &archived {
+            self.clean_split(key);
+        }
+        if !settled.is_empty() || !archived.is_empty() {
             self.save_index();
         }
         settled
@@ -1257,6 +1279,14 @@ pub fn out_of_planning(s: &Session) -> Option<Out> {
     })
 }
 
+/// Whether a session settled at `settled` (seconds since the epoch) is
+/// to be archived at `now`, `after` days on; none, never.
+fn archive_due(settled: Option<u64>, after: Option<u32>, now: u64) -> bool {
+    settled
+        .zip(after)
+        .is_some_and(|(at, days)| now.saturating_sub(at) >= u64::from(days) * 86_400)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1281,6 +1311,15 @@ mod tests {
             Out::Mode(id, name) => (id, name),
             Out::Option(id, value, name) => (format!("{id}={value}"), name),
         })
+    }
+
+    #[test]
+    fn a_settled_thread_is_archived_once_it_is_left_settled_as_long_as_the_settings_say() {
+        let day = 86_400;
+        assert!(!super::archive_due(None, Some(30), 100 * day));
+        assert!(!super::archive_due(Some(day), None, 100 * day));
+        assert!(!super::archive_due(Some(day), Some(30), 30 * day));
+        assert!(super::archive_due(Some(day), Some(30), 31 * day));
     }
 
     #[test]

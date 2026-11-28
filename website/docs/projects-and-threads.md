@@ -158,7 +158,11 @@ A thread settles (is marked done) on its own when:
 - its pull request merged or closed (`settle_merged`).
 
 A pinned thread, one set to never settle, and (with `keep_with_pr`) one
-with an open pull request do not.
+with an open pull request do not. **Settings › Threads** sets these.
+
+A thread left settled for `archive_after` days (30 by default; **Archive
+settled threads after**) is archived on its own, unless it is pinned or
+on screen; restore it from **Settings › Archive**.
 
 ### Links
 

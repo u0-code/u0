@@ -23,6 +23,7 @@ mod tasks;
 mod telemetry;
 mod theme_drawer;
 mod theme_library;
+mod threads;
 mod updates;
 mod usage;
 mod voice;
