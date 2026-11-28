@@ -1,22 +1,30 @@
 //! An issue read beside the list, as the Issues board sets it: its state,
 //! key and host over it, with it opened there and closed; its title,
 //! labels, state, priority and who it is assigned to, and its words; the
-//! threads about it, and a new one; what was said, and the line to say
-//! something.
+//! threads about it, linked pull requests, what was said, and the line to
+//! say something.
 
-use gpui::component::{Sizable as _, input::Textarea, scroll::ScrollableElement as _};
+use agent_client_protocol::v1::schema::SessionConfigOptionCategory;
+use gpui::component::scroll::ScrollableElement as _;
 use gpui::{AnyElement, Context, Div, SharedString, div, prelude::*, px};
 use u0ui::{
+    components::textarea::Textarea,
     prelude::*,
-    t3::review::{IssueStateGlyph, LabelChip, Priority},
-    u0::shell::{ThreadRow, ThreadStatus},
+    t3::{
+        Status as ThreadStatus,
+        review::{IssueStateGlyph, LabelChip, Priority, PullRequestState},
+        shell::ThreadRow,
+    },
+    u0::panels::{LinkedItem, LinkedItemsSection, LinkedItemsTexts},
 };
 
 use crate::{
-    desk::{Desk, lists},
+    desk::{Desk, Page, lists},
     fonts::Faces,
-    github::{Act, Detail},
-    markdown, theme, ui,
+    github::{Act, Detail, Kind},
+    markdown,
+    store::Link,
+    theme, ui,
 };
 
 impl Desk {
@@ -37,7 +45,7 @@ impl Desk {
             Some(Ok(_)) if self.forge.editing => {
                 shell.child(self.forge_form(faces, &crate::tr("Edit"), crate::tr("Save"), cx))
             }
-            Some(Ok(d)) => shell.child(self.issue_head(d, cx)).child(
+            Some(Ok(d)) => shell.child(Self::issue_head(d, cx)).child(
                 div()
                     .id("issue-body")
                     .flex_1()
@@ -51,15 +59,16 @@ impl Desk {
                             .p(px(24.))
                             .child(Self::issue_about(faces, d, cx))
                             .child(self.issue_threads_section(d, cx))
+                            .child(self.issue_linked_section(d, cx))
                             .child(self.issue_said(faces, d, cx)),
                     ),
             ),
         }
     }
 
-    /// Its state, key, host and team; it opened there, closed or opened
-    /// again, and the rest of what can be done with it.
-    fn issue_head(&self, d: &Detail, cx: &mut Context<Self>) -> Div {
+    /// Its state, key, host and team; it opened there and closed or opened
+    /// again.
+    fn issue_head(d: &Detail, cx: &mut Context<Self>) -> Div {
         let item = &d.item;
         let host = crate::forge::Host::of_url(&item.url);
         let key = (item.key.clone()).unwrap_or_else(|| format!("#{}", item.number));
@@ -84,7 +93,7 @@ impl Desk {
             .pr(px(12.))
             .border_b_1()
             .border_color(theme::role(ColorRole::BorderSubtle01))
-            .child(IssueStateGlyph::new(super::issue_state(item)))
+            .child(IssueStateGlyph::new(super::issue_state(item)).interactive_progress(true))
             .child(
                 ui::one_line(
                     div()
@@ -119,7 +128,6 @@ impl Desk {
                     this.act_forge(if open { Act::Close } else { Act::Reopen }, cx);
                 })),
             )
-            .child(self.forge_actions(item, cx))
     }
 
     /// Its title; its labels, state, priority and who it is assigned to;
@@ -152,7 +160,14 @@ impl Desk {
             let who = d.assignees.join(", ");
             words.push(crate::tr_with("Assigned to %{who}", &[("who", &who)]).to_string());
         }
-        for w in words {
+        for (idx, w) in words.into_iter().enumerate() {
+            if idx > 0 {
+                meta = meta.child(
+                    div()
+                        .text_color(theme::role(ColorRole::TextHelper))
+                        .child("·"),
+                );
+            }
             meta = meta.child(div().child(w));
         }
         div()
@@ -174,7 +189,7 @@ impl Desk {
     }
 
     /// The threads about it, the latest first, each opened with a press;
-    /// one begun, or triage asked for.
+    /// primary CTA answers waiting questions or opens/starts a thread.
     fn issue_threads_section(&self, d: &Detail, cx: &mut Context<Self>) -> Div {
         let Some(place) = self.forge.folder.clone() else {
             return div();
@@ -191,24 +206,84 @@ impl Desk {
                         ThreadStatus::NeedsYou
                     }
                     Some(lists::Status::Failed | lists::Status::Limited) => ThreadStatus::Failed,
-                    _ => ThreadStatus::Idle,
+                    Some(lists::Status::Done | lists::Status::Woke) => ThreadStatus::Done,
+                    None => ThreadStatus::Idle,
                 };
-                ThreadRow::new(
+                let agent = self.name_of(&s.meta.agent);
+                let model = Self::option_name(s, &SessionConfigOptionCategory::Model);
+                let mut prov_parts = vec![agent];
+                if let Some(m) = model {
+                    prov_parts.push(m);
+                }
+                if let Some(pr) = &s.git.pr {
+                    prov_parts.push(format!("#{}", pr.number));
+                }
+                let mut row = ThreadRow::new(
                     SharedString::from(format!("issue-thread-{key}")),
                     s.meta.title.clone(),
                 )
                 .status(status)
+                .provider(prov_parts.join(" · "))
                 .time(crate::when::ago(s.meta.updated, now))
                 .unread(s.meta.flags.unread)
                 .on_click({
                     let desk = cx.entity();
                     move |window, cx| desk.update(cx, |this, cx| this.show(key, window, cx))
-                })
-                .into_any_element()
+                });
+                if let Some(branch) = &s.branch {
+                    row = row.branch(branch.clone());
+                }
+                if status == ThreadStatus::Working
+                    && let Some(since) = s.since
+                {
+                    row = row.elapsed(since.elapsed().as_secs());
+                }
+                div().ml(px(-16.)).mr(px(-8.)).child(row).into_any_element()
             })
             .collect();
         let title = d.item.title.clone();
-        let (p2, t2) = (place.clone(), title.clone());
+        let primary_btn = if let Some(first) = threads.first().copied() {
+            let first_key = first.key;
+            let q_count = first
+                .eliciting()
+                .and_then(|e| e.form.as_ref())
+                .map(|f| f.properties.len())
+                .filter(|&c| c > 0)
+                .or_else(|| first.asks().then_some(1));
+            let label = match q_count {
+                Some(c) if c > 1 => crate::tr_with("Answer %{n} questions", &[("n", &c)]),
+                Some(_) => crate::tr("Answer question"),
+                None => crate::tr("Open thread"),
+            };
+            Button::new("issue-primary-thread", label)
+                .variant(ButtonVariant::Primary)
+                .size(ButtonSize::Sm)
+                .icon(CarbonIcon::ArrowRight)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.show(first_key, window, cx);
+                }))
+        } else {
+            let (p2, t2) = (place.clone(), title.clone());
+            Button::new("issue-start", crate::tr("Start thread"))
+                .variant(ButtonVariant::Primary)
+                .size(ButtonSize::Sm)
+                .icon(CarbonIcon::Add)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.start_from_issue(p2.clone(), n, &t2, false, window, cx);
+                }))
+        };
+        let mut acts = div().flex().gap(px(8.)).mt(px(4.)).child(primary_btn);
+        if !threads.is_empty() {
+            acts = acts.child(
+                Button::new("issue-start", crate::tr("New thread"))
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Sm)
+                    .icon(CarbonIcon::Add)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.start_from_issue(place.clone(), n, &title, false, window, cx);
+                    })),
+            );
+        }
         div()
             .flex()
             .flex_col()
@@ -224,33 +299,95 @@ impl Desk {
                     })),
             )
             .children(rows)
-            .child(
-                div()
-                    .flex()
-                    .gap(px(8.))
-                    .mt(px(4.))
-                    .child(
-                        Button::new("issue-start", crate::tr("Start thread"))
-                            .variant(if threads.is_empty() {
-                                ButtonVariant::Primary
-                            } else {
-                                ButtonVariant::Ghost
-                            })
-                            .size(ButtonSize::Sm)
-                            .icon(CarbonIcon::Add)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.start_from_issue(p2.clone(), n, &t2, false, window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("issue-triage", crate::tr("Triage it"))
-                            .variant(ButtonVariant::Ghost)
-                            .size(ButtonSize::Sm)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.start_from_issue(place.clone(), n, &title, true, window, cx);
-                            })),
-                    ),
-            )
+            .child(acts)
+    }
+
+    /// Linked pull requests associated with threads on this issue.
+    fn issue_linked_section(&self, d: &Detail, cx: &mut Context<Self>) -> Div {
+        let Some(place) = self.forge.folder.clone() else {
+            return div();
+        };
+        let threads = self.issue_threads(&place, d.item.number);
+        let mut entries: Vec<(LinkedItem, u64, Link)> = Vec::new();
+        let mut seen: Vec<u64> = Vec::new();
+        for s in threads {
+            if let Some(pr) = &s.git.pr
+                && !seen.contains(&pr.number)
+            {
+                seen.push(pr.number);
+                let state = match (pr.state.as_str(), pr.draft) {
+                    (_, true) => PullRequestState::Draft,
+                    ("merged", _) => PullRequestState::Merged,
+                    ("closed", _) => PullRequestState::Closed,
+                    _ => PullRequestState::Open,
+                };
+                let mut item =
+                    LinkedItem::pull_request(format!("#{}", pr.number), state, pr.title.clone());
+                if let Some(c) = super::checks_of((pr.passed, pr.failed, pr.going)) {
+                    item = item.checks(c);
+                }
+                entries.push((
+                    item,
+                    s.key,
+                    Link {
+                        kind: Kind::Pr,
+                        number: pr.number,
+                        title: pr.title.clone(),
+                    },
+                ));
+            }
+            for l in &s.meta.links {
+                if l.kind == Kind::Pr && !seen.contains(&l.number) {
+                    seen.push(l.number);
+                    entries.push((
+                        LinkedItem::pull_request(
+                            format!("#{}", l.number),
+                            PullRequestState::Open,
+                            l.title.clone(),
+                        ),
+                        s.key,
+                        l.clone(),
+                    ));
+                }
+            }
+        }
+        let unlink_map: Vec<(SharedString, u64, Link)> = entries
+            .iter()
+            .map(|(it, k, l)| (it.id.clone(), *k, l.clone()))
+            .collect();
+        let desk_link = cx.entity();
+        let desk_unlink = cx.entity();
+        let texts = LinkedItemsTexts {
+            title: crate::tr("Linked"),
+            link: crate::tr("Link"),
+            unlink: std::rc::Rc::new(|id| crate::tr_with("Unlink %{id}", &[("id", &id)])),
+            empty: crate::tr("No pull requests or issues linked to this session."),
+        };
+        div().child(
+            LinkedItemsSection::new("issue-linked", entries.into_iter().map(|(it, _, _)| it))
+                .texts(texts)
+                .on_link(move |window, cx| {
+                    desk_link.update(cx, |this, cx| {
+                        this.forge.folder = Some(place.clone());
+                        this.forge.every = None;
+                        this.forge.kind = Kind::Pr;
+                        this.forge.chosen = None;
+                        this.forge.detail = None;
+                        this.list_forge(cx);
+                        this.open_page(Page::Forge(Kind::Pr), window, cx);
+                    });
+                })
+                .on_unlink(move |id, _, cx| {
+                    if let Some((_, key, link)) = unlink_map.iter().find(|(i, _, _)| i == &id) {
+                        let link = link.clone();
+                        let key = *key;
+                        desk_unlink.update(cx, |this, cx| {
+                            this.link(key, link);
+                            cx.notify();
+                        });
+                    }
+                }),
+        )
     }
 
     /// What was said on it, oldest first, and the line to say something,
@@ -298,7 +435,12 @@ impl Desk {
             );
         }
         said.child(div().h(px(12.)))
-            .child(Textarea::new(&self.forge.line).small())
+            .child(
+                Textarea::new("issue-comment", &self.forge.line)
+                    .placeholder(crate::tr("Leave a comment"))
+                    .rows(2)
+                    .layer(u0ui::theme::LayerLevel::Two),
+            )
             .child(
                 div()
                     .flex()

@@ -122,14 +122,14 @@ impl Limit {
         self.status == "rejected"
     }
 
-    /// The window as read: "5-hour", "Weekly", "Weekly · Opus".
+    /// The window as read: "5-hour", "weekly", "weekly · Opus".
     pub fn name(&self) -> String {
         match self.window.as_str() {
             "five_hour" => "5-hour".into(),
-            "seven_day" => "Weekly".into(),
+            "seven_day" => "weekly".into(),
             w => match w.strip_prefix("seven_day_") {
-                Some(model) => format!("Weekly · {}", capital(model)),
-                None => capital(&w.replace('_', " ")),
+                Some(model) => format!("weekly · {}", capital(model)),
+                None => w.replace('_', " "),
             },
         }
     }
@@ -303,7 +303,7 @@ mod tests {
         assert_eq!(used[0].at, 7);
         assert!(l.reached());
         assert_eq!(l.resets, Some(1_800_000_000));
-        assert_eq!(l.name(), "Weekly · Opus");
+        assert_eq!(l.name(), "weekly · Opus");
     }
 
     #[test]

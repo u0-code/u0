@@ -34,6 +34,13 @@ pub const PERIODS: [(&str, &str, Option<u64>); 5] = [
     ("all", "All", None),
 ];
 
+/// One time bucket on the `Tokens per day` chart.
+struct Bucket {
+    start: u64,
+    label: String,
+    current: bool,
+}
+
 /// Tokens reported across turns: input, output, cache read, cache write.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct Took {
@@ -339,13 +346,149 @@ impl Desk {
         let mut by_agent: BTreeMap<String, u64> = BTreeMap::new();
         let mut by_model: BTreeMap<(String, String), Took> = BTreeMap::new();
 
-        // 7-day daily buckets ending today (local midnight boundaries).
+        // Dynamic chart buckets across the selected period.
         let today_start = store::secs(when::start_of_day(now));
-        let day_starts: [u64; 7] = std::array::from_fn(|i| {
-            let back = 6_i32 - i32::try_from(i).unwrap_or(0);
-            store::secs(when::at_minute(now, -back, 0))
-        });
-        let mut day_by_agent: [BTreeMap<String, u64>; 7] = Default::default();
+        let earliest_at = matching_sessions
+            .iter()
+            .filter_map(|s| self.used.get(&s.key))
+            .flatten()
+            .filter(|u| matches!(u.what, Use::Tokens(_)) && u.at > 0)
+            .map(|u| u.at)
+            .min()
+            .unwrap_or(today_start);
+        let buckets: Vec<Bucket> = match self.pages.period {
+            Some(1) => {
+                let hour_start = now_secs - (now_secs % 3_600);
+                (0..24)
+                    .map(|i| {
+                        let start =
+                            hour_start.saturating_sub(u64::try_from(23 - i).unwrap_or(0) * 3_600);
+                        let label = if i == 23 {
+                            crate::tr("Now").to_string()
+                        } else if i % 6 == 0 {
+                            when::clock(store::time(start), self.settings.twelve)
+                        } else {
+                            String::new()
+                        };
+                        Bucket {
+                            start,
+                            label,
+                            current: i == 23,
+                        }
+                    })
+                    .collect()
+            }
+            Some(7) => (0..7_i32)
+                .map(|i| {
+                    let back = 6 - i;
+                    let start = store::secs(when::at_minute(now, -back, 0));
+                    let is_today = start == today_start;
+                    let label = if is_today {
+                        crate::tr("Today").to_string()
+                    } else {
+                        when::short_day(store::time(start))
+                    };
+                    Bucket {
+                        start,
+                        label,
+                        current: is_today,
+                    }
+                })
+                .collect(),
+            Some(30) => (0..30_i32)
+                .map(|i| {
+                    let back = 29 - i;
+                    let start = store::secs(when::at_minute(now, -back, 0));
+                    let is_today = start == today_start;
+                    let label = if is_today {
+                        crate::tr("Today").to_string()
+                    } else if i % 7 == 0 {
+                        when::short_day(store::time(start))
+                    } else {
+                        String::new()
+                    };
+                    Bucket {
+                        start,
+                        label,
+                        current: is_today,
+                    }
+                })
+                .collect(),
+            Some(90) => (0..13_i32)
+                .map(|i| {
+                    let back = (12 - i) * 7;
+                    let start = store::secs(when::at_minute(now, -back, 0));
+                    let current = i == 12;
+                    let label = if current {
+                        crate::tr("Today").to_string()
+                    } else if i % 3 == 0 {
+                        when::short_day(store::time(start))
+                    } else {
+                        String::new()
+                    };
+                    Bucket {
+                        start,
+                        label,
+                        current,
+                    }
+                })
+                .collect(),
+            Some(days) => {
+                let n = days.clamp(2, 14);
+                let step = (days / n).max(1);
+                let count = usize::try_from(n).unwrap_or(7);
+                (0..count)
+                    .map(|i| {
+                        let back =
+                            i32::try_from((count - 1 - i) * usize::try_from(step).unwrap_or(1))
+                                .unwrap_or(0);
+                        let start = store::secs(when::at_minute(now, -back, 0));
+                        let current = i + 1 == count;
+                        let label = if current {
+                            crate::tr("Today").to_string()
+                        } else if i % 2 == 0 {
+                            when::short_day(store::time(start))
+                        } else {
+                            String::new()
+                        };
+                        Bucket {
+                            start,
+                            label,
+                            current,
+                        }
+                    })
+                    .collect()
+            }
+            None => {
+                let span_days = (today_start.saturating_sub(earliest_at) / 86_400).max(6);
+                let step = (span_days / 13).max(1);
+                let count = usize::try_from((span_days / step) + 1)
+                    .unwrap_or(7)
+                    .clamp(7, 14);
+                (0..count)
+                    .map(|i| {
+                        let back =
+                            i32::try_from((count - 1 - i) * usize::try_from(step).unwrap_or(1))
+                                .unwrap_or(0);
+                        let start = store::secs(when::at_minute(now, -back, 0));
+                        let current = i + 1 == count;
+                        let label = if current {
+                            crate::tr("Today").to_string()
+                        } else if count <= 8 || i % 3 == 0 {
+                            when::short_day(store::time(start))
+                        } else {
+                            String::new()
+                        };
+                        Bucket {
+                            start,
+                            label,
+                            current,
+                        }
+                    })
+                    .collect()
+            }
+        };
+        let mut day_by_agent: Vec<BTreeMap<String, u64>> = vec![BTreeMap::new(); buckets.len()];
 
         for s in &matching_sessions {
             let Some(used) = self.used.get(&s.key) else {
@@ -356,12 +499,12 @@ impl Desk {
             let mut session_turns = 0usize;
             let mut token_events = 0usize;
             for u in used {
-                // Daily chart always shows the 7 local days ending today when within `since`.
-                if u.at >= day_starts[0]
-                    && u.at >= since
+                if u.at >= since
+                    && let Some(first) = buckets.first()
+                    && u.at >= first.start
                     && let Use::Tokens(t) = &u.what
                 {
-                    let idx = day_starts.iter().rposition(|&ds| u.at >= ds).unwrap_or(0);
+                    let idx = buckets.iter().rposition(|b| u.at >= b.start).unwrap_or(0);
                     let sum = t.usage.input_tokens
                         + t.usage.output_tokens
                         + t.usage.cached_read_tokens.unwrap_or(0)
@@ -426,6 +569,7 @@ impl Desk {
         let desk_p = cx.entity();
         let mut switcher = ToggleGroup::new("usage-period-sw")
             .size(ToggleSize::Sm)
+            .fit_content(true)
             .value([active_period])
             .on_value_change(move |vals, _, cx| {
                 if let Some(first) = vals.first()
@@ -543,12 +687,23 @@ impl Desk {
             );
 
         // Left card: Tokens per day stacked bar chart.
-        let day_totals: [u64; 7] =
-            std::array::from_fn(|i| day_by_agent[i].values().copied().sum::<u64>());
-        let max_day = day_totals.into_iter().max().unwrap_or(0);
+        let day_totals: Vec<u64> = day_by_agent
+            .iter()
+            .map(|m| m.values().copied().sum::<u64>())
+            .collect();
+        let max_day = day_totals.iter().copied().max().unwrap_or(0);
         let ceiling = nice_ceiling(max_day);
         let mid = ceiling / 2;
         let plot_h = 130.0f32;
+        let n_bars = buckets.len();
+        let bar_w = if n_bars <= 7 {
+            28.0
+        } else if n_bars <= 14 {
+            16.0
+        } else {
+            8.0
+        };
+        let show_bar_labels = n_bars <= 14;
 
         #[allow(
             clippy::cast_precision_loss,
@@ -602,13 +757,9 @@ impl Desk {
                 )
         };
 
-        let bars = (0..7).map(|i| {
-            let is_today = day_starts[i] == today_start;
-            let label = if is_today {
-                crate::tr("Today").to_string()
-            } else {
-                when::short_day(store::time(day_starts[i]))
-            };
+        let bars = buckets.iter().enumerate().map(|(i, bucket)| {
+            let is_today = bucket.current;
+            let label = bucket.label.clone();
             let day_sum = day_totals[i];
             #[allow(clippy::cast_precision_loss, reason = "bar height ratio")]
             let scale = |v: u64| -> f32 {
@@ -640,7 +791,7 @@ impl Desk {
                 .justify_end()
                 .items_center()
                 .h_full()
-                .when(day_sum > 0, |d| {
+                .when(day_sum > 0 && show_bar_labels, |d| {
                     d.child(
                         div()
                             .absolute()
@@ -655,7 +806,7 @@ impl Desk {
                         .relative()
                         .flex()
                         .flex_col_reverse()
-                        .w(px(28.))
+                        .w(px(bar_w))
                         .children(segs.into_iter().enumerate().map(|(si, (h, fill))| {
                             div().w_full().h(px(h)).bg(fill).when(si > 0, |s| {
                                 s.border_b_1().border_color(theme::role(ColorRole::Layer01))
@@ -665,19 +816,21 @@ impl Desk {
                             s.child(dashed_frame(theme::role(ColorRole::BorderStrong01)))
                         }),
                 )
-                .child(
-                    div()
-                        .absolute()
-                        .bottom(px(-22.))
-                        .whitespace_nowrap()
-                        .type_style(TypeStyle::Label01)
-                        .text_color(theme::role(if is_today {
-                            ColorRole::TextSecondary
-                        } else {
-                            ColorRole::TextHelper
-                        }))
-                        .child(label),
-                )
+                .when(!label.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .bottom(px(-22.))
+                            .whitespace_nowrap()
+                            .type_style(TypeStyle::Label01)
+                            .text_color(theme::role(if is_today {
+                                ColorRole::TextSecondary
+                            } else {
+                                ColorRole::TextHelper
+                            }))
+                            .child(label),
+                    )
+                })
         });
 
         let daily_card = div()
@@ -724,7 +877,7 @@ impl Desk {
                     .h(px(plot_h))
                     .mt(px(12.))
                     .ml(px(44.))
-                    .mb(px(18.))
+                    .mb(px(24.))
                     .child(tick_row(0., axis_count(0, ceiling), 0))
                     .child(tick_row(plot_h * 0.5, axis_count(mid, ceiling), 1))
                     .child(tick_row(plot_h, axis_count(ceiling, ceiling), 2))
@@ -816,16 +969,18 @@ impl Desk {
                     Some(_) => crate::tr("Reset since it was said").to_string(),
                     None => crate::tr("No reset time said").to_string(),
                 };
-                limits_card = limits_card.child(
-                    UsageWindowBar::new(
-                        SharedString::from(format!("uwb-{idx}")),
-                        format!("{} · {}", self.name_of(agent), l.name()),
-                    )
-                    .used(used_pct)
-                    .elapsed(elapsed)
-                    .resets(resets_label)
-                    .texts(usage_texts.clone()),
-                );
+                let mut bar = UsageWindowBar::new(
+                    SharedString::from(format!("uwb-{idx}")),
+                    format!("{} · {}", self.name_of(agent), l.name()),
+                )
+                .used(used_pct)
+                .elapsed(elapsed)
+                .resets(resets_label)
+                .texts(usage_texts.clone());
+                if let Some(acct) = crate::registry::instance(agent).1 {
+                    bar = bar.account(acct.to_owned());
+                }
+                limits_card = limits_card.child(bar);
             }
         }
         limits_card = limits_card.child(
@@ -857,19 +1012,23 @@ impl Desk {
             .collect();
 
         let footer = DataTableRow::new("all-models")
-            .cell("model", crate::tr("All models"))
+            .cell("model", crate::tr("Total"))
             .cell("agent", "")
             .cell("input", count(total_took.input))
             .cell("cwrite", cell_count(total_took.wrote, total_took.has_wrote))
             .cell("cache", cell_count(total_took.read, total_took.has_read))
             .cell("output", count(total_took.output));
 
-        let nothing = rows.is_empty();
+        let empty = grand_total == 0
+            && total_turns == 0
+            && limit_pauses == 0
+            && limits.is_empty()
+            && rows.is_empty();
         let table = DataTable::new("usage-by-model")
             .size(TableSize::Xs)
             .sortable(false)
             .search(false)
-            .page_size(25)
+            .page_size(10)
             .columns(vec![
                 DataTableColumn::new("model", crate::tr("Model")),
                 DataTableColumn::new("agent", crate::tr("Agent")),
@@ -893,7 +1052,7 @@ impl Desk {
                     .flex_col()
                     .gap(px(16.))
                     .w_full()
-                    .max_w(px(1080.))
+                    .max_w(px(1040.))
                     .pt(px(28.))
                     .pb(px(32.))
                     .px(px(40.))
@@ -923,51 +1082,54 @@ impl Desk {
                             .flex_wrap()
                             .items_center()
                             .gap(px(8.))
-                            .child(div().w(px(445.)).flex_none().child(switcher))
+                            .child(div().flex_none().child(switcher))
                             .child(div().w(px(168.)).flex_none().child(project_select))
                             .child(div().w(px(168.)).flex_none().child(machine_select)),
                     )
-                    .child(stats)
-                    .child(
-                        div()
-                            .flex()
-                            .items_stretch()
-                            .gap(px(24.))
-                            .child(daily_card)
-                            .child(limits_card),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(8.))
+                    .map(|col| {
+                        if empty {
+                            return col.child(self.usage_nothing(cx));
+                        }
+                        col.child(stats)
                             .child(
                                 div()
                                     .flex()
-                                    .items_center()
+                                    .items_stretch()
+                                    .gap(px(24.))
+                                    .child(daily_card)
+                                    .child(limits_card),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
                                     .gap(px(8.))
                                     .child(
                                         div()
-                                            .flex_1()
-                                            .type_style(TypeStyle::HeadingCompact01)
-                                            .text_color(theme::role(ColorRole::TextPrimary))
-                                            .child(crate::tr("By model")),
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(8.))
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .type_style(TypeStyle::HeadingCompact01)
+                                                    .text_color(theme::role(ColorRole::TextPrimary))
+                                                    .child(crate::tr("By model")),
+                                            )
+                                            .child(
+                                                div()
+                                                    .type_style(TypeStyle::Label01)
+                                                    .text_color(theme::role(
+                                                        ColorRole::TextSecondary,
+                                                    ))
+                                                    .child(crate::tr(
+                                                        "Tokens each agent reported; a dash where it reports none",
+                                                    )),
+                                            ),
                                     )
-                                    .child(
-                                        div()
-                                            .type_style(TypeStyle::Label01)
-                                            .text_color(theme::role(ColorRole::TextSecondary))
-                                            .child(crate::tr(
-                                                "Tokens each agent reported; a dash where it reports none",
-                                            )),
-                                    ),
+                                    .child(table),
                             )
-                            .child(if nothing {
-                                self.usage_nothing(cx).into_any_element()
-                            } else {
-                                table.into_any_element()
-                            }),
-                    ),
+                    }),
             )
     }
 
@@ -982,7 +1144,7 @@ impl Desk {
                 EmptyHeader::new()
                     .child(EmptyTitle::new(crate::tr("Nothing said")))
                     .child(EmptyDescription::new(crate::tr(
-                        "No agent said what a thread cost or took in this time.",
+                        "No agent said what a thread cost or took in this time. Not every agent says; u0 does not guess.",
                     ))),
             )
             .when(self.pages.period == Some(1), |e| {

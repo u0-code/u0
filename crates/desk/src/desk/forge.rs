@@ -6,13 +6,8 @@
 
 use std::{rc::Rc, time::SystemTime};
 
-use gpui::component::{
-    IndexPath,
-    diff::{DiffFile, DiffState},
-    input::{InputEvent, InputState, TextareaState},
-    list::{ListDelegate, ListItem, ListState},
-};
-use gpui::{App, AppContext as _, Context, Entity, ParentElement as _, WeakEntity, Window};
+use gpui::component::input::{InputEvent, InputState, TextareaState};
+use gpui::{AppContext as _, Context, Entity, Window};
 
 use super::{Desk, Page};
 use crate::{
@@ -106,12 +101,10 @@ pub struct Forge {
     pub chosen: Option<u64>,
     pub detail: Option<Result<Box<Detail>, String>>,
     pub tab: Tab,
-    pub diff: Entity<DiffState>,
     /// The patch of the one read, held until it is read: what you viewed
     /// of it is known by its address.
     pub patch: Option<String>,
     pub line: Entity<TextareaState>,
-    pub who: Entity<InputState>,
     pub title: Entity<InputState>,
     pub body: Entity<TextareaState>,
     pub editing: bool,
@@ -121,10 +114,6 @@ pub struct Forge {
     /// whether its line is shown to type one.
     pub team: Entity<InputState>,
     pub binding: bool,
-    /// The project whose labels and people are offered, and those offered
-    /// under the line to name one, as gpui-kit's List.
-    pub candidates: Option<super::Place>,
-    pub offered: Entity<ListState<Offered>>,
     /// What a failed run of the checks printed, by the run's id.
     pub log: Option<(String, Result<String, String>)>,
     /// The repository's templates for a new issue: name and body.
@@ -248,85 +237,6 @@ pub fn repositories(
         .collect()
 }
 
-/// The project's labels and the people who can review or be assigned (each
-/// true for a label), offered under the line to name one as it is typed.
-pub struct Offered {
-    all: Vec<(bool, String)>,
-    shown: Vec<usize>,
-    selected: Option<usize>,
-    desk: WeakEntity<Desk>,
-}
-
-impl ListDelegate for Offered {
-    type Item = ListItem;
-
-    fn perform_search(
-        &mut self,
-        query: &str,
-        _: &mut Window,
-        _: &mut Context<ListState<Self>>,
-    ) -> gpui::Task<()> {
-        let typed = super::rank::Query::new(query.trim().trim_start_matches('@'));
-        let found = |name: &str| super::rank::terms(&typed, name, &[], true).is_some();
-        self.shown = (0..self.all.len())
-            .filter(|n| !typed.is_empty() && found(&self.all[*n].1))
-            .take(CANDIDATES)
-            .collect();
-        gpui::Task::ready(())
-    }
-
-    fn items_count(&self, _: usize, _: &App) -> usize {
-        self.shown.len()
-    }
-
-    fn render_item(
-        &mut self,
-        ix: IndexPath,
-        _: &mut Window,
-        _: &mut Context<ListState<Self>>,
-    ) -> Option<ListItem> {
-        let (label, name) = self.all.get(*self.shown.get(ix.row)?)?;
-        let word = if *label {
-            crate::tr_with("Label %{name}", &[("name", name)]).into()
-        } else {
-            format!("@{name}")
-        };
-        Some(ListItem::new(ix.row).child(word))
-    }
-
-    fn set_selected_index(
-        &mut self,
-        ix: Option<IndexPath>,
-        _: &mut Window,
-        _: &mut Context<ListState<Self>>,
-    ) {
-        self.selected = ix.map(|ix| ix.row);
-    }
-
-    fn confirm(&mut self, _: bool, window: &mut Window, cx: &mut Context<ListState<Self>>) {
-        let Some((label, name)) = (self.selected)
-            .and_then(|ix| self.shown.get(ix))
-            .and_then(|n| self.all.get(*n))
-            .cloned()
-        else {
-            return;
-        };
-        let Some(desk) = self.desk.upgrade() else {
-            return;
-        };
-        window.defer(cx, move |window, cx| {
-            desk.update(cx, |d, cx| {
-                let who = d.forge.who.clone();
-                who.update(cx, |i, cx| i.set_value(name.clone(), window, cx));
-                d.add_person_or_label(usize::from(!label), window, cx);
-            });
-        });
-    }
-}
-
-/// How many labels and people are offered at once.
-const CANDIDATES: usize = 12;
-
 impl Forge {
     pub(super) fn new(home: &std::path::Path, window: &mut Window, cx: &mut Context<Desk>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).clean_on_escape());
@@ -336,16 +246,6 @@ impl Forge {
             }
         })
         .detach();
-        let who = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(crate::tr("A label, or someone's login"))
-        });
-        let offered = Offered {
-            all: Vec::new(),
-            shown: Vec::new(),
-            selected: None,
-            desk: cx.entity().downgrade(),
-        };
-        let offered = cx.new(|cx| ListState::new(offered, window, cx));
         let team = cx.new(|cx| {
             InputState::new(window, cx).placeholder(crate::tr("A Linear team's key, such as ENG"))
         });
@@ -389,10 +289,8 @@ impl Forge {
             chosen: None,
             detail: None,
             tab: Tab::Summary,
-            diff: cx.new(|cx| DiffState::new([], cx)),
             patch: None,
             line,
-            who,
             title: cx.new(|cx| InputState::new(window, cx).placeholder(crate::tr("Title"))),
             body: cx.new(|cx| {
                 TextareaState::new(window, cx)
@@ -404,8 +302,6 @@ impl Forge {
             doing: None,
             team,
             binding: false,
-            candidates: None,
-            offered,
             log: None,
             templates: Vec::new(),
             pr,
@@ -439,6 +335,7 @@ impl Desk {
                 self.forge.every = self.forge.folder.is_none().then(Vec::new);
             }
             self.forge.state = "open";
+            self.forge.part = if kind == Kind::Issue { 2 } else { 0 };
             self.forge.label = None;
             self.forge.chosen = None;
             self.forge.detail = None;
@@ -623,14 +520,10 @@ impl Desk {
         }
         self.forge.chosen = Some(n);
         self.forge.log = None;
-        if self.forge.candidates.as_ref() != self.forge.folder.as_ref() {
-            self.ask_forge(self.forge.kind, Ask::Candidates);
-        }
         self.forge.patch = None;
         self.forge.detail = None;
         self.forge.editing = false;
         self.forge.creating = false;
-        self.forge.diff.update(cx, |d, cx| d.set_files([], cx));
         let kind = self.forge.kind;
         self.ask_forge(kind, Ask::View(n));
         if kind == Kind::Pr {
@@ -885,28 +778,18 @@ impl Desk {
                 }
             }
             Answer::Diffed(n, Ok(patch)) if self.forge.chosen == Some(n) => {
-                let parsed = DiffFile::parse(&patch).unwrap_or_default();
-                let unit = crate::aside::diff::inline_unit(&self.settings);
-                self.forge.diff.update(cx, |d, cx| {
-                    d.set_inline_unit(unit, cx);
-                    d.set_files(parsed, cx);
-                });
                 // What you viewed is known by the pull request's address,
                 // once it is read.
                 if matches!(self.forge.detail, Some(Ok(_))) {
                     self.pr_patch(&patch, cx);
                 } else {
+                    self.forge.pr.raw_patch = Some(patch.clone());
+                    self.forge.pr.diff_error = None;
                     self.forge.patch = Some(patch);
                 }
             }
-            Answer::Candidates(Ok((labels, people))) => {
-                self.forge.candidates = Some(folder.clone());
-                let all = (labels.into_iter().map(|l| (true, l)))
-                    .chain(people.into_iter().map(|p| (false, p)))
-                    .collect();
-                self.forge
-                    .offered
-                    .update(cx, |o, _| o.delegate_mut().all = all);
+            Answer::Diffed(n, Err(e)) if self.forge.chosen == Some(n) => {
+                self.forge.pr.diff_error = Some(e);
             }
             Answer::Logged(run, log) => self.forge.log = Some((run, log)),
             Answer::Templates(templates) => self.forge.templates = templates,

@@ -18,7 +18,7 @@ use u0ui::{
             ChecksStatus, IssueRow, IssueState, Label, Priority, PullRequestRow, PullRequestState,
             ReviewDecision,
         },
-        shell::{ListFilter, ListToolbar, WorkspacePageHeader},
+        shell::{ListFilter, ListToolbar},
     },
 };
 
@@ -31,7 +31,7 @@ use crate::{
         forge::{Sort, Tab},
     },
     fonts::Faces,
-    github::{Act, Item, Kind},
+    github::{Item, Kind},
     theme,
     ui::{self, Weight},
     when,
@@ -125,13 +125,22 @@ pub fn priority_of(item: &Item) -> Option<Priority> {
 }
 
 /// How the list is cut into sections: pull requests waiting on your
-/// review, yours, and the rest; issues by project.
+/// review, yours waiting, ready to merge, and drafts or dependency bots.
 pub fn pr_section(item: &Item) -> usize {
-    match () {
-        () if item.viewer_requested && item.state == "open" => 0,
-        () if item.viewer_authored => 1,
-        () => 2,
+    let author = item.author.to_ascii_lowercase();
+    let bot = author == "dependabot"
+        || author.starts_with("dependabot[")
+        || author == "renovate"
+        || author.starts_with("renovate[");
+    if item.draft || bot {
+        return 3;
     }
+    if item.viewer_requested && item.state == "open" {
+        return 0;
+    }
+    let ready = checks_of(item.checks) == Some(ChecksStatus::Passed)
+        && decision(&item.review) == Some(ReviewDecision::Approved);
+    if item.viewer_authored && !ready { 1 } else { 2 }
 }
 
 /// A filter, set to `value` where it has one.
@@ -143,7 +152,12 @@ fn valued(filter: ListFilter, value: Option<SharedString>) -> ListFilter {
 }
 
 /// The sections' names, in order.
-const PR_SECTIONS: [&str; 3] = ["Needs your review", "Yours", "Watching"];
+const PR_SECTIONS: [&str; 4] = [
+    "Needs your review",
+    "Yours · waiting",
+    "Ready to merge",
+    "Draft & dependencies",
+];
 
 impl Desk {
     /// The top bar over a page of them: the repositories read and when,
@@ -167,7 +181,7 @@ impl Desk {
             });
         }
         let line = div()
-            .type_style(TypeStyle::Label01)
+            .type_style(TypeStyle::BodyCompact01)
             .text_color(theme::role(ColorRole::TextSecondary))
             .child(ui::one_line(div().child(names.join(" · "))));
         (left.child(line), right)
@@ -189,11 +203,12 @@ impl Desk {
                     .flex()
                     .flex_col()
                     .w_full()
+                    .max_w(px(1040.))
                     .px(px(40.))
-                    .pt(px(12.))
+                    .pt(px(28.))
                     .pb(px(32.))
                     .child(self.forge_head())
-                    .child(self.forge_toolbar(cx))
+                    .child(div().mt(px(20.)).child(self.forge_toolbar(cx)))
                     .child(self.forge_list(faces, cx)),
             );
         let side = (f.kind == Kind::Issue && (f.chosen.is_some() || f.creating)).then(|| {
@@ -220,18 +235,34 @@ impl Desk {
             .children(side)
     }
 
-    /// The page's title and what it lists.
-    fn forge_head(&self) -> WorkspacePageHeader {
-        match self.forge.kind {
-            Kind::Pr => WorkspacePageHeader::new("forge-head", crate::tr("Pull requests"))
-                .description(crate::tr(
-                    "Across GitHub, GitLab, Bitbucket and Azure DevOps, and from the other machines in this window.",
-                )),
-            Kind::Issue => WorkspacePageHeader::new("forge-head", crate::tr("Issues"))
-                .description(crate::tr(
-                    "Linear and GitHub issues for your projects. Start a thread from any of them.",
-                )),
-        }
+    /// The page's title and what it lists, frameless per `.r2-page`.
+    fn forge_head(&self) -> Div {
+        let (title, desc) = match self.forge.kind {
+            Kind::Pr => (
+                "Pull requests",
+                "Open across your projects, with their checks and reviews.",
+            ),
+            Kind::Issue => (
+                "Issues",
+                "From your projects’ trackers — GitHub, GitLab and Linear — alongside the threads working on them.",
+            ),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(
+                div()
+                    .type_style(TypeStyle::Heading04)
+                    .text_color(theme::role(ColorRole::TextPrimary))
+                    .child(crate::tr(title)),
+            )
+            .child(
+                div()
+                    .type_style(TypeStyle::Body01)
+                    .text_color(theme::role(ColorRole::TextSecondary))
+                    .child(crate::tr(desc)),
+            )
     }
 
     /// The host the page's project keeps them on, by what was listed.
@@ -241,8 +272,7 @@ impl Desk {
     }
 
     /// The search, the filters (its state, project, your part, a label;
-    /// for issues where they are kept), the order and the views saved, and
-    /// what can be done: read again, a new issue.
+    /// for issues where they are kept), the order and the views saved.
     fn forge_toolbar(&self, cx: &mut Context<Self>) -> ListToolbar {
         let f = &self.forge;
         let desk = cx.entity();
@@ -297,42 +327,25 @@ impl Desk {
             d.list_forge(cx);
         }))]);
         let toolbar = ListToolbar::new("forge-bar")
+            .nowrap_filters(true)
             .search_state(f.search.clone())
             .search_width(if f.kind == Kind::Pr { 240. } else { 160. })
             .placeholder(crate::tr(match f.kind {
-                Kind::Pr => "Search pull requests",
+                Kind::Pr => "Filter pull requests",
                 Kind::Issue => "Search",
             }))
-            .filter(state)
-            .filter(self.forge_repository_filter(cx))
-            .filter(yours);
+            .filter(state);
         let toolbar = match f.kind {
-            Kind::Pr => toolbar.filter(self.forge_label_filter(cx)),
-            Kind::Issue => toolbar.filter(self.forge_tracker_filter(cx)),
+            Kind::Pr => toolbar
+                .filter(self.forge_repository_filter(cx))
+                .filter(yours)
+                .filter(self.forge_label_filter(cx)),
+            Kind::Issue => toolbar.filter(yours).filter(self.forge_tracker_filter(cx)),
         };
         self.forge_views_of(toolbar, cx)
             .when(f.kind == Kind::Issue && f.binding, |t| {
                 t.action(div().w(px(200.)).child(Input::new(&f.team).small()))
             })
-            .when(f.kind == Kind::Issue && f.every.is_none(), |t| {
-                t.action(
-                    Button::new("new-issue", crate::tr("New issue"))
-                        .variant(ButtonVariant::Ghost)
-                        .size(ButtonSize::Md)
-                        .icon(CarbonIcon::Add)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.edit_forge(true, window, cx);
-                        })),
-                )
-            })
-            .action(
-                Button::new("forge-refresh", crate::tr("Read again"))
-                    .variant(ButtonVariant::Ghost)
-                    .size(ButtonSize::Md)
-                    .icon(CarbonIcon::Renew)
-                    .icon_only(true)
-                    .on_click(cx.listener(|this, _, _, cx| this.list_forge(cx))),
-            )
     }
 
     /// Which project's: every one's, or one repository's.
@@ -401,15 +414,15 @@ impl Desk {
             || crate::tr("A Linear team…"),
             |t| crate::tr_with("Linear · %{team}", &[("team", t)]),
         );
-        let value = if team.is_some() {
-            linear.clone()
-        } else {
-            host.clone()
-        };
+        let value = team.as_ref().map(|_| linear.clone()).or_else(|| {
+            self.forge_host()
+                .filter(|h| *h != crate::forge::Host::GitHub)
+                .map(|h| h.name().into())
+        });
         let desk = cx.entity();
         valued(
             ListFilter::new(crate::tr("Tracker")),
-            f.every.is_none().then_some(value),
+            f.every.is_none().then_some(value).flatten(),
         )
         .menu([MenuItem::radio_group(crate::tr("Tracker"), [host, linear])
             .selected_item(Some(usize::from(team.is_some())))
@@ -602,6 +615,7 @@ impl Desk {
         .labels(labels_of(item))
         .comments(item.comments)
         .time(when_of(&item.updated))
+        .unread(item.viewer_requested && item.state == "open" && !item.draft)
         .divided(false)
         .show_avatar(false)
         .on_click({
@@ -642,15 +656,17 @@ impl Desk {
         let threads = self.issue_threads(&place, n);
         let chosen = self.forge.chosen == Some(n) && self.forge.folder.as_ref() == Some(&place);
         let key = (item.key.clone()).unwrap_or_else(|| format!("#{n}"));
+        let pill = threads.first().and_then(|s| self.thread_pill(s));
         let mut r = IssueRow::new(
             SharedString::from(format!("issue-{row}")),
             key,
             item.title.clone(),
         )
         .state(issue_state(item))
+        .interactive_progress(true)
         .labels(labels_of(item))
         .time(when_of(&item.updated))
-        .linked_threads(threads.len())
+        .when(pill.is_none(), |r| r.linked_threads(threads.len()))
         .selected(chosen)
         .divided(false)
         .dash_when_unprioritized(true)
@@ -670,7 +686,7 @@ impl Desk {
         if let Some(who) = &item.assignee {
             r = r.assignee(who.clone());
         }
-        if let Some(pill) = threads.first().and_then(|s| self.thread_pill(s)) {
+        if let Some(pill) = pill {
             r = r.trailing(pill);
         }
         Self::row_menu(r, item, place, row, desk)
@@ -743,9 +759,26 @@ impl Desk {
                 .flex_col()
                 .flex_1()
                 .min_h(px(0.))
-                .p(px(24.))
+                .pt(px(24.))
+                .pb(px(32.))
                 .gap(px(16.))
                 .when(center, |d| d.items_start().justify_center())
+        };
+        let is_github = |why: &str| -> bool {
+            let linear_bound = f
+                .folder
+                .as_ref()
+                .is_some_and(|p| self.prefs(p).linear.is_some());
+            let err_lc = why.to_ascii_lowercase();
+            let other_host = err_lc.contains("gitlab")
+                || err_lc.contains("bitbucket")
+                || err_lc.contains("azure")
+                || err_lc.contains("linear");
+            !linear_bound
+                && !other_host
+                && self
+                    .forge_host()
+                    .is_none_or(|h| h == crate::forge::Host::GitHub)
         };
         match list {
             Err(why) if why == "no remote" => Some(
@@ -844,8 +877,9 @@ impl Desk {
                 )
             }
             Err(why)
-                if !self.on_path.contains(&"gh")
-                    || (why.contains("gh") && why.contains("No such file")) =>
+                if is_github(&why)
+                    && (!self.on_path.contains(&"gh")
+                        || (why.contains("gh") && why.contains("No such file"))) =>
             {
                 Some(
                     wrap(false)
@@ -889,11 +923,12 @@ impl Desk {
                         ),
                 )
             }
-            Ok(()) if f.every.is_none() => {
+            Ok(()) => {
                 let filtered = f.part != 0
                     || f.state != "open"
+                    || f.label.is_some()
                     || !f.search.read(cx).value().trim().is_empty();
-                let desc = if f.kind == Kind::Issue && f.part == 1 && f.state == "open" {
+                let desc = if f.kind == Kind::Issue && f.part != 0 && f.state == "open" {
                     crate::tr_with(
                         "No open issue in %{project} is assigned to you or was opened by you.",
                         &[("project", &project)],
@@ -910,6 +945,7 @@ impl Desk {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.forge.part = 0;
                                 this.forge.state = "open";
+                                this.forge.label = None;
                                 this.forge
                                     .search
                                     .update(cx, |i, cx| i.set_value("", window, cx));
@@ -917,7 +953,7 @@ impl Desk {
                             })),
                     );
                 }
-                if f.kind == Kind::Issue {
+                if f.kind == Kind::Issue && f.every.is_none() {
                     actions = actions.child(
                         Button::new("forge-empty-new-issue", crate::tr("New issue"))
                             .variant(ButtonVariant::Ghost)
@@ -936,7 +972,9 @@ impl Desk {
                                     .child(EmptyTitle::new(crate::tr("None here.")))
                                     .child(EmptyDescription::new(desc)),
                             )
-                            .when(filtered || f.kind == Kind::Issue, |e| e.child(actions)),
+                            .when(filtered || (f.kind == Kind::Issue && f.every.is_none()), |e| {
+                                e.child(actions)
+                            }),
                     ),
                 )
             }
@@ -946,36 +984,6 @@ impl Desk {
 }
 
 impl Desk {
-    /// Add what is on the line as a label (`0`), or as a reviewer or
-    /// assignee.
-    pub(crate) fn add_person_or_label(
-        &mut self,
-        what: usize,
-        window: &mut gpui::Window,
-        cx: &mut Context<Self>,
-    ) {
-        let named = self
-            .forge
-            .who
-            .read(cx)
-            .value()
-            .trim()
-            .trim_start_matches('@')
-            .to_owned();
-        if named.is_empty() {
-            return;
-        }
-        self.forge
-            .who
-            .update(cx, |i, cx| i.set_value("", window, cx));
-        let act = match (what, self.forge.kind) {
-            (0, _) => Act::Label(named),
-            (_, Kind::Pr) => Act::Reviewer(named),
-            _ => Act::Assignee(named),
-        };
-        self.act_forge(act, cx);
-    }
-
     /// A title and words: editing the one read, or a new issue.
     pub(super) fn forge_form(
         &self,

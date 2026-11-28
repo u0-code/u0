@@ -1,37 +1,38 @@
 //! A pull request read on its own page, as the `PullRequestDetail` board
 //! sets it: its head; its tabs: the summary (its words, what happened on
-//! it, its conversations on lines, your review), its changes with comments
-//! on their lines and each file's Viewed box, the guide the writer wrote;
-//! beside them the column of `aside`.
+//! it, your review), its changes with `u0ui::DiffFileHeader`, `DiffView`,
+//! inline `ReviewThreadCard`s and `Viewed` box, and the guide the writer
+//! wrote; beside them the column of `aside`.
 
 use gpui::component::scroll::ScrollableElement as _;
-use gpui::component::{
-    Sizable as _,
-    checkbox::Checkbox,
-    diff::{Diff, DiffAnnotation, DiffLinePosition, DiffSide},
-    input::Input,
-    tag::Tag,
-};
-use gpui::{AnyElement, App, Context, Div, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, SharedString, div, prelude::*, px};
 use u0ui::{
+    components::{
+        empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
+        spinner::{Spinner, SpinnerSize},
+        textarea::Textarea,
+    },
     prelude::*,
     t3::{
         review::{
-            DetailHeaderTexts, EventKind, PullRequestDetailHeader, PullRequestTimeline, Reaction,
-            ReviewComment, ReviewDecision, ReviewForm, ReviewFormTexts, ReviewThreadCard,
-            ReviewThreadTexts, ReviewVerdict, TimelineEvent,
+            DetailHeaderTexts, DiffFileHeader, DiffFileHeaderTexts, DiffView, EventKind,
+            FileStatus, PullRequestDetailHeader, PullRequestTimeline, Reaction, ReviewComment,
+            ReviewDecision, ReviewForm, ReviewFormTexts, ReviewThreadCard, ReviewThreadTexts,
+            ReviewVerdict, TimelineEvent,
         },
         shell::{Crumb, WorkspaceBreadcrumb},
     },
+    theme::LayerLevel,
 };
 
 mod aside;
 
 use crate::{
+    aside::diff::{parse_hunks, renamed_from},
     desk::{Desk, forge::Tab},
     fonts::Faces,
     github::{Act, Detail, Item},
-    markdown, review, theme, ui,
+    markdown, theme, ui, when,
 };
 
 /// When it was said, as read.
@@ -113,13 +114,15 @@ impl Desk {
             }
             Some(Ok(d)) => d,
         };
-        let head = div()
-            .flex()
-            .flex_col()
-            .gap(px(24.))
-            .child(self.pr_head(d, cx))
-            .child(self.pr_tabs(d, cx));
         if f.tab == Tab::Code {
+            let head = div()
+                .flex()
+                .flex_col()
+                .gap(px(24.))
+                .w_full()
+                .max_w(px(1040.))
+                .child(self.pr_head(d, cx))
+                .child(self.pr_tabs(d, cx));
             // The diff scrolls itself, the width of the page.
             return page.child(div().px(px(40.)).pt(px(24.)).child(head)).child(
                 div()
@@ -127,13 +130,28 @@ impl Desk {
                     .min_h(px(0.))
                     .px(px(40.))
                     .pt(px(16.))
-                    .child(self.pr_code(d, cx)),
+                    .pb(px(32.))
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(960.))
+                            .h_full()
+                            .child(self.pr_code(d, cx)),
+                    ),
             );
         }
         let main = match f.tab {
             Tab::Guide => self.pr_guide(faces, d, cx),
             _ => self.pr_summary(faces, d, cx),
         };
+        let left_col = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(0.))
+            .gap(px(24.))
+            .child(self.pr_tabs(d, cx))
+            .child(main);
         page.child(
             div()
                 .id("pr-page")
@@ -145,16 +163,18 @@ impl Desk {
                         .flex()
                         .flex_col()
                         .gap(px(24.))
+                        .w_full()
+                        .max_w(px(1040.))
                         .px(px(40.))
                         .pt(px(24.))
                         .pb(px(32.))
-                        .child(head)
+                        .child(self.pr_head(d, cx))
                         .child(
                             div()
                                 .flex()
                                 .items_start()
                                 .gap(px(32.))
-                                .child(main.flex_1().min_w(px(0.)))
+                                .child(left_col)
                                 .child(self.pr_aside(faces, d, cx)),
                         ),
                 ),
@@ -270,8 +290,8 @@ impl Desk {
             }))
     }
 
-    /// The summary: the guide when it is behind, its words, what happened
-    /// on it, the conversations on its lines, and your review.
+    /// The summary: the guide when it is behind, its words ("What"), what
+    /// happened on it, and your review.
     fn pr_summary(&self, faces: &Faces, d: &Detail, cx: &mut Context<Self>) -> Div {
         let section = |title: SharedString| {
             div()
@@ -329,22 +349,25 @@ impl Desk {
             .flex()
             .flex_col()
             .gap(px(24.))
-            .children(self.pr_guide_behind(d, cx))
-            .child(if d.body.trim().is_empty() {
-                ui::fine(faces, crate::tr("No description.")).into_any_element()
-            } else {
-                markdown::render(faces, "forge-body", &d.body, cx).into_any_element()
-            })
+            .children(self.pr_guide_behind(faces, d, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .type_style(TypeStyle::HeadingCompact01)
+                            .text_color(theme::role(ColorRole::TextPrimary))
+                            .child(crate::tr("What")),
+                    )
+                    .child(if d.body.trim().is_empty() {
+                        ui::fine(faces, crate::tr("No description.")).into_any_element()
+                    } else {
+                        markdown::render(faces, "forge-body", &d.body, cx).into_any_element()
+                    }),
+            )
             .child(section(crate::tr("Activity")).child(Self::pr_timeline(d, cx)))
-            .when(!d.threads.is_empty(), |el| {
-                el.child(
-                    section(crate::tr_with(
-                        "Conversations on its lines · %{n}",
-                        &[("n", &d.threads.len())],
-                    ))
-                    .child(self.pr_threads(d, cx)),
-                )
-            })
             .child(section(crate::tr("Your review")).child(review))
     }
 
@@ -397,7 +420,8 @@ impl Desk {
         let quoted: Vec<Option<String>> = events.iter().map(|(_, _, q)| q.clone()).collect();
         let desk = cx.entity();
         PullRequestTimeline::new("pr-timeline")
-            .add_label(crate::tr("Add to chat"))
+            .square_reactions(true)
+            .add_label(crate::tr("Add to thread"))
             .events(events.into_iter().map(|(_, e, _)| e))
             .on_add_to_thread(move |at, window, cx| {
                 let Some(Some(said)) = quoted.get(at).cloned() else {
@@ -435,197 +459,310 @@ impl Desk {
         self.act_forge(act, cx);
     }
 
-    /// Its changes: each file's head with a Viewed box, its conversations
-    /// and the comments to go out with the next review under their lines,
-    /// a line's + to comment on it.
+    /// Its changes: each file's `DiffFileHeader` with a Viewed box, its
+    /// `DiffView` hunks, inline `ReviewThreadCard`s and draft comments,
+    /// or a loading / empty / error state.
     pub(super) fn pr_code(&self, d: &Detail, cx: &mut Context<Self>) -> AnyElement {
-        let desk = cx.entity();
         let r = &self.forge.pr;
-        let at = |path: &str, line: u64| {
-            DiffLinePosition::new(path.to_owned(), DiffSide::Modified, line as usize)
-        };
-        let mut notes: Vec<DiffAnnotation> = (d.threads.iter())
-            .filter_map(|t| {
-                let line = t.line?;
-                Some(DiffAnnotation::line(
-                    SharedString::from(format!("t:{}", t.id)),
-                    at(&t.path, line),
+        if let Some(err) = &r.diff_error {
+            return div()
+                .pt(px(16.))
+                .child(ui::trouble(
+                    "pr-code-err",
+                    crate::tr_with("Couldn't read it: %{e}", &[("e", err)]),
                 ))
-            })
-            .chain(r.lines.iter().map(|l| {
-                DiffAnnotation::line(
-                    SharedString::from(format!("l:{}:{}", l.path, l.line)),
-                    at(&l.path, l.line),
-                )
-            }))
-            .collect();
-        if let Some((path, line)) = &r.commenting {
-            notes.push(DiffAnnotation::line("saying", at(path, *line)));
+                .into_any_element();
         }
-        let faces = crate::fonts::faces(cx).clone();
-        let (threads, lines, field) = (d.threads.clone(), r.lines.clone(), r.note.clone());
-        let viewed: Vec<String> = (r.files.iter())
-            .filter(|f| self.viewed(f))
-            .map(|f| f.path.clone())
-            .collect();
-        Diff::new(&self.forge.diff)
+        let Some(raw) = &r.raw_patch else {
+            return div()
+                .pt(px(16.))
+                .child(
+                    Spinner::new("pr-code-loading")
+                        .size(SpinnerSize::Inline)
+                        .description(crate::tr("Reading…")),
+                )
+                .into_any_element();
+        };
+        let chunks = split_patch_files(raw);
+        if chunks.is_empty() {
+            return div()
+                .pt(px(16.))
+                .child(
+                    Empty::new().child(
+                        EmptyHeader::new()
+                            .child(EmptyTitle::new(crate::tr("None here.")))
+                            .child(EmptyDescription::new(crate::tr(
+                                "No changes in this pull request.",
+                            ))),
+                    ),
+                )
+                .into_any_element();
+        }
+        let desk = cx.entity();
+        let highlight_words = self.settings.highlight_words;
+        let twelve = self.settings.twelve;
+        let mut list = div()
+            .id("pr-code-scroll")
+            .flex()
+            .flex_col()
             .size_full()
-            .soft_wrap(self.settings.diff_wrap)
-            .annotations(notes)
-            .render_annotation({
-                let desk = desk.clone();
-                move |note, _, _| -> AnyElement {
-                    let id = note.id().to_string();
-                    if id == "saying" {
-                        return div()
-                            .px(px(12.))
-                            .py(px(6.))
-                            .child(Input::new(&field).small())
-                            .into_any_element();
+            .overflow_y_scrollbar();
+        for (fix, (path, patch_chunk, status)) in chunks.into_iter().enumerate() {
+            let file_meta = r.files.iter().find(|f| f.path == path);
+            let (added, removed) = file_meta.map_or((0, 0), |f| (f.added, f.removed));
+            let is_viewed = file_meta.is_some_and(|f| self.viewed(f));
+            let is_collapsed = r.collapsed.contains(&path);
+            let thread_count = d.threads.iter().filter(|t| t.path == path).count()
+                + r.lines.iter().filter(|l| l.path == path).count();
+            let (d_toggle, d_viewed) = (desk.clone(), desk.clone());
+            let (t_path, v_path) = (path.clone(), path.clone());
+            let mut header = DiffFileHeader::new(
+                SharedString::from(format!("pr-dfh-{fix}-{path}")),
+                path.clone(),
+            )
+            .bar(true)
+            .status(status)
+            .stat(added, removed)
+            .collapsed(is_collapsed)
+            .comments(thread_count)
+            .viewed(is_viewed)
+            .texts(DiffFileHeaderTexts {
+                collapse: crate::tr("Collapse file"),
+                expand: crate::tr("Expand file"),
+                copy: crate::tr("Copy path"),
+                copied: crate::tr("Copied!"),
+                viewed: crate::tr("Viewed"),
+            })
+            .on_toggle(move |_, cx| {
+                let p = t_path.clone();
+                d_toggle.update(cx, |this, cx| {
+                    if !this.forge.pr.collapsed.remove(&p) {
+                        this.forge.pr.collapsed.insert(p);
                     }
-                    if let Some(t) = id
-                        .strip_prefix("t:")
-                        .and_then(|t| threads.iter().find(|x| x.id == t))
+                    cx.notify();
+                });
+            })
+            .on_viewed(move |_, _, cx| {
+                let p = v_path.clone();
+                d_viewed.update(cx, |this, cx| this.toggle_viewed(&p, cx));
+            });
+            if let Some(old) = renamed_from(&patch_chunk) {
+                header = header.renamed_from(old);
+            }
+            list = list.child(header);
+            if is_collapsed {
+                continue;
+            }
+            let hunks = parse_hunks(&patch_chunk, highlight_words);
+            let line_numbers: Vec<Vec<u64>> = hunks
+                .iter()
+                .map(|h| {
+                    h.lines
+                        .iter()
+                        .map(|l| u64::from(l.new.or(l.old).unwrap_or(0)))
+                        .collect()
+                })
+                .collect();
+            let mut view = DiffView::new(SharedString::from(format!("pr-dfv-{fix}-{path}")))
+                .comment_label(crate::tr("Comment on this line"));
+            for (hi, lines) in line_numbers.iter().enumerate() {
+                for (li, &line_no) in lines.iter().enumerate() {
+                    if line_no == 0 {
+                        continue;
+                    }
+                    let mut annos: Vec<AnyElement> = Vec::new();
+                    for t in d
+                        .threads
+                        .iter()
+                        .filter(|t| t.path == path && t.line == Some(line_no))
                     {
-                        return said_box(
-                            &faces,
-                            t.said.first().map_or("", |s| s.who.as_str()),
-                            t.said.first().map_or("", |s| s.body.as_str()),
-                            t.said.len().saturating_sub(1),
-                        )
-                        .when(t.resolved, |d| d.opacity(0.6))
-                        .into_any_element();
+                        annos.push(Self::pr_thread_card(t, true, cx).into_any_element());
                     }
-                    let Some(l) = note.position().and_then(|p| {
-                        lines
-                            .iter()
-                            .find(|l| l.path == p.path().as_ref() && l.line == p.line() as u64)
-                    }) else {
-                        return div().into_any_element();
-                    };
-                    let (path, line, desk) = (l.path.clone(), l.line, desk.clone());
-                    said_box(&faces, &crate::tr("You, next review"), &l.body, 0)
-                        .child(
-                            ui::icon_button(
-                                SharedString::from(format!("unsay-{path}-{line}")),
-                                "x",
-                                crate::tr("Take it back"),
-                            )
-                            .size(px(20.))
-                            .on_click(move |_, _, cx| {
-                                desk.update(cx, |d, cx| d.drop_line(&path, line, cx));
-                            }),
-                        )
-                        .into_any_element()
+                    if let Some(l) = r.lines.iter().find(|l| l.path == path && l.line == line_no) {
+                        let at = r
+                            .line_times
+                            .get(&(l.path.clone(), l.line))
+                            .copied()
+                            .unwrap_or_else(std::time::SystemTime::now);
+                        let clock = when::clock(at, twelve);
+                        let (d_edit, d_del) = (desk.clone(), desk.clone());
+                        let (ep, dp) = (l.path.clone(), l.path.clone());
+                        let el = l.line;
+                        annos.push(
+                            ReviewThreadCard::new(SharedString::from(format!(
+                                "pr-draft-{fix}-{hi}-{li}"
+                            )))
+                            .draft(true)
+                            .in_diff(true)
+                            .comments([ReviewComment::new(crate::tr("You"), clock, l.body.clone())
+                                .note(crate::tr_with("on line %{n}", &[("n", &el)]))
+                                .icon(CarbonIcon::User)
+                                .color(u0ui::components::avatar::AvatarColor::Gray)])
+                            .texts(ReviewThreadTexts {
+                                pending: crate::tr("Pending"),
+                                not_sent: crate::tr("Not sent yet"),
+                                edit: crate::tr("Edit"),
+                                delete: crate::tr("Delete"),
+                                ..ReviewThreadTexts::default()
+                            })
+                            .on_edit(move |window, cx| {
+                                let p = ep.clone();
+                                d_edit.update(cx, |this, cx| {
+                                    this.begin_line(p, el, window, cx);
+                                });
+                            })
+                            .on_delete(move |_, cx| {
+                                let p = dp.clone();
+                                d_del.update(cx, |this, cx| this.drop_line(&p, el, cx));
+                            })
+                            .into_any_element(),
+                        );
+                    }
+                    if r.commenting.as_ref() == Some(&(path.clone(), line_no)) {
+                        let (d_save, d_cancel) = (desk.clone(), desk.clone());
+                        annos.push(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(8.))
+                                .p(px(12.))
+                                .bg(theme::role(ColorRole::Layer02))
+                                .border_1()
+                                .border_color(theme::role(ColorRole::BorderSubtle01))
+                                .child(
+                                    Textarea::new(
+                                        SharedString::from(format!("pr-note-{fix}-{hi}-{li}")),
+                                        &r.note,
+                                    )
+                                    .placeholder(crate::tr("Comment on this line"))
+                                    .rows(2)
+                                    .layer(LayerLevel::Two),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .justify_end()
+                                        .gap(px(8.))
+                                        .child(
+                                            Button::new(
+                                                SharedString::from(format!(
+                                                    "pr-note-cancel-{fix}-{hi}-{li}"
+                                                )),
+                                                crate::tr("Cancel"),
+                                            )
+                                            .variant(ButtonVariant::Ghost)
+                                            .size(ButtonSize::Sm)
+                                            .on_click(
+                                                move |_, _, cx| {
+                                                    d_cancel.update(cx, Desk::cancel_line);
+                                                },
+                                            ),
+                                        )
+                                        .child(
+                                            Button::new(
+                                                SharedString::from(format!(
+                                                    "pr-note-save-{fix}-{hi}-{li}"
+                                                )),
+                                                crate::tr("Save"),
+                                            )
+                                            .variant(ButtonVariant::Primary)
+                                            .size(ButtonSize::Sm)
+                                            .on_click(
+                                                move |_, _, cx| {
+                                                    d_save.update(cx, Desk::add_line);
+                                                },
+                                            ),
+                                        ),
+                                )
+                                .into_any_element(),
+                        );
+                    }
+                    if !annos.is_empty() {
+                        let content = if annos.len() == 1 {
+                            annos.pop().expect("len == 1")
+                        } else {
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(8.))
+                                .children(annos)
+                                .into_any_element()
+                        };
+                        view = view.annotation(hi, li, content);
+                    }
                 }
-            })
-            .on_add_annotation({
-                let desk = desk.clone();
-                move |range, window, cx| {
-                    let (path, line) = (range.path().to_string(), range.end() as u64);
-                    desk.update(cx, |d, cx| d.begin_line(path, line, window, cx));
+            }
+            let d_comment = desk.clone();
+            let c_path = path.clone();
+            view = view.hunks(hunks).on_comment(move |hi, li, window, cx| {
+                if let Some(&line_no) = line_numbers.get(hi).and_then(|v| v.get(li))
+                    && line_no > 0
+                {
+                    let p = c_path.clone();
+                    d_comment.update(cx, |this, cx| this.begin_line(p, line_no, window, cx));
                 }
-            })
-            .render_header_suffix(move |file, _, _| {
-                let path = file.path().to_string();
-                let on = viewed.contains(&path);
-                let desk = desk.clone();
-                Checkbox::new(SharedString::from(format!("viewed-{path}")))
-                    .small()
-                    .label(crate::tr("Viewed"))
-                    .checked(on)
-                    .on_click(move |_: &bool, _, cx: &mut App| {
-                        desk.update(cx, |d, cx| d.toggle_viewed(&path, cx));
-                    })
-            })
-            .into_any_element()
+            });
+            list = list.child(view);
+        }
+        list.into_any_element()
     }
 
-    /// Its conversations on lines: where each is, what was said, answered
-    /// with Enter, resolved or opened again, or taken to the thread on
-    /// screen; those still open first, the resolved and the bots' behind
-    /// a count.
-    fn pr_threads(&self, d: &Detail, cx: &mut Context<Self>) -> Div {
-        let all = self.forge.pr.all_threads;
-        let (mut threads, hidden): (Vec<_>, Vec<_>) =
-            (d.threads.iter()).partition(|t| all || !(t.resolved || t.bots));
-        threads.sort_by_key(|t| t.resolved);
+    fn pr_thread_card(
+        t: &crate::github::Thread,
+        in_diff: bool,
+        cx: &Context<Self>,
+    ) -> ReviewThreadCard {
+        let place = match t.line {
+            Some(line) => format!("{}:{line}", t.path),
+            None => crate::tr_with("%{path} (its line is gone)", &[("path", &t.path)]).to_string(),
+        };
+        let comments = t.said.iter().enumerate().map(|(n, s)| {
+            let c = ReviewComment::new(s.who.clone(), ago(&s.when), s.body.clone());
+            if n == 0 { c.note(place.clone()) } else { c }
+        });
+        let (id, resolved) = (t.id.clone(), t.resolved);
+        let quoted = (t.said.first())
+            .map(|s| format!("{place}: {}", s.body.lines().next().unwrap_or_default()));
         let desk = cx.entity();
-        let mut list = div().flex().flex_col().gap(px(12.));
-        for t in threads {
-            let place = match t.line {
-                Some(line) => format!("{}:{line}", t.path),
-                None => {
-                    crate::tr_with("%{path} (its line is gone)", &[("path", &t.path)]).to_string()
+        ReviewThreadCard::new(SharedString::from(format!("pr-thread-{}", t.id)))
+            .in_diff(in_diff)
+            .comments(comments.collect::<Vec<_>>())
+            .resolved(resolved)
+            .texts(ReviewThreadTexts {
+                reply: crate::tr("Reply…"),
+                reply_label: crate::tr("Reply"),
+                resolve: crate::tr("Resolve conversation"),
+                unresolve: crate::tr("Unresolve"),
+                add_to_chat: crate::tr("Add to thread"),
+                ..ReviewThreadTexts::default()
+            })
+            .on_reply({
+                let (desk, id) = (desk.clone(), id.clone());
+                move |said, _, cx| {
+                    let act = Act::Reply {
+                        thread: id.clone(),
+                        body: said.to_string(),
+                    };
+                    desk.update(cx, |d, cx| d.act_forge(act, cx));
                 }
-            };
-            let comments = t.said.iter().enumerate().map(|(n, s)| {
-                let c = ReviewComment::new(s.who.clone(), ago(&s.when), s.body.clone());
-                if n == 0 { c.note(place.clone()) } else { c }
-            });
-            let (id, resolved) = (t.id.clone(), t.resolved);
-            let quoted = (t.said.first())
-                .map(|s| format!("{place}: {}", s.body.lines().next().unwrap_or_default()));
-            list = list.child(
-                ReviewThreadCard::new(SharedString::from(format!("pr-thread-{}", t.id)))
-                    .comments(comments.collect::<Vec<_>>())
-                    .resolved(resolved)
-                    .texts(ReviewThreadTexts {
-                        reply: crate::tr("Reply…"),
-                        reply_label: crate::tr("Reply"),
-                        resolve: crate::tr("Resolve conversation"),
-                        unresolve: crate::tr("Unresolve"),
-                        add_to_chat: crate::tr("Add to chat"),
-                        ..ReviewThreadTexts::default()
-                    })
-                    .on_reply({
-                        let (desk, id) = (desk.clone(), id.clone());
-                        move |said, _, cx| {
-                            let act = Act::Reply {
-                                thread: id.clone(),
-                                body: said.to_string(),
-                            };
-                            desk.update(cx, |d, cx| d.act_forge(act, cx));
-                        }
-                    })
-                    .on_resolve({
-                        let (desk, id) = (desk.clone(), id.clone());
-                        move |_, cx| {
-                            let act = Act::Resolve {
-                                thread: id.clone(),
-                                resolved: !resolved,
-                            };
-                            desk.update(cx, |d, cx| d.act_forge(act, cx));
-                        }
-                    })
-                    .on_add_to_chat({
-                        let desk = desk.clone();
-                        move |window, cx| {
-                            let Some(quoted) = quoted.clone() else { return };
-                            desk.update(cx, |d, cx| d.put_line(&quoted, window, cx));
-                        }
-                    }),
-            );
-        }
-        if !hidden.is_empty() || all {
-            let label = if all {
-                crate::tr("Hide the resolved and the bots'")
-            } else {
-                crate::tr_with("Show %{n} hidden", &[("n", &hidden.len())])
-            };
-            list = list.child(
-                div().child(
-                    Button::new("pr-hidden", label)
-                        .variant(ButtonVariant::Ghost)
-                        .size(ButtonSize::Sm)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.forge.pr.all_threads = !this.forge.pr.all_threads;
-                            cx.notify();
-                        })),
-                ),
-            );
-        }
-        list
+            })
+            .on_resolve({
+                let (desk, id) = (desk.clone(), id.clone());
+                move |_, cx| {
+                    let act = Act::Resolve {
+                        thread: id.clone(),
+                        resolved: !resolved,
+                    };
+                    desk.update(cx, |d, cx| d.act_forge(act, cx));
+                }
+            })
+            .on_add_to_chat({
+                let desk = desk.clone();
+                move |window, cx| {
+                    let Some(quoted) = quoted.clone() else { return };
+                    desk.update(cx, |d, cx| d.put_line(&quoted, window, cx));
+                }
+            })
     }
 
     /// The stops of the guide written for the pull request read, as it
@@ -684,14 +821,27 @@ impl Desk {
     }
 
     /// Where the guide was written before its latest commits: so said,
-    /// with the stop you were at and the guide written again.
-    fn pr_guide_behind(&self, d: &Detail, cx: &mut Context<Self>) -> Option<Div> {
+    /// with the writer mark, the stop you were at, and the guide written
+    /// again.
+    fn pr_guide_behind(&self, faces: &Faces, d: &Detail, cx: &mut Context<Self>) -> Option<Div> {
         let (n, head, _) = self.forge.pr.guide.as_ref()?;
         let stops = self.pr_stops(d);
         if *n != d.item.number || *head == d.head || stops.is_empty() {
             return None;
         }
         let at = self.forge.pr.stop.min(stops.len() - 1) + 1;
+        let host = self
+            .forge
+            .folder
+            .as_ref()
+            .map_or(crate::hub::Host::HERE, |p| p.host);
+        let settings = self.settings_on(host);
+        let writer = settings
+            .writer
+            .agent
+            .clone()
+            .or_else(|| settings.enabled.first().cloned())
+            .unwrap_or_else(|| "claude-acp".to_owned());
         Some(
             div()
                 .flex()
@@ -703,6 +853,7 @@ impl Desk {
                 .bg(theme::role(ColorRole::Layer01))
                 .border_l_3()
                 .border_color(theme::role(ColorRole::SupportWarning))
+                .child(ui::mark(faces, &self.mark_of(&writer), 16.))
                 .child(
                     div()
                         .flex()
@@ -753,7 +904,7 @@ impl Desk {
             _ => return body.child(self.pr_guide_ask(d, cx)),
         };
         let stops = self.pr_stops(d);
-        let body = body.children(self.pr_guide_behind(d, cx));
+        let body = body.children(self.pr_guide_behind(faces, d, cx));
         if stops.is_empty() {
             return body.child(markdown::render(faces, "pr-guide", &text, cx));
         }
@@ -828,51 +979,44 @@ impl Desk {
     }
 }
 
-/// What was said on a line, by whom, on one line under it (a diff's note
-/// is one line high); and how many more answered.
-fn said_box(faces: &Faces, who: &str, body: &str, more: usize) -> Div {
-    let first = body.lines().next().unwrap_or_default();
-    div()
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .mx(px(12.))
-        .my(px(4.))
-        .px(px(10.))
-        .py(px(6.))
-        .rounded(px(8.))
-        .bg(theme::panel())
-        .border_1()
-        .border_color(theme::border2())
-        .child(ui::fine(faces, who.to_owned()).flex_none())
-        .child(
-            ui::one_line(ui::text(faces, first.to_owned()).text_size(px(crate::style::CAPTION)))
-                .flex_1(),
-        )
-        .when(more > 0, |d| d.child(ui::fine(faces, format!("+{more}"))))
-}
-
-/// How much of it is code, tests, mocks, generated or docs, as lines added
-/// and removed, t3code's change breakdown.
-pub fn breakdown(files: &[review::File]) -> Div {
-    div()
-        .flex()
-        .flex_wrap()
-        .gap(px(6.))
-        .children(
-            review::breakdown(files)
-                .into_iter()
-                .map(|(part, added, removed)| {
-                    Tag::secondary().small().child(crate::tr_with(
-                        "%{part} +%{added} −%{removed}",
-                        &[
-                            ("part", &crate::tr(part.name())),
-                            ("added", &added),
-                            ("removed", &removed),
-                        ],
-                    ))
-                }),
-        )
+/// Split a raw unified diff patch into `(path, chunk, status)` per file.
+fn split_patch_files(raw: &str) -> Vec<(String, String, FileStatus)> {
+    let mut chunks: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for line in raw.lines() {
+        if line.starts_with("diff --git ") && !current.is_empty() {
+            chunks.push(std::mem::take(&mut current));
+        }
+        current.push_str(line);
+        current.push('\n');
+    }
+    if !current.trim().is_empty() {
+        chunks.push(current);
+    }
+    chunks
+        .into_iter()
+        .filter_map(|chunk| {
+            let mut path = None;
+            let mut status = FileStatus::Modified;
+            for l in chunk.lines() {
+                if l.starts_with("new file mode ") {
+                    status = FileStatus::Added;
+                } else if l.starts_with("deleted file mode ") {
+                    status = FileStatus::Deleted;
+                } else if l.starts_with("rename from ") {
+                    status = FileStatus::Renamed;
+                } else if let Some(p) = l.strip_prefix("+++ b/") {
+                    path = Some(p.to_owned());
+                } else if path.is_none()
+                    && let Some(rest) = l.strip_prefix("diff --git ")
+                    && let Some((_, b)) = rest.rsplit_once(" b/")
+                {
+                    path = Some(b.to_owned());
+                }
+            }
+            Some((path?, chunk, status))
+        })
+        .collect()
 }
 
 /// The pull requests its branch is stacked on, and those stacked on it,

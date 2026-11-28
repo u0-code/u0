@@ -5,7 +5,7 @@
 //! closes, how much of it is code, tests or docs), the stack it is in, and
 //! the stops of its guide.
 
-use gpui::component::{Sizable as _, input::Input, scroll::ScrollableElement as _};
+use gpui::component::scroll::ScrollableElement as _;
 use gpui::{Context, Div, SharedString, div, prelude::*, px};
 use u0ui::{
     prelude::*,
@@ -16,9 +16,9 @@ use u0ui::{
 };
 
 use crate::{
-    desk::{Desk, forge::Tab},
+    desk::{Desk, Page, forge::Tab},
     fonts::Faces,
-    github::{Act, Detail},
+    github::{Act, Detail, Kind},
     theme, ui,
 };
 
@@ -153,9 +153,21 @@ impl Desk {
             MergeMethod::Rebase => "rebase",
         });
         div()
+            .relative()
             .flex()
             .flex_col()
             .bg(theme::role(ColorRole::Layer01))
+            .when(blocked.is_some(), |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left_0()
+                        .w(px(3.))
+                        .bg(theme::role(ColorRole::SupportError)),
+                )
+            })
             .child(controls)
             .when(blocked.is_some(), |el| {
                 el.child(
@@ -175,7 +187,7 @@ impl Desk {
                                 }),
                         )
                         .child(note(crate::tr_with(
-                            "%{how}, when it can be",
+                            "%{how}, when approved",
                             &[("how", &how_word)],
                         ))),
                 )
@@ -221,11 +233,13 @@ impl Desk {
                     });
                 }
             });
-        let run = (d.checks.iter())
-            .find(|c| c.failed())
-            .and_then(|c| c.run().map(str::to_owned));
+        let failed_name = d.checks.iter().find(|c| c.failed()).map(|c| c.name.clone());
         let folder = self.forge.folder.clone().unwrap_or_default();
         let (n, title) = (d.item.number, d.item.title.clone());
+        let fix_label = match &failed_name {
+            Some(name) => crate::tr_with("Fix %{check} in a thread", &[("check", name)]),
+            None => crate::tr("Start a thread to fix checks"),
+        };
         card(crate::tr("Checks"), Some(counts.join(" · ").into()))
             .child(list)
             .when(failed > 0, |el| {
@@ -236,7 +250,7 @@ impl Desk {
                         .gap(px(8.))
                         .pt(px(4.))
                         .child(
-                            Button::new("pr-fix-checks", crate::tr("Start a thread to fix checks"))
+                            Button::new("pr-fix-checks", fix_label)
                                 .variant(ButtonVariant::Tertiary)
                                 .size(ButtonSize::Sm)
                                 .icon(CarbonIcon::Chat)
@@ -250,16 +264,7 @@ impl Desk {
                                         cx,
                                     );
                                 })),
-                        )
-                        .children(run.map(|run| {
-                            Button::new("pr-rerun", crate::tr("Run again"))
-                                .variant(ButtonVariant::Ghost)
-                                .size(ButtonSize::Sm)
-                                .icon(CarbonIcon::Renew)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.act_forge(Act::Rerun(run.clone()), cx);
-                                }))
-                        })),
+                        ),
                 )
                 .child(note(crate::tr(
                     "The thread works in a worktree of its branch; nothing is pushed to it unless you ask.",
@@ -287,15 +292,14 @@ impl Desk {
             }))
     }
 
-    /// What it is about: its labels, reviewers and how each stands, who
-    /// it is assigned to, the issue it closes, how much of it is what; a
-    /// label or a person added.
+    /// What it is about: its labels, reviewers and how each stands, and
+    /// the issue it closes.
     fn pr_about(&self, d: &Detail, cx: &mut Context<Self>) -> Div {
         let row = |label: &str, value: gpui::AnyElement| {
             div()
                 .flex()
                 .items_start()
-                .gap(px(8.))
+                .gap(px(0.))
                 .child(
                     div()
                         .w(px(96.))
@@ -352,64 +356,44 @@ impl Desk {
                 }))
                 .into_any_element()
         };
-        let assignees = if d.assignees.is_empty() {
-            none()
-        } else {
-            div().child(d.assignees.join(", ")).into_any_element()
-        };
-        let files = &self.forge.pr.files;
+        let folder = self.forge.folder.clone();
         card(crate::tr("About"), None)
             .child(row("Labels", labels))
             .child(row("Reviewers", reviewers))
-            .child(row("Assignees", assignees))
             .children(d.linked_issue.as_ref().map(|(n, title)| {
+                let n = *n;
+                let folder = folder.clone();
                 row(
                     "Linked issue",
                     div()
                         .flex()
+                        .flex_wrap()
                         .gap(px(6.))
                         .child(
                             div()
+                                .id("pr-linked-issue")
+                                .cursor_pointer()
                                 .text_color(theme::role(ColorRole::LinkPrimary))
-                                .child(format!("#{n}")),
+                                .hover(|s| s.text_color(theme::role(ColorRole::LinkPrimaryHover)))
+                                .child(format!("#{n}"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    if let Some(place) = folder.clone() {
+                                        this.forge.folder = Some(place);
+                                        this.forge.every = None;
+                                        this.forge.kind = Kind::Issue;
+                                        this.forge.state = "all";
+                                        this.list_forge(cx);
+                                        this.read_forge(n, cx);
+                                        this.open_page(Page::Forge(Kind::Issue), window, cx);
+                                    } else {
+                                        this.show_item(Kind::Issue, n, window, cx);
+                                    }
+                                })),
                         )
                         .child(title.clone())
                         .into_any_element(),
                 )
             }))
-            .when(!files.is_empty(), |el| {
-                el.child(row("Changes", super::breakdown(files).into_any_element()))
-            })
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(
-                        div().w_full().child(
-                            Input::new(&self.forge.who)
-                                .list(&self.forge.offered)
-                                .small(),
-                        ),
-                    )
-                    .child(
-                        Button::new("add-label", crate::tr("Add label"))
-                            .variant(ButtonVariant::Ghost)
-                            .size(ButtonSize::Sm)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.add_person_or_label(0, window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("add-person", crate::tr("Ask for review"))
-                            .variant(ButtonVariant::Ghost)
-                            .size(ButtonSize::Sm)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.add_person_or_label(1, window, cx);
-                            })),
-                    ),
-            )
     }
 
     /// The pull requests it is stacked on and those stacked on it, among
