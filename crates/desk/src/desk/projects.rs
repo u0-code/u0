@@ -116,29 +116,36 @@ impl Source {
     /// repository's default branch; none for what names no repository.
     pub fn read(typed: &str) -> Option<Self> {
         let typed = typed.trim().trim_end_matches('/');
-        let web = ["https://", "http://", "ssh://"]
-            .iter()
-            .find_map(|p| typed.strip_prefix(p));
-        let (host, rest) = match web {
-            Some(rest) => {
-                let (authority, path) = rest.split_once('/')?;
-                let host = authority.rsplit('@').next()?;
-                (host.split(':').next(), path)
+        let parsed = url::Url::parse(typed)
+            .ok()
+            .filter(|u| matches!(u.scheme(), "https" | "http" | "ssh"))
+            .or_else(|| {
+                let (who, path) = typed.split_once(':')?;
+                (who.contains('@') && !who.contains('/') && !path.starts_with('/'))
+                    .then(|| url::Url::parse(&format!("ssh://{who}/{path}")).ok())
+                    .flatten()
+            });
+        let (host, web, mut path): (Option<String>, bool, Vec<String>) = match &parsed {
+            Some(url) => {
+                let segments = url
+                    .path_segments()?
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                let web = matches!(url.scheme(), "https" | "http");
+                (url.host_str().map(str::to_owned), web, segments)
             }
-            None => match typed.split_once(':') {
-                Some((who, path)) if who.contains('@') && !path.starts_with('/') => {
-                    (who.split_once('@').map(|(_, h)| h), path)
-                }
-                _ if typed.contains('/') => (None, typed),
-                _ => return None,
-            },
+            None if typed.contains('/') => {
+                let segments = typed
+                    .split('/')
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                (None, false, segments)
+            }
+            None => return None,
         };
-        let mut path: Vec<String> = rest
-            .split('/')
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .collect();
-        let forge = host.filter(|h| FORGES.contains(h));
+        let forge = host.as_deref().filter(|h| FORGES.contains(h));
         if let Some(h) = forge {
             let end = path.iter().position(|p| p == "-").unwrap_or(path.len());
             path.truncate(if h == "gitlab.com" { end } else { end.min(2) });
@@ -149,19 +156,13 @@ impl Source {
             return None;
         }
         let url = match forge {
-            Some(h) if web.is_some() && !typed.starts_with("ssh://") => {
-                format!("https://{h}/{}.git", path.join("/"))
-            }
+            Some(h) if web => format!("https://{h}/{}.git", path.join("/")),
             _ => typed.to_owned(),
         };
         if host.is_none() {
             path.drain(..path.len() - 1);
         }
-        Some(Self {
-            url,
-            host: host.map(str::to_owned),
-            path,
-        })
+        Some(Self { url, host, path })
     }
 
     /// Its name: the folder it is cloned into.

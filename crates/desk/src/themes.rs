@@ -15,7 +15,10 @@ use std::{
 use gpui::component::theme::{ThemeConfig, ThemeMode, ThemeSet};
 use gpui::{App, Global, Hsla};
 use serde_json::{Map, Value, json};
-use u0ui::tokens::{CarbonTheme, ColorRole};
+use u0ui::{
+    tokens::{CarbonTheme, ColorRole},
+    u0::settings::{parse_hex, to_hex, vscode_token},
+};
 
 /// User themes loaded from `<home>/themes/`, each with its source file.
 #[derive(Default)]
@@ -111,29 +114,8 @@ pub fn path_of(cx: &App, name: &str) -> Option<PathBuf> {
         .and_then(|(_, path)| path.clone())
 }
 
-/// Parse a `#rrggbb` or `#rrggbbaa` hex colour into `Hsla`.
-pub fn parse_hex(hex: &str) -> Option<Hsla> {
-    let hex = hex.trim().strip_prefix('#')?;
-    match hex.len() {
-        6 => {
-            let n = u32::from_str_radix(hex, 16).ok()?;
-            Some(gpui::rgb(n).into())
-        }
-        8 => {
-            let n = u32::from_str_radix(hex, 16).ok()?;
-            Some(gpui::rgba(n).into())
-        }
-        _ => None,
-    }
-}
-
-/// Lowercase `#rrggbb` representation of `color`.
-pub fn to_hex(color: Hsla) -> String {
-    u0ui::u0::settings::to_hex(color)
-}
-
 /// Carbon token name ↔ `ThemeConfig.colors` fallback key mapping.
-pub const CARBON_TOKEN_MAP: &[(ColorRole, &str)] = &[
+const CARBON_TOKEN_MAP: &[(ColorRole, &str)] = &[
     (ColorRole::Background, "background"),
     (ColorRole::Layer01, "sidebar.background"),
     (ColorRole::Layer02, "popover.background"),
@@ -196,7 +178,7 @@ pub fn preview_colors_of_carbon(theme: CarbonTheme) -> [Hsla; 5] {
 
 /// Five `ThemeCard` wireframe preview colours for a custom `ThemeConfig`.
 pub fn preview_colors_of_custom(config: &ThemeConfig) -> [Hsla; 5] {
-    let base = default_carbon(config.mode.is_dark());
+    let base = crate::theme::carbon_for(config.mode.is_dark(), None).expect("default Carbon theme");
     let over = roles_of(config);
     PREVIEW_ROLES.map(|role| {
         over.get(&role)
@@ -208,7 +190,7 @@ pub fn preview_colors_of_custom(config: &ThemeConfig) -> [Hsla; 5] {
 /// Resolve all 12 [`EDITOR_ROLES`] for `config`, falling back to Carbon's base
 /// palette for its mode where a key is unset.
 pub fn role_values(config: &ThemeConfig) -> [(ColorRole, Hsla); 12] {
-    let base = default_carbon(config.mode.is_dark());
+    let base = crate::theme::carbon_for(config.mode.is_dark(), None).expect("default Carbon theme");
     let over = roles_of(config);
     EDITOR_ROLES.map(|(role, _)| {
         let color = over
@@ -217,14 +199,6 @@ pub fn role_values(config: &ThemeConfig) -> [(ColorRole, Hsla); 12] {
             .unwrap_or_else(|| u0ui::theme::color_in(base, role));
         (role, color)
     })
-}
-
-const fn default_carbon(dark: bool) -> CarbonTheme {
-    if dark {
-        CarbonTheme::G100
-    } else {
-        CarbonTheme::White
-    }
 }
 
 fn carbon_colors_map(base: CarbonTheme) -> Map<String, Value> {
@@ -283,7 +257,8 @@ pub fn own_carbon(home: &Path, name: &str, base: CarbonTheme) -> (PathBuf, Vec<u
 
 /// Reset `config` to the Carbon defaults for its mode, keeping its name.
 pub fn reset_to_carbon(home: &Path, config: &ThemeConfig) -> (PathBuf, Vec<u8>) {
-    own_carbon(home, &config.name, default_carbon(config.mode.is_dark()))
+    let base = crate::theme::carbon_for(config.mode.is_dark(), None).expect("default Carbon theme");
+    own_carbon(home, &config.name, base)
 }
 
 /// Update `role` in `config` to `color` and serialize `<home>/themes/<slug>.json`.
@@ -453,10 +428,8 @@ pub fn vsix_themes(package: &str) -> Vec<String> {
         .collect()
 }
 
-// VS Code theme colour keys mapped onto our Carbon-bridged ThemeSet keys.
-const VSCODE_MAP: [(&str, &[&str]); 19] = [
-    ("background", &["editor.background"]),
-    ("foreground", &["editor.foreground", "foreground"]),
+// Extra gpui-kit `ThemeSet` keys (and fallbacks) not covered by `u0ui::u0::settings::vscode_token`.
+const VSCODE_KIT_EXTRAS: [(&str, &[&str]); 12] = [
     (
         "border",
         &[
@@ -465,10 +438,6 @@ const VSCODE_MAP: [(&str, &[&str]); 19] = [
             "sideBar.border",
             "contrastBorder",
         ],
-    ),
-    (
-        "sidebar.background",
-        &["sideBar.background", "editorWidget.background"],
     ),
     (
         "popover.background",
@@ -485,10 +454,7 @@ const VSCODE_MAP: [(&str, &[&str]); 19] = [
             "list.inactiveSelectionBackground",
         ],
     ),
-    (
-        "muted.foreground",
-        &["descriptionForeground", "editorLineNumber.foreground"],
-    ),
+    ("muted.foreground", &["editorLineNumber.foreground"]),
     (
         "secondary.background",
         &["input.background", "button.secondaryBackground"],
@@ -501,27 +467,11 @@ const VSCODE_MAP: [(&str, &[&str]); 19] = [
         "input.border",
         &["input.border", "dropdown.border", "focusBorder"],
     ),
-    (
-        "primary.background",
-        &["button.background", "focusBorder", "textLink.foreground"],
-    ),
     ("link", &["textLink.foreground", "button.background"]),
     (
         "success.background",
-        &[
-            "terminal.ansiGreen",
-            "gitDecoration.addedResourceForeground",
-        ],
+        &["gitDecoration.addedResourceForeground"],
     ),
-    (
-        "danger.background",
-        &["errorForeground", "terminal.ansiRed"],
-    ),
-    (
-        "warning.background",
-        &["editorWarning.foreground", "terminal.ansiYellow"],
-    ),
-    ("base.blue", &["terminal.ansiBlue"]),
     ("base.green", &["terminal.ansiGreen"]),
     ("base.yellow", &["terminal.ansiYellow"]),
     ("base.red", &["terminal.ansiRed"]),
@@ -540,10 +490,46 @@ pub fn from_vscode(text: &str) -> Result<Imported, String> {
     let name = theme["name"].as_str().unwrap_or("Imported").to_owned();
     let dark = !matches!(theme["type"].as_str(), Some("light" | "hcLight"));
     let mut ours = Map::new();
-    for (key, theirs) in VSCODE_MAP {
-        if let Some(c) = theirs.iter().find_map(|k| colors.get(*k)?.as_str()) {
+    let pick = |ours: &mut Map<String, Value>, key: &str, theirs: &[&str]| {
+        if !ours.contains_key(key)
+            && let Some(c) = theirs.iter().find_map(|k| colors.get(*k)?.as_str())
+        {
             ours.insert(key.to_owned(), json!(c));
         }
+    };
+    pick(
+        &mut ours,
+        "warning.background",
+        &["editorWarning.foreground"],
+    );
+    for vs_key in [
+        "editor.background",
+        "sideBar.background",
+        "editorWidget.background",
+        "editor.foreground",
+        "foreground",
+        "descriptionForeground",
+        "button.background",
+        "focusBorder",
+        "textLink.foreground",
+        "errorForeground",
+        "terminal.ansiRed",
+        "terminal.ansiGreen",
+        "terminal.ansiYellow",
+        "terminal.ansiBlue",
+    ] {
+        if let Some(c) = colors.get(vs_key).and_then(Value::as_str)
+            && let Some(token) = vscode_token(vs_key)
+            && let Some((_, kit_key)) = CARBON_TOKEN_MAP
+                .iter()
+                .find(|(role, _)| role.name() == token)
+        {
+            ours.entry((*kit_key).to_owned())
+                .or_insert_with(|| json!(c));
+        }
+    }
+    for (key, theirs) in VSCODE_KIT_EXTRAS {
+        pick(&mut ours, key, theirs);
     }
     if !ours.contains_key("background") {
         return Err(

@@ -91,20 +91,15 @@ pub(super) fn place(strong: &[bool]) -> usize {
     strong.iter().rposition(|s| *s).map_or(0, |at| at + 1)
 }
 
-/// Where in `line`, in characters, `query` (in lower case) is first.
+/// Where in `line`, in characters, `query` (in lower case) matches.
 fn marked(line: &str, query: &str) -> Vec<Range<usize>> {
-    let lower = |c: char| c.to_lowercase().next().unwrap_or(c);
-    let line: Vec<char> = line.chars().map(lower).collect();
-    let query: Vec<char> = query.chars().collect();
-    (!query.is_empty())
-        .then(|| {
-            line.windows(query.len())
-                .position(|w| w == query.as_slice())
-        })
-        .flatten()
-        .map(|at| at..at + query.len())
-        .into_iter()
-        .collect()
+    let query = crate::desk::rank::Query::new(query);
+    let field = crate::desk::rank::Field {
+        text: line,
+        weight: 1.,
+        kind: crate::desk::rank::Kind::Name { mid_word: true },
+    };
+    crate::desk::rank::find(&query, &[field], false).map_or_else(Vec::new, |f| f.ranges)
 }
 
 impl Desk {

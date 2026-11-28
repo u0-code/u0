@@ -68,14 +68,40 @@ pub fn tidy(heard: &str, voice: &Voice) -> String {
     text
 }
 
+/// Lowercase `text` while recording, for each byte index `0..=lower.len()`
+/// that begins an original character in `text`, `Some(orig_byte)`.
+fn lowercase_map(text: &str) -> (String, Vec<Option<usize>>) {
+    let mut lower = String::with_capacity(text.len());
+    let mut map = Vec::with_capacity(text.len() + 1);
+    for (orig_at, ch) in text.char_indices() {
+        let start = lower.len();
+        for lc in ch.to_lowercase() {
+            lower.push(lc);
+        }
+        map.resize(start, None);
+        map.push(Some(orig_at));
+        map.resize(lower.len(), None);
+    }
+    map.push(Some(text.len()));
+    (lower, map)
+}
+
 /// Where `from`, lower case, is found in `lower` from `at` on as whole
-/// words.
-fn find_words(lower: &str, from: &str, mut at: usize) -> Option<usize> {
+/// words on original character boundaries: `(orig_start, orig_end, lower_end)`.
+fn find_word_span(
+    lower: &str,
+    map: &[Option<usize>],
+    from: &str,
+    mut at: usize,
+) -> Option<(usize, usize, usize)> {
     let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
     while let Some(found) = lower[at..].find(from).map(|f| f + at) {
         let end = found + from.len();
-        if !word(lower[..found].chars().last()) && !word(lower[end..].chars().next()) {
-            return Some(found);
+        if let (Some(orig_start), Some(orig_end)) = (map[found], map[end])
+            && !word(lower[..found].chars().last())
+            && !word(lower[end..].chars().next())
+        {
+            return Some((orig_start, orig_end, end));
         }
         at = end;
     }
@@ -84,20 +110,23 @@ fn find_words(lower: &str, from: &str, mut at: usize) -> Option<usize> {
 
 /// `text` with each whole-word `from`, in any case, written `to`.
 fn replace_words(text: &str, from: &str, to: &str) -> String {
-    let lower = text.to_lowercase();
     let from = from.to_lowercase();
-    // Lower-casing can change a text's length; then it is left as it is.
-    if from.is_empty() || lower.len() != text.len() {
+    if from.is_empty() {
         return text.to_owned();
     }
+    let (lower, map) = lowercase_map(text);
     let mut out = String::new();
-    let mut at = 0;
-    while let Some(found) = find_words(&lower, &from, at) {
-        out.push_str(&text[at..found]);
+    let mut orig_at = 0;
+    let mut lower_at = 0;
+    while let Some((orig_start, orig_end, lower_end)) =
+        find_word_span(&lower, &map, &from, lower_at)
+    {
+        out.push_str(&text[orig_at..orig_start]);
         out.push_str(to);
-        at = found + from.len();
+        orig_at = orig_end;
+        lower_at = lower_end;
     }
-    out.push_str(&text[at..]);
+    out.push_str(&text[orig_at..]);
     out
 }
 
@@ -107,15 +136,15 @@ fn take_back(text: &str, cue: &str) -> String {
     let cue = cue.trim().to_lowercase();
     let ends = ['.', '!', '?'];
     let mut text = text.to_owned();
-    // Lower-casing can change a text's length; then it is left as it is.
-    while !cue.is_empty() && text.to_lowercase().len() == text.len() {
-        let Some(at) = find_words(&text.to_lowercase(), &cue, 0) else {
+    while !cue.is_empty() {
+        let (lower, map) = lowercase_map(&text);
+        let Some((at, end, _)) = find_word_span(&lower, &map, &cue, 0) else {
             break;
         };
         // The sentence before the cue, even one that ended as it was said.
         let said = text[..at].trim_end().trim_end_matches([',', '.', '!', '?']);
         let kept = said.rfind(ends).map_or("", |end| &text[..=end]);
-        let rest = text[at + cue.len()..]
+        let rest = text[end..]
             .trim_start_matches(|c: char| c.is_whitespace() || c == ',' || ends.contains(&c));
         let mut rest = rest.to_owned();
         if let Some(first) = rest.chars().next() {
@@ -253,6 +282,17 @@ mod tests {
         assert_eq!(
             tidy(said, &yours),
             "Um, we should uh ship it, um. hmm test it"
+        );
+    }
+
+    #[test]
+    fn dictionary_and_correction_cue_work_when_lowercase_changes_utf8_length() {
+        // Turkish capital 'İ' (2 UTF-8 bytes) lowercases to "i\u{307}" (3 UTF-8 bytes).
+        let v = voice(&["gpui kit = gpui-kit"], false);
+        assert_eq!(tidy("İstanbul uses GPUI Kit", &v), "İstanbul uses gpui-kit");
+        assert_eq!(
+            tidy("İstanbul bug. Rename GPUI Kit scratch that, keep it", &v),
+            "İstanbul bug. Keep it"
         );
     }
 }

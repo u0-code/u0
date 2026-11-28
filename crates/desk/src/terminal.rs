@@ -363,14 +363,7 @@ fn background(c: vt100::Color) -> Option<Hsla> {
 
 fn indexed(n: u8) -> Hsla {
     match n {
-        0 | 8 => rgb(0x8D, 0x8D, 0x8D),
-        1 | 9 => rgb(0xFF, 0x83, 0x89),
-        2 | 10 => rgb(0x42, 0xBE, 0x65),
-        3 | 11 => rgb(0xF1, 0xC2, 0x1B),
-        4 | 12 => rgb(0x78, 0xA9, 0xFF),
-        5 | 13 => rgb(0xBE, 0x95, 0xFF),
-        6 | 14 => rgb(0x3D, 0xDB, 0xD9),
-        7 | 15 => theme::role(ColorRole::TerminalText),
+        0..=15 => theme::role(u0ui::u0::foundations::ANSI[usize::from(n)]),
         16..=231 => {
             let n = n - 16;
             let level = |v: u8| if v == 0 { 0 } else { 55 + v * 40 };
@@ -428,7 +421,7 @@ mod tests {
         assert_eq!(rows[0][0].text, "ok ");
         assert_eq!(
             (rows[0][1].text.as_str(), rows[0][1].color),
-            ("red", rgb(0xFF, 0x83, 0x89))
+            ("red", theme::role(ColorRole::AnsiRed))
         );
         assert_eq!(
             rows[1][0].background,

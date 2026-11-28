@@ -97,12 +97,14 @@ pub fn render(faces: &Faces, key: &str, text: &str, cx: &mut Context<Desk>) -> i
 /// that show them.
 #[derive(Default)]
 struct Pictures {
-    /// By address: none while one has not come; and when it was last drawn.
-    kept: HashMap<String, (Option<Arc<Picture>>, u64)>,
+    /// By address: none while one has not come.
+    kept: HashMap<String, Option<Arc<Picture>>>,
+    /// LRU order of arrived pictures, oldest first.
+    order: std::collections::VecDeque<String>,
+    /// Total bytes of arrived pictures currently in `kept`.
+    bytes: usize,
     /// The addresses each text shows, by a hash of the text.
     texts: HashMap<u64, Vec<String>>,
-    /// The pictures drawn, counted: which was drawn longest ago.
-    drawn: u64,
 }
 
 /// The most bytes of pictures kept: past it, those drawn longest ago go,
@@ -125,6 +127,13 @@ fn hash(text: &str) -> u64 {
 }
 
 impl Pictures {
+    fn touch(&mut self, url: &str) {
+        if let Some(pos) = self.order.iter().position(|u| u == url) {
+            self.order.remove(pos);
+        }
+        self.order.push_back(url.to_owned());
+    }
+
     /// The pictures of an item read, `urls` (`pictures::of`), shown in
     /// `texts`: which each text shows is known, and those not yet asked
     /// for are given back, taken as asked.
@@ -147,7 +156,7 @@ impl Pictures {
         let mut asked = urls;
         asked.retain(|url| match self.kept.entry(url.clone()) {
             Entry::Vacant(e) => {
-                e.insert((None, 0));
+                e.insert(None);
                 true
             }
             Entry::Occupied(_) => false,
@@ -160,26 +169,26 @@ impl Pictures {
     /// it is shown.
     fn came(&mut self, url: String, picture: Option<Arc<Picture>>, most: usize) {
         let Some(picture) = picture else {
-            self.kept.remove(&url);
+            if let Some(Some(prev)) = self.kept.remove(&url) {
+                self.bytes -= prev.bytes.len();
+            }
+            if let Some(pos) = self.order.iter().position(|u| u == &url) {
+                self.order.remove(pos);
+            }
             return;
         };
-        self.drawn += 1;
-        self.kept.insert(url, (Some(picture), self.drawn));
-        let bytes = |kept: &HashMap<String, (Option<Arc<Picture>>, u64)>| -> usize {
-            kept.values()
-                .filter_map(|(p, _)| p.as_ref())
-                .map(|p| p.bytes.len())
-                .sum()
-        };
-        while bytes(&self.kept) > most {
-            let oldest = (self.kept.iter())
-                .filter(|(_, (p, _))| p.is_some())
-                .min_by_key(|(_, (_, at))| *at)
-                .map(|(url, _)| url.clone());
-            match oldest {
-                Some(url) => self.kept.remove(&url),
-                None => break,
-            };
+        let added = picture.bytes.len();
+        self.touch(&url);
+        if let Some(Some(prev)) = self.kept.insert(url, Some(picture)) {
+            self.bytes -= prev.bytes.len();
+        }
+        self.bytes += added;
+        while self.bytes > most
+            && let Some(oldest) = self.order.pop_front()
+        {
+            if let Some(Some(evicted)) = self.kept.remove(&oldest) {
+                self.bytes -= evicted.bytes.len();
+            }
         }
     }
 
@@ -189,7 +198,7 @@ impl Pictures {
         let urls = self.texts.get(&hash(text))?;
         Some(
             (urls.iter())
-                .filter(|url| matches!(self.kept.get(*url), Some((Some(_), _))))
+                .filter(|url| matches!(self.kept.get(*url), Some(Some(_))))
                 .count(),
         )
     }
@@ -218,15 +227,11 @@ fn came(text: &str) -> Option<usize> {
 /// What the view draws for the picture at `url`: what came, or nothing yet.
 fn fetched(url: &gpui::SharedUri) -> gpui::ImageSource {
     let mut pictures = pictures();
-    pictures.drawn += 1;
-    let drawn = pictures.drawn;
-    match pictures.kept.get_mut(url.as_ref()) {
-        Some((Some(picture), at)) => {
-            *at = drawn;
-            crate::thread::picture(picture)
-        }
-        _ => gpui::ImageSource::Custom(Arc::new(|_, _| None)),
-    }
+    let Some(Some(picture)) = pictures.kept.get(url.as_ref()).cloned() else {
+        return gpui::ImageSource::Custom(Arc::new(|_, _| None));
+    };
+    pictures.touch(url.as_ref());
+    crate::thread::picture(&picture)
 }
 
 /// What of Markdown is read: HTML as gpui-kit reads it into its own nodes
@@ -555,7 +560,7 @@ mod tests {
             p.came(url.clone(), png(1, 1000), 2500);
         }
         assert_eq!(p.shown(&body), Some(2));
-        assert!(!matches!(p.kept.get(&urls[0]), Some((Some(_), _))));
+        assert!(!matches!(p.kept.get(&urls[0]), Some(Some(_))));
         assert_eq!(p.wanted([body.as_str()], urls.clone()), [urls[0].clone()]);
     }
 
