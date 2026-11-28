@@ -639,7 +639,7 @@ impl Desk {
                 let task = d.tasks.draft.as_ref().map(|d| &d.task);
                 let (agent, model) =
                     task.map_or((None, None), |t| (Some(&*t.agent), t.model.as_deref()));
-                d.models_menu(menu, desk, None, (agent, model), |d, agent, model| {
+                d.models_menu(menu, desk, (agent, model), |d, agent, model| {
                     if let (Some(draft), Some(agent)) = (&mut d.tasks.draft, agent) {
                         (draft.task.agent, draft.task.model) = (agent, model);
                     }

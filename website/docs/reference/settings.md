@@ -221,13 +221,13 @@ writes for you (titles, branch names, commit messages, pull requests):
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `writer.agent` | agent id or `null` | `null` | The agent that writes. `null`: the thread's own. |
-| `writer.model` | string or `null` | `null` | Its model. `null`: the agent's default. |
+| `writer.agent` | agent id or `null` | `null` | The agent that writes. `null`: the thread's own. **Writing › Writer**. |
+| `writer.model` | string or `null` | `null` | Its model. `null`: the agent's default. **Writing › Model**. |
 | `writer.changes` | string | `""` | Your instructions for commit messages and pull requests. |
 | `writer.titles` | string | `""` | Your instructions for thread titles. |
 | `writer.branches` | string | `""` | Your instructions for worktree branch names. |
 | `writer.transcripts` | string | `""` | Your instructions for cleaning up dictation. |
-| `writer.guides` | string | `""` | Your instructions for pull request review guides. |
+| `writer.guides` | string | `""` | Your instructions for pull request review guides. **Writing › Your instructions › Review guides**. |
 | `writer.suggest` | bool | `false` | After each turn, write what you are likely to say next, taken with Tab. |
 
 `voice` holds dictation's settings, on **Settings › Voice** (see [The thread](../thread.md#dictation)):

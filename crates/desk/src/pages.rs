@@ -85,6 +85,7 @@ pub struct Pages {
     pub titles: Entity<TextareaState>,
     pub branches: Entity<TextareaState>,
     pub transcripts: Entity<TextareaState>,
+    pub guides: Entity<TextareaState>,
     /// Dictation's filler words and correction cue as you write them.
     pub fillers: Entity<InputState>,
     pub cue: Entity<InputState>,
@@ -319,6 +320,13 @@ impl Pages {
                 &settings.writer.transcripts,
                 "Correct what was misheard, take out fillers, punctuate",
                 |w| &mut w.transcripts,
+                window,
+                cx,
+            ),
+            guides: instructions_field(
+                &settings.writer.guides,
+                "Group the files by what they do, the riskiest first",
+                |w| &mut w.guides,
                 window,
                 cx,
             ),

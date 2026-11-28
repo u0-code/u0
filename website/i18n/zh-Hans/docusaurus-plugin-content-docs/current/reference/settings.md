@@ -191,13 +191,13 @@ u0 把设置保存在其主目录（`~/.u0`，或 `U0_HOME`）中的 `settings.j
 
 | 键 | 类型 | 默认值 | 含义 |
 |---|---|---|---|
-| `writer.agent` | 智能体 ID 或 `null` | `null` | 负责撰写的智能体。`null`：线程自己的智能体。 |
-| `writer.model` | 字符串或 `null` | `null` | 它的模型。`null`：智能体的默认模型。 |
+| `writer.agent` | 智能体 ID 或 `null` | `null` | 负责撰写的智能体。`null`：线程自己的智能体。**写作 › 写作者**。 |
+| `writer.model` | 字符串或 `null` | `null` | 它的模型。`null`：智能体的默认模型。**写作 › 模型**。 |
 | `writer.changes` | 字符串 | `""` | 你对提交信息和拉取请求的指示。 |
 | `writer.titles` | 字符串 | `""` | 你对线程标题的指示。 |
 | `writer.branches` | 字符串 | `""` | 你对工作树分支名的指示。 |
 | `writer.transcripts` | 字符串 | `""` | 你对整理听写内容的指示。 |
-| `writer.guides` | 字符串 | `""` | 你对拉取请求评审导览的指示。 |
+| `writer.guides` | 字符串 | `""` | 你对拉取请求评审导览的指示。**写作 › 你的指示 › 审阅导读**。 |
 | `writer.suggest` | bool | `false` | 每轮结束后，写出你接下来可能要说的话，按 Tab 采用。 |
 
 `voice` 包含听写的设置，位于 **设置 › 语音**（见[对话](../thread.md#dictation)）：

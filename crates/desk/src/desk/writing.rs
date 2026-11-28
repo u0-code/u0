@@ -48,7 +48,8 @@ impl Desk {
         let yours = match &ask {
             Ask::Title { .. } => w.titles.clone(),
             Ask::Branch { .. } => w.branches.clone(),
-            Ask::Commit { .. } | Ask::Pr { .. } | Ask::Guide { .. } => w.changes.clone(),
+            Ask::Commit { .. } | Ask::Pr { .. } => w.changes.clone(),
+            Ask::Guide { .. } => w.guides.clone(),
             Ask::Next { .. } | Ask::Theme { .. } => String::new(),
             Ask::Transcript { .. } => w.transcripts.clone(),
         };

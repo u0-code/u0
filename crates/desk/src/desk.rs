@@ -138,8 +138,6 @@ pub enum Popup {
     SidebarSort,
     /// The project a new session works in, from its chip.
     StartIn,
-    /// The writer: an agent and its model, in the settings.
-    Writer,
     /// What the right column can open as a tab.
     Surfaces,
     /// What a session's details show.

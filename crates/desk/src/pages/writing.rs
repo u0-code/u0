@@ -3,19 +3,13 @@
 
 use agent_client_protocol::v1::schema::SessionConfigOptionCategory as Category;
 use gpui::component::{
-    Selectable as _,
     input::{Textarea, TextareaState},
     menu::PopupMenu,
 };
-use gpui::{Context, Entity, WeakEntity, prelude::*, px};
+use gpui::{AnyElement, Context, Entity, SharedString, WeakEntity, prelude::*, px};
 
 use super::srow::{Item, Page, group, item};
-use crate::{
-    desk::{Desk, Popup},
-    fonts::Faces,
-    thread::select_choices,
-    ui,
-};
+use crate::{desk::Desk, hub::Host, thread::select_choices};
 
 impl Desk {
     /// The writer's tab.
@@ -23,11 +17,17 @@ impl Desk {
         let writer = vec![
             item(
                 w,
-                crate::tr("Who writes"),
+                crate::tr("Writer"),
                 crate::tr("Runs in its own thread, deleted after; it costs a turn."),
-                |d, faces, cx| d.writer_pick(faces, cx).into_any_element(),
+                |d, _, cx| d.writer_pick(cx),
             )
-            .keywords(["Writer", "model", "agent", "titles", "commit"]),
+            .keywords(["agent", "titles", "commit"]),
+            item(
+                w,
+                crate::tr("Model"),
+                crate::tr("The writer's model, as its agent lists them."),
+                |d, _, cx| d.writer_model(cx),
+            ),
             item(
                 w,
                 crate::tr("Suggest what to say next"),
@@ -70,6 +70,12 @@ impl Desk {
             ),
             instructions(
                 w,
+                "Review guides",
+                "How a pull request's guide walks you through its changes.",
+                |d| &d.pages.guides,
+            ),
+            instructions(
+                w,
                 "Dictation, cleaned up",
                 "Where you asked for what you dictate to be cleaned up before it goes in.",
                 |d| &d.pages.transcripts,
@@ -99,36 +105,60 @@ impl Desk {
         }
     }
 
-    /// The writer, and the menu to choose another: the session's own
-    /// agent, or one switched on with one of its models.
-    fn writer_pick(&self, faces: &Faces, cx: &mut Context<Self>) -> impl IntoElement {
-        let w = &self.settings.writer;
-        let shown = self.writer_shown();
-        let trigger = ui::opener("writer")
-            .selected(self.popup == Popup::Writer)
-            .children(
-                w.agent
-                    .as_ref()
-                    .map(|a| ui::mark(faces, &self.mark_of(a), 14.)),
-            )
-            .child(shown);
-        self.menu(
-            Popup::Writer,
-            trigger,
-            |d, menu, desk, _| {
-                let w = &d.settings.writer;
-                d.models_menu(
-                    menu,
-                    desk,
-                    Some("The thread's agent"),
-                    (w.agent.as_deref(), w.model.as_deref()),
-                    |d, agent, model| {
-                        (d.settings.writer.agent, d.settings.writer.model) = (agent, model);
-                        d.save_settings();
-                    },
-                )
+    /// The writer: the session's own agent, or one switched on.
+    fn writer_pick(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut agents: Vec<(SharedString, Option<String>)> =
+            vec![(crate::tr("The thread's agent"), None)];
+        agents.extend(
+            (self.settings.enabled.iter()).map(|id| (self.name_of(id).into(), Some(id.clone()))),
+        );
+        let desk = cx.entity();
+        super::srow::select(
+            "writer",
+            agents,
+            &self.settings.writer.agent,
+            false,
+            move |agent, _, cx| {
+                desk.update(cx, |this, cx| {
+                    let w = &mut this.settings.writer;
+                    if w.agent != agent {
+                        w.model = None;
+                    }
+                    w.agent = agent;
+                    this.save_settings();
+                    cx.notify();
+                });
             },
-            cx,
+        )
+    }
+
+    /// The writer's model, among those its agent lists; the thread's own
+    /// with the thread's agent.
+    fn writer_model(&self, cx: &mut Context<Self>) -> AnyElement {
+        let w = &self.settings.writer;
+        let mut models: Vec<(SharedString, Option<String>)> =
+            vec![(crate::tr("Its default model"), None)];
+        if let Some(agent) = &w.agent {
+            models.extend(
+                (self
+                    .option_values(Host::HERE, agent, &Category::Model)
+                    .into_iter())
+                .map(|(id, name)| (name.into(), Some(id))),
+            );
+        }
+        let desk = cx.entity();
+        super::srow::select(
+            "writer-model",
+            models,
+            &w.model,
+            w.agent.is_none(),
+            move |model, _, cx| {
+                desk.update(cx, |this, cx| {
+                    this.settings.writer.model = model;
+                    this.save_settings();
+                    cx.notify();
+                });
+            },
         )
     }
 
@@ -142,14 +172,12 @@ impl Desk {
         choices.into_iter().find(|c| c.0 == value).map(|c| c.1)
     }
 
-    /// The agents switched on, each with its models, to choose one from;
-    /// `own`, where given, names a choice of none first. `chosen` is
-    /// ticked; picking one hands it to `set`.
+    /// The agents switched on, each with its models, to choose one from.
+    /// `chosen` is ticked; picking one hands it to `set`.
     pub(super) fn models_menu(
         &self,
         mut menu: PopupMenu,
         desk: &Entity<Self>,
-        own: Option<&str>,
         chosen: (Option<&str>, Option<&str>),
         set: fn(&mut Self, Option<String>, Option<String>),
     ) -> PopupMenu {
@@ -160,9 +188,6 @@ impl Desk {
             })
             .checked(on)
         };
-        if let Some(own) = own {
-            menu = menu.item(pick(crate::tr(own).into(), chosen.0.is_none(), None, None));
-        }
         for slot in &self.slots {
             let agent = slot.entry.id.clone();
             let on = chosen.0 == Some(agent.as_str());

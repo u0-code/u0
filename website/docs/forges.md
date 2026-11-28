@@ -121,7 +121,8 @@ files you viewed) and **Guide** (with how many stops):
 - **Code** sorts the files into code, tests, mocks, generated files and
   docs. Tick **Viewed** on a file as you go; it shows unviewed again if it
   changes. **Comment on this line** queues a comment for your next review.
-- **Guide** has the writer write a review guide to read the change by,
+- **Guide** has the writer write a review guide to read the change by
+  (with your instructions from **Settings › Writing › Review guides**),
   stop by stop (**Previous stop**, **Next stop**, **Its code**). When
   commits came after it was written, Summary says so, with **Resume at
   stop** and **Refresh guide**.
