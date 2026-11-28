@@ -46,6 +46,7 @@ pub fn fallbacks(weight: FontWeight) -> FontFallbacks {
         "Hiragino Sans".to_owned(),
         "Apple SD Gothic Neo".to_owned(),
         "Noto Sans CJK SC".to_owned(),
+        "Apple Symbols".to_owned(),
         "Apple Color Emoji".to_owned(),
     ])
 }

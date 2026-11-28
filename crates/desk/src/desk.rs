@@ -116,8 +116,6 @@ pub enum Popup {
     ModelMode,
     /// What can go with what you write: the composer's +.
     Add,
-    /// The session's menu, under its title's caret.
-    Title,
     /// The choices of one of the session's options, by id, beside it in
     /// the model picker.
     Option(String),
@@ -443,9 +441,14 @@ pub fn draggable() -> gpui::Div {
     })
 }
 
-/// The room to leave for the window's lights; none in full screen.
+/// The room to leave for the window's lights in logical px (keeping the
+/// 76px inset in physical points when zoomed); none in full screen.
 pub fn lights_room(window: &Window) -> f32 {
-    if window.is_fullscreen() { 12. } else { LIGHTS }
+    if window.is_fullscreen() {
+        12. / window.zoom()
+    } else {
+        LIGHTS / window.zoom()
+    }
 }
 
 impl Desk {
@@ -2249,12 +2252,12 @@ impl Render for Desk {
             // observers, the desk among them.
             window.defer(cx, move |window, cx| {
                 window.set_zoom(zoom, cx);
-                // macOS draws the lights at their own size: they stay in the
-                // middle of the 38-point top row however large.
+                // macOS draws the lights at their own size in physical points:
+                // center them vertically in the zoomed 38*zoom top bar.
                 #[cfg(target_os = "macos")]
                 window.set_traffic_light_position(gpui::point(
                     gpui::px(crate::style::TRAFFIC_LIGHT_START),
-                    gpui::px(crate::style::TRAFFIC_LIGHT_OFFSET_Y - 6. / zoom),
+                    gpui::px(crate::style::TRAFFIC_LIGHT_OFFSET_Y * zoom - 6.),
                 ));
             });
         }
@@ -2366,6 +2369,7 @@ impl Render for Desk {
         let mut split_rail = (self.page == Page::Thread && right_beside)
             .then(|| self.split_rail(cx))
             .flatten();
+        let over_left_w = if left_over { left.min(width - 48.) } else { 0. };
         let middle = match split_middle {
             // A split's panes keep bars of their own: the column beside
             // them runs the window's height (`SplitSideChat`).
@@ -2418,7 +2422,14 @@ impl Render for Desk {
                                 .object_fit(gpui::ObjectFit::Cover)
                                 .opacity(0.16)
                         }))
-                        .child(self.topbar(&faces, left_shown, cx))
+                        .child(self.topbar(
+                            &faces,
+                            lights,
+                            left_shown,
+                            over_left_w,
+                            pane - over_left_w,
+                            cx,
+                        ))
                         .child(
                             div()
                                 .relative()
