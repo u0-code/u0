@@ -259,7 +259,8 @@ impl Desk {
     }
 
     /// The tab strip: Carbon's `RightPanelTabs`, with + for the Open… menu
-    /// (`Main`: no other control in the row; ⇧⌘B widens the column).
+    /// (`Main`: no other control in the row, + and … centred in it, ghost
+    /// `sm`, 4 from its end; ⇧⌘B widens the column).
     pub(super) fn strip(
         &self,
         faces: &Faces,
@@ -297,6 +298,7 @@ impl Desk {
         let select_desk = desk.clone();
         let close_desk = desk.clone();
         let mut strip = RightPanelTabs::new("column-tab-bar", tabs)
+            .center_controls(true)
             .value(active_id)
             .max_visible(match (self.panes.whole, self.right_over) {
                 (true, _) => 6,

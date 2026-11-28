@@ -1,13 +1,15 @@
 //! A side chat in the column: a branch of the session whole, asked beside
-//! it so that nothing said there goes in it. What was asked and answered,
-//! a line to ask more (u0ui's `ComposerCompact`), and the last answer
-//! taken back into the session.
+//! it so that nothing said there goes in it. What was asked and answered
+//! (u0ui's `UserMessage` and `AssistantMessage`), a line to ask more (its
+//! `ComposerCompact`, stacked), and the last answer taken back into the
+//! session.
 
 use agent_client_protocol::v1::schema::SessionConfigOptionCategory;
 use gpui::component::scroll::ScrollableElement as _;
 use gpui::{Context, Div, SharedString, div, prelude::*, px};
 use u0ui::{
     components::{Button, ButtonSize, ButtonVariant},
+    t3::timeline::{AssistantMessage, UserMessage},
     tokens::{ColorRole, TypeStyle},
     typography::TypeStyled as _,
     u0::composer::{ComposerCompact, ComposerCompactTexts},
@@ -52,35 +54,19 @@ impl Desk {
                     &[("name", &who)],
                 )),
         );
+        let clock = |n: usize| s.time_of(n).map(|t| when::clock(t, self.settings.twelve));
         for (n, item) in s.items.iter().enumerate().skip(from) {
             said = match item {
                 Item::You(text) => said.child(
-                    div().flex().justify_end().child(
-                        crate::thread::you_said(faces, format!("side-{key}-{n}"), text.clone())
-                            .max_w(px(300.)),
-                    ),
+                    UserMessage::new(SharedString::from(format!("side-{key}-{n}")), text.clone())
+                        .author(crate::tr("You"))
+                        .when_some(clock(n), UserMessage::time),
                 ),
-                // `.t3-amsg { gap: 8px }`, its meta line `.t3-amsg-meta`: 24
-                // high, 4 apart, 12px `text-helper`: the mark, who, when.
                 Item::Agent(text) => said.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(4.))
-                                .min_h(px(24.))
-                                .type_style(TypeStyle::Label01)
-                                .text_color(theme::role(ColorRole::TextHelper))
-                                .child(ui::mark(faces, &self.mark_of(&s.meta.agent), 16.))
-                                .child(who.clone())
-                                .children(s.time_of(n).map(|t| {
-                                    format!("· {}", when::clock(t, self.settings.twelve))
-                                })),
-                        )
+                    AssistantMessage::new(SharedString::from(format!("side-{key}-{n}")))
+                        .mark(ui::mark(faces, &self.mark_of(&s.meta.agent), 16.))
+                        .model(who.clone())
+                        .when_some(clock(n), AssistantMessage::time)
                         .child(markdown::render(
                             faces,
                             &format!("side-{key}-{n}"),
@@ -101,6 +87,7 @@ impl Desk {
         let answered = s.items[from..].iter().any(|i| matches!(i, Item::Agent(_)));
         let asks = cx.entity();
         let line = ComposerCompact::new(SharedString::from(format!("side-line-{key}")), agent)
+            .stacked(true)
             .lead(ui::mark(faces, &self.mark_of(&s.meta.agent), 16.))
             .disabled(working)
             .texts(ComposerCompactTexts {

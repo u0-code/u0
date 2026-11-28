@@ -336,7 +336,7 @@ impl Desk {
                     .flex()
                     .pt(px(8.))
                     .px(px(8.))
-                    .child(self.details_chooser(faces, cx)),
+                    .child(self.details_chooser(cx)),
             )
     }
 
@@ -538,24 +538,14 @@ impl Desk {
         section.count(count).child(list)
     }
 
-    /// Footer button opening `Popup::Details` (`"Choose what shows here"` + `Settings` icon),
-    /// as Carbon's ghost `sm` button with an icon: 32 high, 16 in at each side.
-    fn details_chooser(&self, faces: &Faces, cx: &mut Context<Self>) -> Popover {
-        let link = theme::role(ColorRole::LinkPrimary);
-        let chooser = ui::opener("details-rows")
-            .h(px(32.))
-            .px(px(16.))
-            .gap(px(8.))
-            .child(
-                ui::text(faces, crate::tr("Choose what shows here"))
-                    .type_style(TypeStyle::BodyCompact01)
-                    .text_color(link),
-            )
-            .child(
-                Icon::carbon(CarbonIcon::Settings)
-                    .size_length(px(16.))
-                    .color(link),
-            );
+    /// Footer button opening `Popup::Details`: Carbon's ghost `sm` button,
+    /// "Choose what shows here" with the `Settings` icon (`RightColumnStates`'
+    /// `.det-foot`).
+    fn details_chooser(&self, cx: &mut Context<Self>) -> Popover {
+        let chooser = Button::new("details-rows", crate::tr("Choose what shows here"))
+            .variant(ButtonVariant::Ghost)
+            .size(ButtonSize::Sm)
+            .icon(CarbonIcon::Settings);
         self.menu(
             crate::desk::Popup::Details,
             chooser,
