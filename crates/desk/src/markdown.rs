@@ -19,8 +19,8 @@ use gpui::{
     component::{
         menu::{ContextMenuExt as _, PopupMenuItem},
         text::{
-            MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, TableData,
-            TextView, TextViewStyle, markdown_ast::Node,
+            MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, RangeHighlight,
+            TableData, TextView, TextViewState, TextViewStyle, markdown_ast::Node,
         },
     },
     div,
@@ -40,6 +40,20 @@ use crate::{
 /// A message, drawn as prose: the sans, in prose's size, headings in
 /// theirs. `key` tells this message's view apart from every other's.
 pub fn render(faces: &Faces, key: &str, text: &str, cx: &mut Context<Desk>) -> impl IntoElement {
+    render_highlighted(faces, key, text, None, false, None, cx)
+}
+
+/// Same as [`render`], highlighting case-insensitive occurrences of `query`
+/// when `window` is provided (`active_hit` uses the stronger current-match ink).
+pub fn render_highlighted(
+    faces: &Faces,
+    key: &str,
+    text: &str,
+    query: Option<&str>,
+    active_hit: bool,
+    window: Option<&mut Window>,
+    cx: &mut Context<Desk>,
+) -> Div {
     let desk = cx.entity().downgrade();
     let (links, blocks) = (desk.clone(), desk.clone());
     // A code block wraps: the kit's cannot scroll sideways, its lines laid
@@ -63,9 +77,62 @@ pub fn render(faces: &Faces, key: &str, text: &str, cx: &mut Context<Desk>) -> i
         .code_block(code_block)
         .table(table);
     let came = came(text);
-    let view = match came {
+    let view_id = match came {
         Some(n) => format!("{key}-words-{n}"),
         None => format!("{key}-words"),
+    };
+    let source = bulleted(text);
+    let active_query = query.map(str::trim).filter(|q| !q.is_empty());
+    let view = if let (Some(q), Some(win)) = (active_query, window) {
+        let state = win.use_keyed_state(
+            SharedString::from(format!("md-find-{view_id}")),
+            cx,
+            |_, cx| TextViewState::markdown(&source, cx),
+        );
+        let tracked = win.use_keyed_state(
+            SharedString::from(format!("md-find-meta-{key}")),
+            cx,
+            |_, _| (String::new(), String::new(), false),
+        );
+        let target = (source.to_string(), q.to_owned(), active_hit);
+        if *tracked.read(cx) != target {
+            tracked.update(cx, |m, _| *m = target.clone());
+            let st = state.clone();
+            let q_owned = q.to_owned();
+            let src_owned = source.to_string();
+            let hit_bg = theme::role(if active_hit {
+                u0ui::tokens::ColorRole::Highlight
+            } else {
+                u0ui::tokens::ColorRole::NotificationBackgroundWarning
+            });
+            win.defer(cx, move |_, cx| {
+                st.update(cx, |s, cx| {
+                    if s.rendered_text().source() != src_owned {
+                        s.set_text(&src_owned, cx);
+                    }
+                    let rendered = s.rendered_text();
+                    let hay = rendered.as_str();
+                    let hay_low = hay.to_lowercase();
+                    let needle = q_owned.to_lowercase();
+                    let mut ranges = Vec::new();
+                    if !needle.is_empty() && hay_low.len() == hay.len() {
+                        let mut from = 0;
+                        while let Some(pos) = hay_low[from..].find(&needle) {
+                            let start = from + pos;
+                            let end = start + needle.len();
+                            if hay.is_char_boundary(start) && hay.is_char_boundary(end) {
+                                ranges.push(RangeHighlight::new(start..end, hit_bg));
+                            }
+                            from = end.max(start + 1);
+                        }
+                    }
+                    let _ = s.set_range_highlights(ranges, cx);
+                });
+            });
+        }
+        TextView::new(&state)
+    } else {
+        TextView::markdown(SharedString::from(view_id), source)
     };
     div()
         .w_full()
@@ -75,8 +142,7 @@ pub fn render(faces: &Faces, key: &str, text: &str, cx: &mut Context<Desk>) -> i
         .line_height(px(prose_line()))
         .text_color(theme::text())
         .child(
-            TextView::markdown(SharedString::from(view), bulleted(text))
-                .style(style)
+            view.style(style)
                 .selectable(true)
                 .markdown_extensions(extensions())
                 .when(came.is_some(), |v| v.image_source(fetched))

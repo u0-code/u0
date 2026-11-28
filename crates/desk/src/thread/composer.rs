@@ -31,6 +31,7 @@ use u0ui::{
         ComposerCommandMenu, ComposerPrimaryActions, ComposerState, ContextChip, ContextChipKind,
         PrimaryActionTexts, ReadOnlyComposerBar, VoiceInputPill, VoiceState, VoiceTexts,
     },
+    t3::timeline::{WorkingIndicator, WorkingState},
     tokens::{ColorRole, TypeStyle},
     typography::TypeStyled as _,
     u0::composer::{ChipKind, ComposerChip},
@@ -294,11 +295,27 @@ impl Desk {
                     .child(foot_right),
             );
 
+        let working = matches!(s.state, State::Working | State::Opening)
+            && s.waiting().is_none()
+            && s.eliciting().is_none();
+        let working_indicator = working.then(|| {
+            let secs = s.since.map_or(0, |t| t.elapsed().as_secs());
+            let (st, label) = active_work_label(s);
+            let mut ind =
+                WorkingIndicator::new(SharedString::from(format!("working-{}", s.key)), st, secs)
+                    .hint(crate::tr("Esc"), crate::tr("to interrupt"));
+            if let Some(lbl) = label {
+                ind = ind.label(lbl);
+            }
+            ind
+        });
+
         div()
             .flex()
             .flex_col()
             .w(px(column))
             .gap(px(8.))
+            .children(working_indicator)
             .children(self.queued_list(s, agent_name, cx))
             .children(self.dictation_row(cx))
             .children(self.mention_chips(faces, s, cx))
@@ -1768,4 +1785,30 @@ pub(super) fn over_box(menu: Popover, corner: gpui::Anchor) -> Popover {
 /// A menu of the composer's at its left.
 pub(super) fn over_line(menu: Popover) -> Popover {
     over_box(menu, gpui::Anchor::BottomLeft)
+}
+
+fn active_work_label(s: &Session) -> (WorkingState, Option<String>) {
+    use agent_client_protocol::v1::schema::ToolCallStatus;
+    if let Some(crate::session::Item::Tool(t)) = s.items.iter().rev().find(|i| {
+        matches!(
+            i,
+            crate::session::Item::Tool(t)
+                if matches!(t.call.status, ToolCallStatus::Pending | ToolCallStatus::InProgress)
+        )
+    }) {
+        let title = t.call.title.trim();
+        let label = if title.is_empty() {
+            None
+        } else {
+            Some(format!("{title}…"))
+        };
+        return (WorkingState::Working, label);
+    }
+    if matches!(
+        s.items.last(),
+        Some(crate::session::Item::Thought { secs: None, .. })
+    ) {
+        return (WorkingState::Thinking, None);
+    }
+    (WorkingState::Working, None)
 }

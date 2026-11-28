@@ -4,26 +4,61 @@
 //! the first that changed, and follows its foot while it is read there. Over it, find (⌘F), which brings a row into view, opening what folds
 //! it away; ⌃⇧↑ and ⌃⇧↓ go from one thing you said to the next.
 
+use std::collections::HashSet;
+
+use agent_client_protocol::v1::schema::ToolCallStatus;
 use gpui::{
     AnyElement, App, Context, Div, Entity, SharedString, StyleRefinement, Window, div, prelude::*,
     px,
 };
 
-use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::component::{
     Sizable as _,
+    input::{InputEvent, InputState},
     message_scroller::{MessageScroller, MessageScrollerState},
     tab::{Tab, TabBar},
 };
-use u0ui::t3::timeline::{DividerKind, TimelineDivider};
+use u0ui::{
+    t3::{
+        Spin,
+        timeline::{
+            DividerKind, FindTexts, MinimapKind, MinimapMark, ScrollToEndButton, ThreadFindBar,
+            TimelineDivider, TimelineMinimap,
+        },
+    },
+    tokens::{ColorRole, TypeStyle},
+    typography::TypeStyled as _,
+    u0::thread::{TranscriptViewSwitch, TranscriptViewSwitchTexts},
+};
 
-use super::{fold, step, verb};
+use super::fold::{self, Line, WorkGroup};
 use crate::{
     desk::Desk,
     fonts,
     session::{Item, Session, State},
-    theme, ui, when,
+    settings::View,
+    theme, ui,
 };
+
+fn view_id(view: View) -> &'static str {
+    match view {
+        View::Zen => "zen",
+        View::Quiet => "quiet",
+        View::Normal => "normal",
+        View::Thinking => "thinking",
+        View::Verbose => "verbose",
+    }
+}
+
+fn view_from_id(id: &str) -> View {
+    match id {
+        "zen" => View::Zen,
+        "quiet" => View::Quiet,
+        "thinking" => View::Thinking,
+        "verbose" => View::Verbose,
+        _ => View::Normal,
+    }
+}
 
 /// Find over the thread (⌘F): whether it is open, its line, and which of
 /// what it found is on screen.
@@ -36,7 +71,7 @@ pub struct Find {
 impl Find {
     pub fn new(window: &mut Window, cx: &mut Context<Desk>) -> Self {
         let input =
-            cx.new(|cx| InputState::new(window, cx).placeholder(crate::tr("Find in this thread")));
+            cx.new(|cx| InputState::new(window, cx).placeholder(crate::tr("Find in thread")));
         cx.subscribe(&input, |this, _, e: &InputEvent, cx| match e {
             InputEvent::Change => {
                 this.find.at = usize::MAX;
@@ -55,112 +90,10 @@ impl Find {
     }
 }
 
-/// One line of the list.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Line {
-    /// Who, with what, where: over the first turn.
-    Head,
-    Row(fold::Row),
-    /// Who answered what you said at this item, with what, how long it
-    /// took and when, over its answer.
-    Said(usize),
-    /// Starting, signing in, or stopped: under the last turn.
-    State,
-    /// Where you stopped reading when you last left it.
-    Since,
-}
-
-/// Whether `row` of `items` is drawn in the view `view`: thinking only in
-/// the thinking and verbose views; a call that went well not in the quiet
-/// one; in zen, what you said, its answers and its questions.
-fn shown(view: crate::settings::View, items: &[Item], row: &fold::Row) -> bool {
-    use crate::settings::View;
-    let went_well = |i: usize| {
-        matches!(&items[i], Item::Tool(t)
-            if t.call.status == agent_client_protocol::v1::schema::ToolCallStatus::Completed)
-    };
-    match (view, row) {
-        (View::Thinking | View::Verbose, _) => true,
-        (View::Zen, fold::Row::Item(i)) => matches!(
-            items[*i],
-            Item::You(_)
-                | Item::Told(_)
-                | Item::Child { .. }
-                | Item::Agent(_)
-                | Item::Asked(_)
-                | Item::Note { .. }
-                | Item::Compacted { .. }
-                | Item::Image { yours: true, .. }
-                | Item::File { .. }
-        ),
-        (View::Zen, _) => false,
-        (View::Quiet, fold::Row::Group { from, to, .. }) => !(*from..*to).all(went_well),
-        (_, fold::Row::Item(i)) => {
-            let thought = matches!(items[*i], Item::Thought { .. });
-            !thought && (view != View::Quiet || !went_well(*i))
-        }
-        _ => true,
-    }
-}
-
 impl Desk {
-    /// The lines of `s` as projected through `fold::rows` and `shown`; empty for a draft.
+    /// The lines of `s` projected for `self.settings.view`; empty for a draft.
     pub(super) fn session_lines(&self, s: &Session) -> Vec<Line> {
-        if s.is_draft() {
-            return Vec::new();
-        }
-        let rows = fold::rows(
-            s.key,
-            &s.items,
-            &self.expanded,
-            |i| match &s.items[i] {
-                Item::Tool(t) => self.tool_open(s.key, t),
-                _ => false,
-            },
-            matches!(s.state, State::Working | State::Opening),
-            self.settings.view != crate::settings::View::Verbose,
-        );
-        let rows: Vec<fold::Row> = rows
-            .into_iter()
-            .filter(|r| shown(self.settings.view, &s.items, r))
-            .collect();
-        let mut out = vec![Line::Head];
-        // What came while you were away is marked where it begins.
-        let since = s.seen.filter(|n| *n > 0 && *n < s.items.len());
-        let mut marked = false;
-        // What you said, whose answer has not had its head yet.
-        let mut asked: Option<usize> = None;
-        for row in rows {
-            if let Some(you) = asked {
-                let with_it = matches!(row, fold::Row::Item(i)
-                    if matches!(s.items[i], Item::Image { yours: true, .. } | Item::File { .. }));
-                if !with_it {
-                    out.push(Line::Said(you));
-                    asked = None;
-                }
-            }
-            if let fold::Row::Item(i) = row
-                && matches!(s.items[i], Item::You(_))
-            {
-                asked = Some(i);
-            }
-            if let (Some(n), false) = (since, marked) {
-                let at = match &row {
-                    fold::Row::Item(i)
-                    | fold::Row::Group { from: i, .. }
-                    | fold::Row::Turn { from: i, .. } => *i,
-                };
-                if at >= n {
-                    out.push(Line::Since);
-                    marked = true;
-                }
-            }
-            out.push(Line::Row(row));
-        }
-        if matches!(s.state, State::Opening | State::SignIn | State::Broken(_)) {
-            out.push(Line::State);
-        }
-        out
+        fold::project(s, &self.expanded, self.settings.view)
     }
 
     /// The lines of the session on screen, now; none for a draft not begun.
@@ -192,10 +125,11 @@ impl Desk {
         }
         self.lines = lines;
         if let Some(item) = self.reveal.take()
-            && let Some(ix) = self
-                .lines
-                .iter()
-                .position(|l| matches!(l, Line::Row(fold::Row::Item(i)) if *i == item))
+            && let Some(ix) = self.lines.iter().position(|l| match l {
+                Line::Item(i) => *i == item,
+                Line::Work(w) => w.steps.contains(&item) || w.children.contains(&item),
+                _ => false,
+            })
         {
             self.list.update(cx, |l, cx| l.scroll_to_item(ix, cx));
         }
@@ -210,31 +144,19 @@ impl Desk {
     pub fn reveal_item(&mut self, item: usize, cx: &mut Context<Self>) {
         let Some(s) = self.session() else { return };
         let key = s.key;
-        // A turn folded away, then a run of calls folded inside it.
-        for _ in 0..2 {
-            let Some(s) = self.session() else { return };
-            let rows = fold::rows(
-                key,
-                &s.items,
-                &self.expanded,
-                |i| match &s.items[i] {
-                    Item::Tool(t) => self.tool_open(key, t),
-                    _ => false,
-                },
-                matches!(s.state, State::Working | State::Opening),
-                self.settings.view != crate::settings::View::Verbose,
-            );
-            for row in rows {
-                match row {
-                    fold::Row::Turn { from, to, open, .. }
-                        if !open && (from..to).contains(&item) =>
-                    {
-                        self.expanded.insert(fold::turn_key(key, from));
-                    }
-                    fold::Row::Group { from, to, open } if !open && (from..to).contains(&item) => {
-                        self.expanded.insert(fold::group_key(key, from));
-                    }
-                    _ => {}
+        let lines = self.session_lines(s);
+        let extra = match s.items.get(item) {
+            Some(Item::Tool(t)) if !self.tool_open(key, t) => Some(super::tool_key(key, t)),
+            Some(Item::Thought { .. }) => Some(format!("{key}-{item}")),
+            _ => None,
+        };
+        for line in lines {
+            if let Line::Work(w) = line
+                && (w.steps.contains(&item) || w.children.contains(&item))
+            {
+                self.expanded.insert(fold::turn_key(key, w.from));
+                if let Some(k) = extra.as_ref() {
+                    self.expanded.insert(k.clone());
                 }
             }
         }
@@ -248,11 +170,7 @@ impl Desk {
         let Some(s) = self.session() else { return };
         let top = self.list.read(cx).logical_scroll_top().item_ix;
         let at = (self.lines.iter().take(top + 1).rev()).find_map(|l| match l {
-            Line::Row(
-                fold::Row::Item(i)
-                | fold::Row::Group { from: i, .. }
-                | fold::Row::Turn { from: i, .. },
-            ) => Some(*i),
+            Line::Item(i) | Line::Work(WorkGroup { from: i, .. }) => Some(*i),
             _ => None,
         });
         let yours = |i: &usize| matches!(s.items[*i], Item::You(_));
@@ -266,30 +184,43 @@ impl Desk {
         }
     }
 
-    /// The thread as a list, with find over it and the kit's scrollbar
-    /// beside it.
+    /// The thread as a list, with `.find-float`, right-edge `TimelineMinimap`,
+    /// and centered `ScrollToEndButton`.
     pub(crate) fn thread_list(&self, column: f32, cx: &mut Context<Self>) -> Div {
         let this = cx.entity().downgrade();
-        // Rows are spaced by themselves. The way to the end floats over the
-        // prose on a raised ground of its own, so text never runs under a
-        // bare arrow.
         let list = MessageScroller::new("thread", self.list.clone(), move |ix, window, cx| {
             this.update(cx, |desk, cx| desk.line(ix, column, window, cx))
                 .unwrap_or_else(|_| div().into_any_element())
         })
         .with_list_style(StyleRefinement::default().p_0())
         .with_row_style(StyleRefinement::default().p_0())
-        .with_jump_button_label(crate::tr("To the end"))
-        .with_jump_button_style(
-            StyleRefinement::default()
-                .bg(theme::panel())
-                .border_color(theme::border2())
-                .shadow_md(),
-        )
+        .jump_button(false)
         .size_full();
-        let faces = fonts::faces(cx).clone();
         let output_open =
             self.panes.right && matches!(self.surface(), Some(crate::aside::Surface::Output(_)));
+        let scrolled_up = self.list.read(cx).is_scrolled_up();
+        let jump_button = scrolled_up.then(|| {
+            let unread = self
+                .session()
+                .and_then(|s| s.seen.map(|n| s.items.len().saturating_sub(n)))
+                .unwrap_or(0);
+            let desk = cx.entity();
+            div()
+                .absolute()
+                .bottom(px(12.))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(
+                    ScrollToEndButton::new("thread-to-end", unread)
+                        .idle_label(crate::tr("Jump to latest"))
+                        .on_click(move |_, cx| {
+                            desk.update(cx, |this, cx| this.to_bottom(cx));
+                        }),
+                )
+        });
+        let minimap = self.minimap(cx);
         div()
             .relative()
             .flex()
@@ -298,8 +229,76 @@ impl Desk {
             .min_h(px(0.))
             .w_full()
             .children(self.family_tabs(cx))
-            .children((self.find.open && !output_open).then(|| self.find_bar(&faces, cx)))
-            .child(div().flex_1().min_h(px(0.)).child(list))
+            .children((self.find.open && !output_open).then(|| self.find_float(column, cx)))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(list)
+                    .children(minimap)
+                    .children(jump_button),
+            )
+    }
+
+    fn minimap(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let s = self.session()?;
+        if s.items.is_empty() {
+            return None;
+        }
+        let hits: HashSet<usize> = if self.find.open {
+            self.find_hits(cx).into_iter().collect()
+        } else {
+            HashSet::new()
+        };
+        let total = s.items.len().max(1) as f32;
+        let mut marks = Vec::new();
+        let mut target_items = Vec::new();
+        for (idx, item) in s.items.iter().enumerate() {
+            let kind = if hits.contains(&idx) {
+                Some((MinimapKind::Find, crate::tr("Find match")))
+            } else {
+                match item {
+                    Item::You(_) => Some((MinimapKind::User, crate::tr("You"))),
+                    Item::Asked(a) if a.chosen.is_none() => {
+                        Some((MinimapKind::Approval, SharedString::from(a.title.clone())))
+                    }
+                    Item::Elicited(e) if e.answered.is_none() => {
+                        Some((MinimapKind::Approval, SharedString::from(e.message.clone())))
+                    }
+                    Item::Note { trouble: true, .. } => {
+                        Some((MinimapKind::Error, crate::tr("Error")))
+                    }
+                    Item::Tool(t) if t.call.status == ToolCallStatus::Failed => {
+                        Some((MinimapKind::Error, SharedString::from(t.call.title.clone())))
+                    }
+                    _ => None,
+                }
+            };
+            if let Some((k, label)) = kind {
+                marks.push(MinimapMark::new((idx as f32) / total, k, label));
+                target_items.push(idx);
+            }
+        }
+        if marks.is_empty() {
+            return None;
+        }
+        let scroller = self.list.read(cx);
+        let lines_total = self.lines.len().max(1) as f32;
+        let top = (scroller.logical_scroll_top().item_ix as f32 / lines_total).clamp(0., 0.9);
+        let end = (top + (5. / lines_total).max(0.12_f32)).min(1.);
+        let desk = cx.entity();
+        Some(
+            div().absolute().right(px(8.)).top(px(62.)).child(
+                TimelineMinimap::new(SharedString::from(format!("minimap-{}", s.key)), marks)
+                    .viewport(top, end)
+                    .on_jump(move |mark_ix, _, cx| {
+                        if let Some(&item_ix) = target_items.get(mark_ix) {
+                            desk.update(cx, |this, cx| this.reveal_item(item_ix, cx));
+                        }
+                    }),
+            ),
+        )
     }
 
     /// Tabs over the thread: the session's, and one for each subagent you
@@ -403,14 +402,20 @@ impl Desk {
     }
 
     /// The line `ix` of the list, in the reading column.
-    fn line(&self, ix: usize, column: f32, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn line(
+        &self,
+        ix: usize,
+        column: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let faces = fonts::faces(cx).clone();
         let (Some(line), Some(s)) = (self.lines.get(ix), self.session()) else {
             return div().into_any_element();
         };
         let before = ix.checked_sub(1).and_then(|p| self.lines.get(p));
         let last = ix + 1 == self.lines.len();
-        self.render_line(&faces, s, line, before, last, column, cx)
+        self.render_line(&faces, s, line, before, last, column, Some(window), cx)
     }
 
     /// Render one projected `Line` of `s` in a reading column of `column` px.
@@ -426,30 +431,27 @@ impl Desk {
         before: Option<&Line>,
         last: bool,
         column: f32,
+        window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        // A one-line row (a quiet call, a fold) sits right under another;
-        // everything else stands 12 apart.
-        let one = |l: &Line| match l {
-            Line::Row(fold::Row::Item(i)) => match &s.items[*i] {
-                Item::Tool(t) => !self.tool_open(s.key, t),
-                _ => false,
-            },
-            Line::Row(fold::Row::Group { .. }) => true,
-            _ => false,
-        };
-        let gap = match before {
-            None => 28.,
-            Some(b) if one(b) && one(line) => 0.,
-            Some(_) => 12.,
+        let gap = match (before, line) {
+            (None, _) => 16.,
+            (Some(_), Line::Item(i)) if matches!(s.items[*i], Item::You(_) | Item::Told(_)) => 24.,
+            (Some(_), _) => 12.,
         };
         let el: AnyElement = match line {
             Line::Head => self.turn_header(faces, s, cx).into_any_element(),
             Line::Said(you) => self.said_head(faces, s, *you, cx).into_any_element(),
-            Line::Row(row) => self.row(faces, s, row, cx),
+            Line::Work(w) => self.work_log(faces, s, w, cx),
+            Line::Item(i) => self.item(faces, s, *i, &s.items[*i], window, cx),
             Line::Since => {
-                TimelineDivider::new(DividerKind::Now, crate::tr("New since you last looked"))
-                    .into_any_element()
+                let unread = s.seen.map_or(0, |n| s.items.len().saturating_sub(n));
+                let label = if unread <= 1 {
+                    crate::tr("1 new since you last looked")
+                } else {
+                    crate::tr_with("%{n} new since you last looked", &[("n", &unread)])
+                };
+                TimelineDivider::new(DividerKind::Unread, label).into_any_element()
             }
             Line::State => match &s.state {
                 // One the agent keeps, of which u0 has no record: the agent
@@ -465,15 +467,20 @@ impl Desk {
                             .flex()
                             .items_center()
                             .gap(px(8.))
-                            .child(gpui::component::spinner::Spinner::new().color(theme::faint()))
-                            .child(verb(faces, crate::tr("Reading…"))),
+                            .child(Spin::new("opening-load-spin"))
+                            .child(
+                                div()
+                                    .type_style(TypeStyle::BodyCompact01)
+                                    .text_color(theme::role(ColorRole::TextSecondary))
+                                    .child(crate::tr("Reading…")),
+                            ),
                     )
                     .child(
                         ui::text(
                             faces,
                             crate::tr_with(
                                 "u0 has no record of this thread yet, so %{name} sends it again; it shows at once next time.",
-                                &[("name", &self.name_of(&s.meta.agent))],
+                                &[("name", &self.short_name_of(&s.meta.agent))],
                             ),
                         )
                         .max_w(px(480.))
@@ -482,24 +489,24 @@ impl Desk {
                         .text_color(theme::muted()),
                     )
                     .into_any_element(),
-                State::Opening => step()
-                    .child(div().mx(px(2.)).child(ui::live_dot()))
+                State::Opening => div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .min_h(px(32.))
+                    .child(Spin::new("opening-state-spin"))
                     .child(
-                        verb(
-                            faces,
-                            crate::tr_with(
-                                // One the agent keeps is opened (all that was
-                                // said in it said again, for a long one a
-                                // while), not started.
+                        div()
+                            .type_style(TypeStyle::BodyCompact01)
+                            .text_color(theme::role(ColorRole::TextSecondary))
+                            .child(crate::tr_with(
                                 if s.meta.id.is_some() {
                                     "%{name} is opening this thread"
                                 } else {
                                     "Starting %{name}"
                                 },
-                                &[("name", &self.name_of(&s.meta.agent))],
-                            ),
-                        )
-                        .text_color(theme::accent()),
+                                &[("name", &self.short_name_of(&s.meta.agent))],
+                            )),
                     )
                     .into_any_element(),
                 State::SignIn => self.sign_in_card(faces, s, cx).into_any_element(),
@@ -515,50 +522,10 @@ impl Desk {
                 div()
                     .w(px(column))
                     .pt(px(gap))
-                    .when(last, |d| d.pb(px(28.)))
+                    .when(last, |d| d.pb(px(24.)))
                     .child(el),
             )
             .into_any_element()
-    }
-
-    /// One of the session's rows: an item, a folded turn or run of calls.
-    fn row(
-        &self,
-        faces: &fonts::Faces,
-        s: &Session,
-        row: &fold::Row,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        match row {
-            fold::Row::Item(i) => self.item(faces, s, *i, &s.items[*i], cx),
-            fold::Row::Turn {
-                from,
-                to,
-                secs,
-                open,
-            } => {
-                let mut words = fold::summary(&s.items[*from..*to]);
-                if words.is_empty() {
-                    words = crate::tr("Worked").to_string();
-                }
-                let took = (*secs).map(|secs| {
-                    crate::tr_with(
-                        "The turn took %{took}",
-                        &[("took", &when::took(std::time::Duration::from_secs(secs)))],
-                    )
-                    .to_string()
-                });
-                Self::fold_row(faces, fold::turn_key(s.key, *from), &words, took, *open, cx)
-            }
-            fold::Row::Group { from, to, open } => Self::fold_row(
-                faces,
-                fold::group_key(s.key, *from),
-                &fold::summary(&s.items[*from..*to]),
-                None,
-                *open,
-                cx,
-            ),
-        }
     }
 
     /// The items of the session on screen that hold what is looked for.
@@ -635,12 +602,7 @@ impl Desk {
     /// Open the find bar over the thread, or close it (⌘F).
     pub fn toggle_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.find.open = !self.find.open;
-        if self.find.open {
-            window.focus(
-                &gpui::Focusable::focus_handle(self.find.input.read(cx), cx),
-                cx,
-            );
-        } else {
+        if !self.find.open {
             window.focus(
                 &gpui::Focusable::focus_handle(self.composer.input.read(cx), cx),
                 cx,
@@ -658,66 +620,82 @@ impl Desk {
                 .update(cx, |i, cx| i.set_value(&chosen, window, cx));
         }
         self.find.open = true;
-        window.focus(
-            &gpui::Focusable::focus_handle(self.find.input.read(cx), cx),
-            cx,
-        );
         cx.notify();
     }
 
-    fn find_bar(&self, faces: &fonts::Faces, cx: &mut Context<Self>) -> Div {
+    /// `.find-float`: `TranscriptViewSwitch` on left + `ThreadFindBar` on right.
+    fn find_float(&self, column: f32, cx: &mut Context<Self>) -> Div {
         let hits = self.find_hits(cx);
-        let at = if hits.is_empty() {
-            crate::tr("No match")
+        let current = if hits.is_empty() {
+            0
         } else {
-            crate::tr_with(
-                "%{n} of %{all}",
-                &[
-                    ("n", &(self.find.at.min(hits.len() - 1) + 1)),
-                    ("all", &hits.len()),
-                ],
-            )
+            self.find.at.min(hits.len() - 1) + 1
         };
-        div().flex().justify_center().pt(px(10.)).child(
+        let query = self.find.input.read(cx).value().clone();
+        let desk_view = cx.entity();
+        let switch = TranscriptViewSwitch::new("transcript-view")
+            .views([
+                ("zen", crate::tr("Answers only")),
+                ("quiet", crate::tr("Calls that went wrong")),
+                ("normal", crate::tr("Normal")),
+                ("thinking", crate::tr("Thinking")),
+                ("verbose", crate::tr("Verbose")),
+            ])
+            .value(view_id(self.settings.view))
+            .global_shortcut(false)
+            .texts(TranscriptViewSwitchTexts {
+                label: crate::tr("Transcript view (Control+O cycles)"),
+                keys: ("\u{2303}".into(), "O".into()),
+                cycle: crate::tr("cycle"),
+            })
+            .on_value_change(move |id, _, cx| {
+                let next = view_from_id(id.as_ref());
+                desk_view.update(cx, |this, cx| this.set_view(next, cx));
+            });
+
+        let (desk_q, desk_prev, desk_next, desk_close) =
+            (cx.entity(), cx.entity(), cx.entity(), cx.entity());
+        let bar = ThreadFindBar::new("thread-find", query)
+            .matches(current, hits.len())
+            .texts(FindTexts {
+                placeholder: crate::tr("Find in thread"),
+                count: std::rc::Rc::new(|c, t| {
+                    crate::tr_with("%{n} of %{all}", &[("n", &c), ("all", &t)])
+                }),
+                none: crate::tr("No results"),
+                previous: crate::tr("Previous match (⇧↵)"),
+                next: crate::tr("Next match (↵)"),
+                close: crate::tr("Close (Esc)"),
+            })
+            .on_query(move |q, window, cx| {
+                desk_q.update(cx, |this, cx| {
+                    this.find
+                        .input
+                        .update(cx, |i, cx| i.set_value(q.as_ref(), window, cx));
+                    this.find.at = usize::MAX;
+                    cx.notify();
+                });
+            })
+            .on_previous(move |_, cx| {
+                desk_prev.update(cx, |this, cx| this.find_next(true, cx));
+            })
+            .on_next(move |_, cx| {
+                desk_next.update(cx, |this, cx| this.find_next(false, cx));
+            })
+            .on_close(move |window, cx| {
+                desk_close.update(cx, |this, cx| this.toggle_find(window, cx));
+            });
+
+        div().flex().justify_center().pt(px(8.)).pb(px(4.)).child(
             div()
+                .w(px(column))
                 .flex()
+                .flex_wrap()
                 .items_center()
-                .gap(px(6.))
-                .w(px(360.))
-                .h(px(34.))
-                .pl(px(10.))
-                .pr(px(4.))
-                .bg(theme::panel())
-                .border_1()
-                .border_color(theme::border2())
-                .child(ui::icon("search", 14.).text_color(theme::faint()))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .child(Input::new(&self.find.input).appearance(false)),
-                )
-                .child(
-                    ui::text(faces, at)
-                        .flex_none()
-                        .text_size(px(crate::style::CAPTION))
-                        .text_color(theme::faint()),
-                )
-                .child(
-                    ui::icon_button("find-up", "chevron-left", crate::tr("Previous · ⇧Return"))
-                        .size(px(24.))
-                        .on_click(cx.listener(|this, _, _, cx| this.find_next(true, cx))),
-                )
-                .child(
-                    ui::icon_button("find-down", "chevron-right", crate::tr("Next · Return"))
-                        .size(px(24.))
-                        .on_click(cx.listener(|this, _, _, cx| this.find_next(false, cx))),
-                )
-                .child(
-                    ui::icon_button("find-close", "x", crate::tr("Close · Esc"))
-                        .size(px(24.))
-                        .on_click(cx.listener(|this, _, window, cx| this.toggle_find(window, cx))),
-                ),
+                .justify_between()
+                .gap(px(8.))
+                .child(switch)
+                .child(bar),
         )
     }
 }

@@ -289,15 +289,20 @@ pub fn unfenced(text: &str) -> &str {
     }
 }
 
+/// Optional `(element_id, on_toggle)` callback for expanding or collapsing
+/// `9..=400` line outputs in place.
+pub type OutputToggle = (SharedString, Box<dyn Fn(&mut gpui::Window, &mut gpui::App)>);
+
 /// What a command printed, in mono, quiet, its long lines wrapped: whole
-/// when it is short or asked for (up to `MOST` lines), else its head, how
-/// much was left out, and its last line; `show_all` opens the whole output
-/// in the right column when lines are cut.
-pub fn printed_with(
+/// when it is short or asked for (up to `MOST` lines), else its head, a
+/// clickable `… N lines` toggle (`on_toggle`), and its last line;
+/// `show_all` opens the whole output in the right column when lines exceed `MOST`.
+pub fn printed_toggle(
     faces: &Faces,
     text: &str,
     all: bool,
     mut show_all: Option<gpui::AnyElement>,
+    on_toggle: Option<OutputToggle>,
 ) -> Div {
     let lines = lines(unfenced(text));
     let mut inner = div()
@@ -309,12 +314,49 @@ pub fn printed_with(
         .line_height(px(MONO_LINE))
         .text_color(theme::muted());
     let mut left = 0;
+    let collapsible = lines.len() > folded_at("") && lines.len() <= MOST;
     if all || lines.len() <= folded_at("") {
         let (shown, rest) = capped(&lines);
         left = rest;
         inner = inner.child(styled(faces, shown));
+        if collapsible
+            && all
+            && let Some((toggle_id, handler)) = on_toggle
+        {
+            inner = inner.child(
+                div().pt(px(4.)).child(
+                    u0ui::components::Button::new(
+                        SharedString::from(format!("{toggle_id}-less")),
+                        crate::tr("Show less"),
+                    )
+                    .variant(u0ui::components::ButtonVariant::Ghost)
+                    .size(u0ui::components::ButtonSize::Sm)
+                    .on_click(move |_, w, cx| {
+                        cx.stop_propagation();
+                        handler(w, cx);
+                    }),
+                ),
+            );
+        }
     } else {
         let gone = lines.len() - HEAD - 1;
+        let middle: gpui::AnyElement = if lines.len() <= MOST
+            && let Some((toggle_id, handler)) = on_toggle
+        {
+            div()
+                .id(toggle_id)
+                .cursor_pointer()
+                .text_color(u0ui::theme::color(u0ui::tokens::ColorRole::LinkPrimary))
+                .hover(gpui::Styled::underline)
+                .on_click(move |_, w, cx| {
+                    cx.stop_propagation();
+                    handler(w, cx);
+                })
+                .child(crate::tr_with("… %{n} lines", &[("n", &gone)]))
+                .into_any_element()
+        } else {
+            crate::tr_with("… %{n} lines", &[("n", &gone)]).into_any_element()
+        };
         inner = inner
             .child(styled(faces, &lines[..HEAD]))
             .child(
@@ -323,7 +365,7 @@ pub fn printed_with(
                     .items_center()
                     .gap(px(8.))
                     .text_color(theme::quiet())
-                    .child(crate::tr_with("… %{n} lines", &[("n", &gone)]).into_any_element())
+                    .child(middle)
                     .children(if lines.len() > MOST {
                         show_all.take()
                     } else {
@@ -339,6 +381,90 @@ pub fn printed_with(
         .w_full()
         .child(inner)
         .when(left > 0, |d| d.child(left_out(faces, left, show_all)))
+}
+
+/// Framed `.lmb-out` card for outputs longer than `MOST` lines (`LongAndMany`):
+/// 36px header with `Terminal`, mono command/title, `exit_tag` badge, duration
+/// & byte size, head lines, 36px `Layer02` dashed cut bar (`left_out`), and tail lines.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "card header aggregates command metadata, exit status, byte length, and output action"
+)]
+pub fn long_output_card(
+    faces: &Faces,
+    command: &str,
+    exit_code: Option<i32>,
+    duration: Option<&str>,
+    text: &str,
+    show_all: gpui::AnyElement,
+) -> Div {
+    let all = lines(unfenced(text));
+    let head_count = 4.min(all.len());
+    let tail_count = 3.min(all.len().saturating_sub(head_count));
+    let omitted = all.len().saturating_sub(head_count + tail_count);
+    let size = crate::tidy::shown(text.len() as u64);
+    let meta_text = match duration {
+        Some(d) => format!("{d} · {size}"),
+        None => size,
+    };
+    let head = div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .h(px(36.))
+        .px(px(12.))
+        .border_b_1()
+        .border_color(u0ui::theme::color(u0ui::tokens::ColorRole::BorderSubtle01))
+        .child(
+            u0ui::icons::Icon::carbon(u0ui::icons::CarbonIcon::Terminal)
+                .size_length(px(16.))
+                .color(u0ui::theme::color(u0ui::tokens::ColorRole::IconSecondary)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .truncate()
+                .font_family(faces.mono.clone())
+                .text_size(px(MONO))
+                .text_color(u0ui::theme::color(u0ui::tokens::ColorRole::TextPrimary))
+                .child(command.to_owned()),
+        )
+        .when_some(exit_code, |d, code| {
+            let (label, variant) = u0ui::t3::timeline::exit_tag(code);
+            d.child(
+                u0ui::components::Badge::new(label)
+                    .size(u0ui::components::BadgeSize::Sm)
+                    .variant(variant),
+            )
+        })
+        .child(meta(faces, meta_text));
+    let pre = |slice: &[Line]| {
+        div()
+            .w_full()
+            .px(px(12.))
+            .py(px(8.))
+            .font_family(faces.mono.clone())
+            .text_size(px(MONO))
+            .line_height(px(MONO_LINE))
+            .text_color(theme::muted())
+            .child(styled(faces, slice))
+    };
+    div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .bg(u0ui::theme::color(u0ui::tokens::ColorRole::Layer01))
+        .border_1()
+        .border_color(u0ui::theme::color(u0ui::tokens::ColorRole::BorderSubtle01))
+        .child(head)
+        .child(pre(&all[..head_count]))
+        .when(omitted > 0, |d| {
+            d.child(left_out(faces, omitted, Some(show_all)))
+        })
+        .when(tail_count > 0, |d| {
+            d.child(pre(&all[all.len() - tail_count..]))
+        })
 }
 
 #[cfg(test)]

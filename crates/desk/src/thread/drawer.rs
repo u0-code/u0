@@ -19,8 +19,6 @@ use gpui::{
     prelude::*, px,
 };
 use u0ui::{
-    components::{Button, ButtonSize, ButtonVariant},
-    icons::CarbonIcon,
     t3::workspace::{TerminalDrawer, TerminalTab, TerminalTexts},
     tokens::{ColorRole, TypeStyle},
     typography::TypeStyled as _,
@@ -38,8 +36,8 @@ use crate::{
     ui::{self, Weight},
 };
 
-/// How tall the drawer stands (`TerminalBrowser` board: compact bottom drawer).
-pub const HEIGHT: f32 = 240.;
+/// How tall the drawer stands (`TerminalBrowser` board: compact 200px bottom drawer).
+pub const HEIGHT: f32 = 200.;
 /// How many terminals stand side by side at most.
 pub const SIDE_BY_SIDE: usize = 4;
 /// Height of `TerminalDrawer`'s tab bar (`rem(32.)`).
@@ -106,11 +104,6 @@ impl Desk {
             .on
             .filter(|id| terms.iter().any(|t| t.id == *id))
             .or_else(|| terms.last().map(|t| t.id));
-        let scripts = self
-            .session()
-            .map(|s| s.scripts.clone())
-            .unwrap_or_default();
-
         let ids: Vec<u64> = terms.iter().map(|t| t.id).collect();
         let chosen = on.and_then(|id| ids.iter().position(|i| *i == id));
         let tabs: Vec<TerminalTab> = terms
@@ -127,67 +120,6 @@ impl Desk {
             .collect();
 
         let shown = on.and_then(|id| terms.iter().find(|t| t.id == id).copied());
-        let preview = shown.and_then(|t| {
-            scripts
-                .iter()
-                .find(|x| t.script.as_ref() == Some(&x.name))
-                .and_then(|x| x.preview.clone())
-                .or_else(|| runs::address(&t.text()))
-        });
-
-        let mut extras = div().flex().items_center().gap(px(4.)).pr(px(4.));
-        for (n, script) in scripts.iter().enumerate() {
-            let (name, d_run, d_edit) = (script.name.clone(), desk.clone(), desk.clone());
-            extras = extras.child(
-                div()
-                    .on_mouse_down(MouseButton::Right, move |_, window, cx| {
-                        d_edit.update(cx, |this, cx| this.write_script(Some(n), window, cx));
-                    })
-                    .child(
-                        Button::new(
-                            SharedString::from(format!("script-{n}")),
-                            script.name.clone(),
-                        )
-                        .variant(ButtonVariant::Ghost)
-                        .size(ButtonSize::Sm)
-                        .icon(CarbonIcon::Play)
-                        .on_click(move |_, window, cx| {
-                            let s_name = name.clone();
-                            d_run.update(cx, |this, cx| this.run_script(&s_name, window, cx));
-                        }),
-                    ),
-            );
-        }
-        if self.session().is_some_and(|s| s.repo) {
-            let d_add = desk.clone();
-            extras = extras.child(
-                Button::new("add-script", crate::tr("Add a script to u0.json"))
-                    .variant(ButtonVariant::Ghost)
-                    .size(ButtonSize::Sm)
-                    .icon(CarbonIcon::DocumentAdd)
-                    .icon_only(true)
-                    .on_click(move |_, window, cx| {
-                        d_add.update(cx, |this, cx| this.write_script(None, window, cx));
-                    }),
-            );
-        }
-        if let Some((url, host)) = preview.zip(shown.map(|t| t.host)) {
-            let d_prev = desk.clone();
-            extras = extras.child(
-                Button::new("open-preview", crate::tr("Open preview"))
-                    .variant(ButtonVariant::Ghost)
-                    .size(ButtonSize::Sm)
-                    .icon(CarbonIcon::Launch)
-                    .icon_only(true)
-                    .on_click(move |_, _, cx| {
-                        let target = url.clone();
-                        d_prev.update(cx, |this, cx| {
-                            let to = this.pages_to();
-                            this.open_address(host, target, to, cx);
-                        });
-                    }),
-            );
-        }
 
         let stacked = self.drawer.layout == Layout::Stacked;
         let panes: Vec<&Terminal> = if self.drawer.layout == Layout::One {
@@ -251,7 +183,6 @@ impl Desk {
         let drawer = TerminalDrawer::new("terminal-drawer", tabs)
             .controlled(chosen.unwrap_or(0))
             .texts(texts)
-            .bar_extra(extras)
             .viewport(viewport)
             .on_select(move |ix, window, cx| {
                 let picked = ids.get(ix).copied();
@@ -492,8 +423,7 @@ impl Desk {
                 .size_full(),
             );
         if let Some(((r0, c0), (r1, c1))) = t.chosen() {
-            let mut tint = theme::role(ColorRole::Interactive);
-            tint.a = 0.28;
+            let tint = theme::role(ColorRole::TerminalSelection);
             for r in r0..=r1 {
                 let from = if r == r0 { c0 } else { 0 };
                 let to = if r == r1 { c1 + 1 } else { cols };
@@ -510,7 +440,18 @@ impl Desk {
             }
         }
         screen = screen.child(StyledText::new(SharedString::from(text)).with_runs(runs));
-        if let Some(c) = cursor.filter(|_| focused) {
+        if let Some(how) = t.ended.as_deref() {
+            let code = if how == "exited" {
+                0
+            } else {
+                how.strip_prefix("exit ")
+                    .and_then(|s| s.parse::<i32>().ok())
+                    .unwrap_or(1)
+            };
+            screen = screen.child(div().pt(px(4.)).text_color(term_ink).opacity(0.7).child(
+                crate::tr_with("Process exited with code %{n}", &[("n", &code)]),
+            ));
+        } else if let Some(c) = cursor.filter(|_| focused) {
             let (x, y) = at(c);
             screen = screen.child(
                 div()
@@ -519,7 +460,7 @@ impl Desk {
                     .top(px(y))
                     .w(px(cell))
                     .h(px(line))
-                    .bg(term_ink)
+                    .bg(theme::role(ColorRole::TerminalCursor))
                     .opacity(0.75),
             );
         }
@@ -527,6 +468,11 @@ impl Desk {
         let owner = cx.entity();
         let agent = self.session().map(|s| s.meta.agent.clone());
         let name = agent.as_deref().map(|a| self.name_of(a));
+        let is_repo = self.session().is_some_and(|s| s.repo);
+        let script_names: Vec<String> = self
+            .session()
+            .map(|s| s.scripts.iter().map(|x| x.name.clone()).collect())
+            .unwrap_or_default();
         let pop = t
             .chosen()
             .map(|chosen| self.chosen_pop(faces, id, at, chosen, cols, cell, cx));
@@ -640,6 +586,31 @@ impl Desk {
                         d.drawer.on = Some(id);
                         d.clear_terminal(cx);
                     }));
+                let menu = if is_repo {
+                    let mut m = menu.separator().item({
+                        let desk = owner.clone();
+                        PopupMenuItem::new(crate::tr("Add a script to u0.json")).on_click(
+                            move |_, window, cx| {
+                                desk.update(cx, |d, cx| d.write_script(None, window, cx));
+                            },
+                        )
+                    });
+                    for (n, sname) in script_names.iter().enumerate() {
+                        let desk = owner.clone();
+                        m = m.item(
+                            PopupMenuItem::new(crate::tr_with(
+                                "Edit %{name}",
+                                &[("name", sname)],
+                            ))
+                            .on_click(move |_, window, cx| {
+                                desk.update(cx, |d, cx| d.write_script(Some(n), window, cx));
+                            }),
+                        );
+                    }
+                    m
+                } else {
+                    menu
+                };
                 match &name {
                     Some(name) => menu.separator().item(item(
                         crate::tr_with("Ask %{name} about it", &[("name", name)]),

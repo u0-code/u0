@@ -36,9 +36,6 @@ pub const H3: f32 = TypeStyle::Heading01.spec().font_size_rem * tokens::REM_PX;
 /// `spacing-03`: 8px.
 pub const S2: f32 = tokens::SPACING_03.px_value();
 
-/// Carbon chat bubbles and cards are square (`border-radius-00` = 0px).
-pub const BUBBLE_RADIUS: f32 = tokens::BORDER_RADIUS_00.px_value();
-
 // ── Layout constants (`ds/carbon-ui/tokens.json` → `"layout"`) ──────────
 // Sidebar default (`settings::LEFT = 256`), right column default
 // (`settings::RIGHT = 400`), and thread column max widths (`settings::Width`:
@@ -113,7 +110,6 @@ mod tests {
             (H1, 20.),
             (H2, 16.),
             (H3, 14.),
-            (BUBBLE_RADIUS, 0.),
             (TITLEBAR_HEIGHT, 38.),
             (TRAFFIC_LIGHT_INSET, 76.),
             (TRAFFIC_LIGHT_OFFSET_Y, 19.),

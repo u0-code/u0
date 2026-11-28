@@ -25,7 +25,8 @@ pub(crate) mod subagent;
 mod welcome;
 
 pub use dialogs::ThreadDialogs;
-pub use lines::{Find, Line};
+pub use fold::Line;
+pub use lines::Find;
 pub use picker::Picker;
 pub mod output;
 pub use split::Split;
@@ -36,21 +37,15 @@ use std::{path::Path, sync::Arc};
 
 use agent_client_protocol::v1::schema::{
     Plan, PlanEntryStatus, SessionConfigKind, SessionConfigOptionCategory, SessionConfigSelect,
-    SessionConfigSelectOption, SessionConfigSelectOptions, ToolCallContent, ToolCallStatus,
-    ToolKind,
+    SessionConfigSelectOption, SessionConfigSelectOptions, ToolCall, ToolCallContent,
+    ToolCallStatus, ToolKind,
 };
-use gpui::component::{
-    bubble::{Bubble, BubbleContent, BubbleVariant},
-    button::Button,
-    input::Textarea,
-    menu::{PopupMenu, PopupMenuItem},
-    message::MessageAlignment,
-    scroll::ScrollableElement as _,
-};
-use gpui::{AnyElement, Context, Div, Entity, FontWeight, SharedString, div, prelude::*, px};
+use gpui::component::{input::Textarea, scroll::ScrollableElement as _};
+use gpui::{AnyElement, Context, Div, FontWeight, SharedString, div, prelude::*, px};
 use u0ui::{
     components::{
         alert::{Alert, AlertVariant},
+        badge::{Badge, BadgeSize},
         button::{Button as CarbonButton, ButtonSize, ButtonVariant},
         checkbox::Checkbox,
         dialog::{Dialog, DialogSize},
@@ -60,17 +55,21 @@ use u0ui::{
     },
     icons::{CarbonIcon, Icon as CarbonGlyph},
     t3::{
-        IdentitySize, ProjectFavicon,
+        IdentitySize, ProjectFavicon, Spin,
+        composer::{ContextChip, ContextChipKind},
+        fmt_elapsed,
         review::{BranchToolbar, BranchToolbarTexts, WorkspaceMode},
-        timeline::{DividerKind, TimelineDivider},
+        timeline::{
+            DividerKind, StageStatus, SubagentBar, SubagentStatus, TimelineDivider, UserMessage,
+            UserMessageTexts, WorktreeSetupCard, WorktreeStage, WorktreeState, WorktreeTexts,
+            exit_tag,
+        },
     },
     theme::LayerLevel,
     tokens::{ColorRole, TypeStyle},
     typography::TypeStyled as _,
-    u0::{
-        panels::image_viewer::{ImageViewer, ImageViewerTexts},
-        thread::{MessageImage, ThinkingBlock, ThinkingBlockTexts},
-    },
+    u0::panels::image_viewer::{ImageViewer, ImageViewerTexts},
+    u0::thread::MessageImage,
 };
 
 use crate::{
@@ -78,7 +77,6 @@ use crate::{
     fonts::Faces,
     git, markdown,
     session::{Format, Item, Picture, Session, Tool, text_of},
-    style::BUBBLE_RADIUS,
     theme,
     ui::{self, Mark},
     when,
@@ -147,7 +145,6 @@ impl gpui::Asset for Decoded {
 
 /// The parts of a tool call's row.
 struct Row {
-    icon: &'static str,
     /// u0's word for what the call does, set before what it knows of it;
     /// none where the row is the agent's own title.
     verb: Option<&'static str>,
@@ -294,81 +291,40 @@ fn row_of(tool: &Tool, folder: &Path) -> Row {
     // u0's word goes before only what it knows of the call (a path, a
     // command it was given); else the agent's title is the row, as it
     // wrote it, never under a word of u0's.
-    let (icon, verb, object, kind) = match (call.kind, path, input) {
-        (ToolKind::Read, Some(p), _) => ("file", Some(tense("Reading", "Read")), p, Object::Mono),
+    let (verb, object, kind) = match (call.kind, path, input) {
+        (ToolKind::Read, Some(p), _) => (Some(tense("Reading", "Read")), p, Object::Mono),
         (ToolKind::Edit, Some(p), _) if created => (
-            "file-plus",
             Some(changed("Wants to create", "Creating", "Created")),
             p,
             Object::Mono,
         ),
         (ToolKind::Edit, Some(p), _) => (
-            "pencil",
             Some(changed("Wants to edit", "Editing", "Edited")),
             p,
             Object::Mono,
         ),
         (ToolKind::Delete, Some(p), _) => (
-            "trash",
             Some(changed("Wants to delete", "Deleting", "Deleted")),
             p,
             Object::Mono,
         ),
-        (ToolKind::Move, _, Some(i)) => (
-            "arrow-right",
-            Some(tense("Moving", "Moved")),
-            i,
-            Object::Mono,
-        ),
-        (ToolKind::Search, _, Some(i)) => (
-            "search",
-            Some(tense("Searching", "Searched")),
-            i,
-            Object::Mono,
-        ),
-        (ToolKind::Execute, _, Some(i)) => (
-            "terminal",
-            Some(tense("Running", "Ran")),
-            i,
-            Object::Command,
-        ),
+        (ToolKind::Move, _, Some(i)) => (Some(tense("Moving", "Moved")), i, Object::Mono),
+        (ToolKind::Search, _, Some(i)) => (Some(tense("Searching", "Searched")), i, Object::Mono),
+        (ToolKind::Execute, _, Some(i)) => (Some(tense("Running", "Ran")), i, Object::Command),
         (ToolKind::Fetch, _, Some(i)) => (
-            "globe",
             Some(tense("Fetching", "Fetched")),
             short_url(&i),
             Object::Link,
         ),
         // A call to think with a task given is a subagent sent off with it.
         (ToolKind::Think, _, _) if !call.content.is_empty() => (
-            "user",
             Some(tense("Running a subagent", "Ran a subagent")),
             call.title.clone(),
             Object::Plain,
         ),
-        (kind, _, _) => (
-            match kind {
-                ToolKind::Read => "file",
-                ToolKind::Edit => "pencil",
-                ToolKind::Delete => "trash",
-                ToolKind::Move => "arrow-right",
-                ToolKind::Search => "search",
-                ToolKind::Execute => "terminal",
-                ToolKind::Fetch => "globe",
-                ToolKind::Think => "bulb",
-                ToolKind::SwitchMode => "list",
-                _ => "plug",
-            },
-            None,
-            call.title.trim().to_owned(),
-            Object::Plain,
-        ),
+        _ => (None, call.title.trim().to_owned(), Object::Plain),
     };
-    Row {
-        icon,
-        verb,
-        object,
-        kind,
-    }
+    Row { verb, object, kind }
 }
 
 /// Whether a command runs over more than one line (a script given to
@@ -424,51 +380,53 @@ pub fn command(faces: &Faces, text: &str, size: f32) -> Div {
         })
 }
 
-/// A step's row, as the design sets it: 30 high, an icon, the verb in grey,
-/// what it was about, and small print at the right.
-fn step() -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .min_h(px(30.))
-        .px(px(10.))
-        .text_size(px(crate::style::BODY))
-        .line_height(px(22.))
-}
-
-fn icon(name: &str) -> gpui::Svg {
-    ui::icon(name, 16.).text_color(theme::faint())
-}
-
-fn verb(faces: &Faces, text: impl Into<SharedString>) -> Div {
-    ui::text(faces, text).flex_none().text_color(theme::muted())
-}
-
-/// Small print at the right of a row. It takes the room left and sets its
-/// words at the end of it: GPUI drops a row's gaps when a child is pushed
-/// right with an automatic margin.
-fn right(faces: &Faces, text: impl Into<SharedString>) -> Div {
-    right_in(faces, text, theme::faint())
-}
-
-/// Small print at the right, in `color`: amber while running, coral when
-/// it failed.
-fn right_in(faces: &Faces, text: impl Into<SharedString>, color: gpui::Hsla) -> Div {
-    div().flex().flex_1().justify_end().child(
-        ui::text(faces, text)
-            .flex_none()
-            .text_size(px(crate::style::CAPTION))
-            .line_height(px(18.))
-            .text_color(color),
-    )
-}
-
 fn meta(faces: &Faces, text: impl Into<SharedString>) -> Div {
     ui::text(faces, text)
         .text_size(px(crate::style::CAPTION))
         .line_height(px(18.))
         .text_color(theme::faint())
+}
+
+fn tool_kind_icon(kind: ToolKind) -> CarbonIcon {
+    match kind {
+        ToolKind::Read => CarbonIcon::Document,
+        ToolKind::Edit => CarbonIcon::Edit,
+        ToolKind::Delete => CarbonIcon::TrashCan,
+        ToolKind::Move => CarbonIcon::ArrowRight,
+        ToolKind::Search => CarbonIcon::Search,
+        ToolKind::Execute => CarbonIcon::Terminal,
+        ToolKind::Fetch => CarbonIcon::Earth,
+        ToolKind::Think => CarbonIcon::Idea,
+        ToolKind::SwitchMode => CarbonIcon::List,
+        _ => CarbonIcon::Plug,
+    }
+}
+
+fn command_exit_code(call: &ToolCall) -> Option<i32> {
+    if let Some(code) = call
+        .raw_output
+        .as_ref()
+        .and_then(|v| {
+            v.get("exit_code")
+                .or_else(|| v.get("exitCode"))
+                .and_then(serde_json::Value::as_i64)
+        })
+        .or_else(|| {
+            call.meta
+                .as_ref()
+                .and_then(|m| m.get("terminal_exit"))
+                .and_then(|t| t.get("exit_code"))
+                .and_then(serde_json::Value::as_i64)
+        })
+        && let Ok(code) = i32::try_from(code)
+    {
+        return Some(code);
+    }
+    match call.status {
+        ToolCallStatus::Completed => Some(0),
+        ToolCallStatus::Failed => Some(1),
+        _ => None,
+    }
 }
 
 /// A well of mono text, for output: on the well's ground, as Claude sets
@@ -1051,130 +1009,95 @@ impl Desk {
     }
 
     /// What goes over the first turn: the thread it branched off, its new
-    /// worktree being set up, the agent it was handed off from, its
-    /// subagents. Who works where is the title bar's.
+    /// worktree being set up (`WorktreeSetupCard`), and the agent it was
+    /// handed off from (`TimelineDivider`).
     fn turn_header(&self, faces: &Faces, s: &Session, cx: &mut Context<Self>) -> Div {
-        let name = self.name_of(&s.meta.agent);
-        // Branched off another: which, to go back to it.
+        let name = self.short_name_of(&s.meta.agent);
         let origin = self.origin_of(s).and_then(|k| self.sessions.at(k));
         let handoff = s.handoff_agent().map(|from| {
-            let from_name = self.name_of(from);
-            div().mt(px(8.)).child(TimelineDivider::new(
+            let from_name = self.short_name_of(from);
+            let mut divider = TimelineDivider::new(
                 DividerKind::Handoff,
                 crate::tr_with(
                     "Handed off from %{from} to %{to} · context carried over",
                     &[("from", &from_name), ("to", &name)],
                 ),
-            ))
+            );
+            if let Some(t) = s.time_of(0) {
+                divider = divider.time(when::clock(t, self.settings.twelve));
+            }
+            div().mt(px(8.)).child(divider)
         });
-        // Scripts run in the new worktree: what they were, whether the
-        // session still waits for them, where to see them.
         let setup = (!s.setup.is_empty()).then(|| {
             let key = s.key;
             let waiting = !s.holding.is_empty();
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .mt(px(10.))
-                .px(px(12.))
-                .py(px(8.))
-                .border_1()
-                .border_color(theme::border())
-                .child(if waiting {
-                    gpui::component::spinner::Spinner::new()
-                        .color(theme::faint())
-                        .into_any_element()
-                } else {
-                    icon("check").into_any_element()
-                })
-                .child(
-                    ui::text(
-                        faces,
+            let wt_state = if waiting {
+                WorktreeState::Running
+            } else {
+                WorktreeState::Ready
+            };
+            let stages: Vec<WorktreeStage> = s
+                .setup
+                .iter()
+                .map(|step| {
+                    WorktreeStage::new(
+                        step.clone(),
                         if waiting {
-                            crate::tr_with(
-                                "Setting up its new worktree: %{steps}",
-                                &[("steps", &s.setup.join(", "))],
-                            )
+                            StageStatus::Running
                         } else {
-                            crate::tr_with(
-                                "Its new worktree is set up: %{steps}",
-                                &[("steps", &s.setup.join(", "))],
-                            )
+                            StageStatus::Done
                         },
                     )
-                    .flex_1()
-                    .min_w(px(0.))
-                    .truncate()
-                    .text_size(px(crate::style::LABEL))
-                    .text_color(theme::text2()),
-                )
-                .child(
-                    ui::button(
-                        "setup-show",
-                        crate::tr("Show the terminals"),
-                        ui::Weight::Quiet,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.drawer.open = true;
-                        cx.notify();
-                    })),
-                )
-                .when(waiting, |d| {
-                    d.child(
-                        ui::button("setup-cancel", crate::tr("Cancel"), ui::Weight::Quiet)
-                            .tooltip(crate::tr("Stop setting it up, and begin"))
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.cancel_setup(key, cx)),
-                            ),
-                    )
                 })
-                .child(
-                    ui::icon_button("setup-done", "x", crate::tr("Put this away")).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            if let Some(s) = this.sessions.at_mut(key) {
-                                s.setup.clear();
-                            }
-                            cx.notify();
-                        }),
-                    ),
-                )
-        });
-        let subagents = {
-            use u0ui::t3::timeline::{SubagentBar, SubagentStatus};
-            let statuses: Vec<SubagentStatus> = (self.sessions.all.iter())
-                .filter(|c| c.parent == Some(s.key))
-                .map(subagent::status)
                 .collect();
-            (!statuses.is_empty()).then(|| {
-                let desk = cx.entity();
-                div().mt(px(8.)).child(
-                    SubagentBar::new(SharedString::from(format!("subbar-{}", s.key)), statuses)
-                        .texts(
-                            |n| {
-                                if n == 1 {
-                                    crate::tr("1 subagent")
-                                } else {
-                                    crate::tr_with("%{n} subagents", &[("n", &n)])
-                                }
-                            },
-                            |n| crate::tr_with("%{n} running", &[("n", &n)]),
-                            crate::tr("View all"),
-                        )
-                        .on_view_all(move |_, cx| {
-                            desk.update(cx, |this, cx| {
-                                this.open_surface(crate::aside::Surface::Details, cx);
-                            });
-                        }),
-                )
+            let elapsed = s.since.map_or(0, |t| t.elapsed().as_secs());
+            let branch = s.branch.as_deref().unwrap_or_default().to_owned();
+            let path = s.meta.folder.display().to_string();
+            let desk_cancel = cx.entity();
+            let desk_term = cx.entity();
+            let mut card = WorktreeSetupCard::new(
+                SharedString::from(format!("wt-setup-{key}")),
+                wt_state,
+                branch,
+                path,
+            )
+            .stages(stages)
+            .elapsed(elapsed)
+            .texts(WorktreeTexts {
+                head: std::rc::Rc::new(|st| {
+                    crate::tr(match st {
+                        WorktreeState::Running => "Setting up worktree…",
+                        WorktreeState::Ready => "Worktree ready",
+                        WorktreeState::ScriptFailed => "Worktree ready, setup script failed",
+                        WorktreeState::Failed => "Worktree setup failed",
+                        WorktreeState::Cancelled => "Worktree setup cancelled",
+                    })
+                }),
+                branch: crate::tr("Branch"),
+                path: crate::tr("Path"),
+                cancel: crate::tr("Cancel"),
+                open_terminal: crate::tr("Open terminal"),
+                work_locally: crate::tr("Work locally"),
             })
-        };
+            .on_open_terminal(move |_, cx| {
+                desk_term.update(cx, |this, cx| {
+                    this.drawer.open = true;
+                    cx.notify();
+                });
+            });
+            if waiting {
+                card = card.on_cancel(move |_, cx| {
+                    desk_cancel.update(cx, |this, cx| this.cancel_setup(key, cx));
+                });
+            }
+            div().mt(px(8.)).child(card)
+        });
         div()
             .flex()
             .flex_col()
             .mb(px(12.))
             .children(origin.map(|o| {
-                div().flex().items_center().gap(px(8.)).px(px(10.)).child({
+                div().flex().items_center().gap(px(8.)).child({
                     let (back, here) = (o.key, s.key);
                     div()
                         .id("from")
@@ -1206,7 +1129,6 @@ impl Desk {
             }))
             .children(setup)
             .children(handoff)
-            .children(subagents)
     }
 
     fn item(
@@ -1215,16 +1137,12 @@ impl Desk {
         s: &Session,
         i: usize,
         item: &Item,
+        window: Option<&mut gpui::Window>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let key = format!("{}-{i}", s.key);
         match item {
             Item::You(text) => {
-                // Over a message of yours, who said it and when; under it,
-                // on hover: branching off before it (after the first);
-                // rolling the session back to it, the first included;
-                // copying it.
-                let group = SharedString::from(format!("{key}-you"));
                 let idle = matches!(
                     s.state,
                     crate::session::State::Idle | crate::session::State::Closed
@@ -1234,115 +1152,65 @@ impl Desk {
                 let back = idle && s.meta.id.is_some() && (branch || first);
                 let at = s.key;
                 let copy = text.clone();
-                let rewinding = self.popup == crate::desk::Popup::Rewind(at, i);
-                let tools = div()
-                    .flex()
-                    .items_center()
-                    .gap(px(2.))
-                    .invisible()
-                    .group_hover(group.clone(), Styled::visible)
-                    .when(rewinding, Styled::visible)
-                    .when(branch, |d| {
-                        d.child(
-                            Self::under(
-                                &key,
-                                "branch",
-                                "branch",
-                                crate::tr("Branch off here, to say this again"),
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| this.fork_at(at, i, cx))),
-                        )
-                    })
-                    .when(back, |d| {
-                        let faces = faces.clone();
-                        d.child(
-                            self.menu(
-                                crate::desk::Popup::Rewind(at, i),
-                                Self::under(
-                                    &key,
-                                    "rewind",
-                                    "retry",
-                                    crate::tr("Roll back to here"),
-                                ),
-                                move |d, menu, desk, _| d.rewind_menu(&faces, at, i, menu, desk),
-                                cx,
-                            )
-                            .anchor(gpui::Anchor::TopRight),
-                        )
-                    })
-                    .child(
-                        Self::under(&key, "copy", "copy", crate::tr("Copy")).on_click(
-                            move |_, _, cx| {
-                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                    copy.clone(),
-                                ));
-                            },
-                        ),
-                    );
-                // A long message shows its first lines, the rest a click away.
-                let full_key = format!("{key}:full");
-                let long = text.lines().count() > 12 || text.len() > 1500;
-                let shown = if long && !self.expanded.contains(&full_key) {
-                    let head: String = text.lines().take(10).collect::<Vec<_>>().join("\n");
-                    format!("{}…", head.chars().take(1200).collect::<String>())
-                } else {
-                    text.clone()
-                };
-                let open = self.expanded.contains(&full_key);
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_end()
-                    .gap(px(4.))
-                    .group(group)
-                    // `.t3-umsg-head`: "You" in text-primary 600, its time
-                    // in text-secondary, 12px.
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(8.))
-                            .text_size(px(crate::style::CAPTION))
-                            .line_height(px(16.))
-                            .font_family(faces.ui.clone())
-                            .text_color(theme::text2())
-                            .child(
-                                div()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(theme::text())
-                                    .child(crate::tr("You")),
-                            )
-                            .children(s.time_of(i).map(|t| {
-                                when::said_at(t, std::time::SystemTime::now(), self.settings.twelve)
-                            })),
-                    )
-                    .child(you_said(faces, format!("{key}-you-words"), shown).max_w(px(520.)))
-                    .when(long, |d| {
-                        d.child(
-                            div()
-                                .id(SharedString::from(full_key.clone()))
-                                .cursor_pointer()
-                                .child(
-                                    meta(
-                                        faces,
-                                        if open {
-                                            crate::tr("Show less")
-                                        } else {
-                                            crate::tr("Show full message")
-                                        },
-                                    )
-                                    .hover(|st| st.text_color(theme::text2())),
+                let mut contexts = Vec::new();
+                let mut k = i + 1;
+                while let Some(next) = s.items.get(k) {
+                    match next {
+                        Item::File { name, uri } => {
+                            let kind = if name.to_lowercase().ends_with(".pdf") {
+                                ContextChipKind::DocPdf
+                            } else {
+                                ContextChipKind::File
+                            };
+                            let link = uri.clone();
+                            let desk = cx.entity();
+                            contexts.push(
+                                ContextChip::new(
+                                    SharedString::from(format!("{key}-ctx-{k}")),
+                                    kind,
+                                    name.clone(),
                                 )
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| this.toggle(&full_key, cx)),
-                                ),
-                        )
-                    })
-                    .child(tools)
-                    .into_any_element()
+                                .on_click(move |_, cx| {
+                                    desk.update(cx, |this, cx| this.follow_link(&link, cx));
+                                }),
+                            );
+                        }
+                        Item::Image { yours: true, .. } => {}
+                        _ => break,
+                    }
+                    k += 1;
+                }
+                let long = text.lines().count() > 4 || text.len() > 400;
+                let mut msg =
+                    UserMessage::new(SharedString::from(format!("{key}-you")), text.clone())
+                        .author(crate::tr("You"))
+                        .contexts(contexts)
+                        .folded(long)
+                        .texts(UserMessageTexts {
+                            show_more: crate::tr("Show more"),
+                            show_less: crate::tr("Show less"),
+                            copy: crate::tr("Copy"),
+                            edit: crate::tr("Edit and resend"),
+                        })
+                        .on_copy(move |_, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone()));
+                        });
+                if let Some(t) = s.time_of(i) {
+                    msg = msg.time(when::said_at(
+                        t,
+                        std::time::SystemTime::now(),
+                        self.settings.twelve,
+                    ));
+                }
+                if back {
+                    let desk = cx.entity();
+                    msg = msg.on_edit(move |window, cx| {
+                        desk.update(cx, |this, cx| this.rewind(at, i, false, window, cx));
+                    });
+                }
+                msg.into_any_element()
             }
             Item::Agent(text) => {
-                // What is still streaming in shows whole paragraphs only,
-                // where that is asked for.
                 let streaming = self.settings.paragraphs
                     && i + 1 == s.items.len()
                     && matches!(s.state, crate::session::State::Working);
@@ -1353,9 +1221,17 @@ impl Desk {
                         t.to_owned()
                     }
                 };
-                // Under what the agent said, on hover: words chosen from it,
-                // a side question of it. Copying, quoting and branching off
-                // are its turn's head's.
+                let find_query = if self.find.open {
+                    let q = self.find.input.read(cx).value().trim().to_string();
+                    (!q.is_empty()).then_some(q)
+                } else {
+                    None
+                };
+                let active_hit = find_query.is_some()
+                    && self
+                        .find_hits(cx)
+                        .get(self.find.at)
+                        .is_some_and(|&hit_ix| hit_ix == i);
                 let group = SharedString::from(format!("{key}-said"));
                 let idle = matches!(
                     s.state,
@@ -1368,25 +1244,29 @@ impl Desk {
                     .flex_col()
                     .gap(px(2.))
                     .group(group.clone())
-                    .child(div().px(px(10.)).child(markdown::render(
+                    .child(markdown::render_highlighted(
                         faces,
                         &key,
                         &streamed(text),
+                        find_query.as_deref(),
+                        active_hit,
+                        window,
                         cx,
-                    )))
+                    ))
                     .child(
                         div()
                             .flex()
-                            .px(px(6.))
                             .invisible()
                             .group_hover(group, Styled::visible)
                             .child(
-                                Self::under(
-                                    &key,
-                                    "choose",
-                                    "list",
+                                CarbonButton::new(
+                                    SharedString::from(format!("{key}-choose")),
                                     crate::tr("Choose words from it"),
                                 )
+                                .variant(ButtonVariant::Ghost)
+                                .size(ButtonSize::Sm)
+                                .icon(CarbonIcon::List)
+                                .icon_only(true)
                                 .on_click(cx.listener(
                                     move |this, _, window, cx| {
                                         this.read_from(at, i, window, cx);
@@ -1395,12 +1275,14 @@ impl Desk {
                             )
                             .when(after && s.beside.is_none(), |d| {
                                 d.child(
-                                    Self::under(
-                                        &key,
-                                        "beside",
-                                        "bulb",
+                                    CarbonButton::new(
+                                        SharedString::from(format!("{key}-beside")),
                                         crate::tr("Ask a side question of it"),
                                     )
+                                    .variant(ButtonVariant::Ghost)
+                                    .size(ButtonSize::Sm)
+                                    .icon(CarbonIcon::Idea)
+                                    .icon_only(true)
                                     .on_click(cx.listener(
                                         move |this, _, _, cx| {
                                             this.ask_beside(at, cx);
@@ -1411,34 +1293,28 @@ impl Desk {
                     )
                     .into_any_element()
             }
-            Item::Thought { text, secs } => {
-                let mut block = ThinkingBlock::new(SharedString::from(key.clone()))
-                    .live(secs.is_none())
-                    .default_open(self.expanded.contains(&key))
-                    .texts(ThinkingBlockTexts {
-                        thinking: crate::tr("Thinking"),
-                        ..ThinkingBlockTexts::default()
-                    })
-                    .child(text.clone());
-                if let Some(n) = secs {
-                    block = block.seconds(*n);
-                }
-                block.into_any_element()
-            }
-            Item::Tool(tool) => self.tool(faces, s, i, tool, cx).into_any_element(),
             Item::Asked(asked) => self.asked(faces, s, &key, asked, cx).into_any_element(),
-            // What it asked for: answered, a quiet row with the answer;
-            // waiting, an inline card right in the thread.
             Item::Elicited(e) => match &e.answered {
-                Some(said) => step()
-                    .child(ui::icon("user", 16.).text_color(theme::faint()))
-                    .child(verb(faces, format!("{} · {said}", e.message)))
+                Some(said) => div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .min_h(px(32.))
+                    .child(
+                        CarbonGlyph::carbon(CarbonIcon::User)
+                            .size_length(px(16.))
+                            .color(theme::role(ColorRole::IconSecondary)),
+                    )
+                    .child(
+                        div()
+                            .type_style(TypeStyle::BodyCompact01)
+                            .text_color(theme::role(ColorRole::TextSecondary))
+                            .child(format!("{} · {said}", e.message)),
+                    )
                     .into_any_element(),
                 None => self.inline_elicit_card(faces, s, e, cx),
             },
             Item::Plan(plan) => self.plan_card(s, i, plan, cx).into_any_element(),
-            // An image, yours under what you said, the agent's in its
-            // reply; a click looks at it large in ImageViewer.
             Item::Image { image, yours } => {
                 let (width, height) = imagesize::blob_size(&image.bytes)
                     .map_or(if *yours { (240., 180.) } else { (320., 240.) }, |dim| {
@@ -1454,7 +1330,6 @@ impl Desk {
                 let desk = cx.entity();
                 div()
                     .flex()
-                    .px(px(10.))
                     .when(*yours, Styled::justify_end)
                     .child(
                         MessageImage::new(SharedString::from(format!("{key}-image")), "")
@@ -1469,46 +1344,35 @@ impl Desk {
                     )
                     .into_any_element()
             }
-            // A file that went with what you said, under it, as it was in
-            // the composer; a click opens it.
             Item::File { name, uri } => {
-                use gpui::component::Sizable as _;
-                use gpui::component::attachment::{
-                    Attachment, AttachmentContent, AttachmentMedia, AttachmentTitle,
+                let kind = if name.to_lowercase().ends_with(".pdf") {
+                    ContextChipKind::DocPdf
+                } else {
+                    ContextChipKind::File
                 };
                 let uri = uri.clone();
+                let desk = cx.entity();
                 div()
                     .flex()
                     .justify_end()
-                    .px(px(10.))
                     .child(
-                        Attachment::new()
-                            .id(SharedString::from(format!("{key}-file")))
-                            .small()
-                            .media(AttachmentMedia::new().child(ui::icon("file", 16.)))
-                            .content(
-                                AttachmentContent::new().title(AttachmentTitle::new(name.clone())),
-                            )
-                            .tooltip(uri.clone())
-                            // As a link: an agent may send a message as if
-                            // yours, so its file opens in u0's viewer only
-                            // within the thread's folder.
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.follow_link(&uri, cx)),
-                            ),
+                        ContextChip::new(
+                            SharedString::from(format!("{key}-file")),
+                            kind,
+                            name.clone(),
+                        )
+                        .on_click(move |_, cx| {
+                            desk.update(cx, |this, cx| this.follow_link(&uri, cx));
+                        }),
                     )
                     .into_any_element()
             }
-            Item::Child { .. } => self.subagent(faces, s, i, cx),
-            Item::Told(text) => Self::told(faces, &key, text),
-            // What went wrong in the session is a row of its own; anything
-            // else it notes reads as a quiet line.
+            Item::Told(text) => subagent::told(&key, text),
             Item::Note {
                 text,
                 trouble: true,
             } => self.trouble_note(s, i, text, cx).into_any_element(),
             Item::Note { text, .. } => ui::text(faces, text.clone())
-                .px(px(10.))
                 .text_size(px(crate::style::LABEL))
                 .line_height(px(20.))
                 .text_color(theme::muted())
@@ -1534,7 +1398,10 @@ impl Desk {
                 };
                 let open = self.expanded.contains(&key);
                 let toggle = key.clone();
-                let divider = TimelineDivider::new(DividerKind::Compact, label);
+                let mut divider = TimelineDivider::new(DividerKind::Compact, label);
+                if let Some(t) = s.time_of(i) {
+                    divider = divider.time(when::clock(t, self.settings.twelve));
+                }
                 let head = div()
                     .id(SharedString::from(format!("{key}-compact")))
                     .flex()
@@ -1563,6 +1430,7 @@ impl Desk {
                 col.into_any_element()
             }
             Item::Ended { reason, secs } => self.ended(s, i, *reason, *secs, cx).into_any_element(),
+            Item::Thought { .. } | Item::Tool(_) | Item::Child { .. } => div().into_any_element(),
         }
     }
 
@@ -1648,7 +1516,7 @@ impl Desk {
                 .note(crate::tr_with(
                     "Implementing switches %{name} to %{mode}",
                     &[
-                        ("name", &self.name_of(&s.meta.agent)),
+                        ("name", &self.short_name_of(&s.meta.agent)),
                         ("mode", &out.name()),
                     ],
                 ))
@@ -1907,128 +1775,229 @@ impl Desk {
         )
     }
 
-    /// A small button under a message.
-    fn under(key: &str, what: &str, icon: &str, tip: impl Into<SharedString>) -> Button {
-        ui::icon_button(SharedString::from(format!("{key}-{what}")), icon, tip)
-            .size(px(24.))
-            .text_color(theme::faint())
-    }
-
-    /// How to take the session back to your message at `item`: keeping
-    /// the files as they are, or putting them back as they were before.
-    fn rewind_menu(
-        &self,
-        faces: &Faces,
-        key: u64,
-        item: usize,
-        menu: PopupMenu,
-        desk: &Entity<Self>,
-    ) -> PopupMenu {
-        let files = self.sessions.at(key).is_some_and(|s| {
-            s.repo
-                && s.turn_of(item)
-                    .and_then(|t| s.turns.get(t))
-                    .is_some_and(|t| t.before.is_some())
-        });
-        let row = |label: &'static str, about: &'static str, files: bool| {
-            let faces = faces.clone();
-            PopupMenuItem::element(move |_, _| {
-                ui::described(&faces, crate::tr(label), Some(crate::tr(about))).w(px(268.))
-            })
-            .accessibility_label(crate::tr(label))
-            .on_click(Self::does(desk, move |this, window, cx| {
-                this.rewind(key, item, files, window, cx);
-            }))
-        };
-        menu.item(row(
-            "Roll back to here",
-            "Removes later turns; your message returns to the composer. Files stay.",
-            false,
-        ))
-        .when(files, |m| {
-            m.item(row(
-                "Roll back to here, files too",
-                "The files go back to how they were before this.",
-                true,
-            ))
-        })
-    }
-
-    /// A folded stretch of the thread, as Claude sets it: what was done in
-    /// it in one muted line, a chevron at its end. A click opens or folds
-    /// it; `tip` says more on hover.
-    fn fold_row(
-        faces: &Faces,
-        key: String,
-        words: &str,
-        tip: Option<String>,
-        open: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let toggle = key.clone();
-        div()
-            .id(SharedString::from(key))
-            .flex()
-            .items_center()
-            .gap(px(4.))
-            .px(px(10.))
-            .py(px(2.))
-            .cursor_pointer()
-            .child(
-                ui::one_line(
-                    ui::text(faces, words.to_owned())
-                        .text_size(px(crate::style::PROSE))
-                        .text_color(theme::muted()),
-                )
-                .w_auto()
-                .min_w(px(0.)),
-            )
-            .child(
-                ui::icon(
-                    if open {
-                        "chevron-down"
-                    } else {
-                        "chevron-right"
-                    },
-                    14.,
-                )
-                .text_color(theme::faint()),
-            )
-            .when_some(tip, |d, tip| d.tooltip(ui::tip(tip)))
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle(&toggle, cx)))
-            .into_any_element()
-    }
-
-    /// Whether `tool` is open: an edit and a command with output
-    /// start open, the rest closed; a click turns either over.
+    /// Whether `tool` is open: collapsed by default in `Normal` / `Thinking`
+    /// unless clicked open, and open by default in `View::Verbose`.
     fn tool_open(&self, session: u64, tool: &Tool) -> bool {
-        let call = &tool.call;
         if !has_body(tool) {
             return false;
         }
-        // A command starts open for what it printed (as text, or only as
-        // its raw result's fields), not for its own lines: a script of
-        // several shows its first until asked.
-        let printed = !tool.output_facts().is_empty()
-            || call.content.iter().any(|c| {
-                matches!(c, ToolCallContent::Content(x) if !text_of(&x.content).trim().is_empty())
-            });
-        let first = match call.kind {
-            ToolKind::Edit => true,
-            ToolKind::Execute => printed,
-            _ => call.status == ToolCallStatus::Failed,
-        };
-        first != self.expanded.contains(&tool_key(session, tool))
+        let default_open = self.settings.view == crate::settings::View::Verbose;
+        default_open != self.expanded.contains(&tool_key(session, tool))
     }
 
-    fn tool(
+    /// A turn's `WorkLog`: `"Worked for %{took}"` / `"Working for %{took}"` +
+    /// `"%{n} steps"` header, with `1px` `BorderSubtle01` left rail holding
+    /// `Thinking`, tool calls, and `SubagentBar`.
+    fn work_log(
         &self,
         faces: &Faces,
         s: &Session,
-        i: usize,
-        tool: &Tool,
+        w: &fold::WorkGroup,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let toggle = fold::turn_key(s.key, w.from);
+        let step_count = w.steps.len();
+        let steps_text = if step_count == 1 {
+            crate::tr("1 step")
+        } else {
+            crate::tr_with("%{n} steps", &[("n", &step_count)])
+        };
+        let heading = if w.live {
+            let secs = s.since.map_or(0, |t| t.elapsed().as_secs());
+            crate::tr_with("Working for %{took}", &[("took", &fmt_elapsed(secs))])
+        } else if let Some(secs) = w.secs {
+            crate::tr_with("Worked for %{took}", &[("took", &fmt_elapsed(secs))])
+        } else {
+            crate::tr("Worked")
+        };
+
+        let header = div()
+            .id(SharedString::from(toggle.clone()))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .py(px(4.))
+            .pr(px(4.))
+            .cursor_pointer()
+            .text_color(theme::role(ColorRole::TextSecondary))
+            .hover(|st| st.text_color(theme::role(ColorRole::TextPrimary)))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle(&toggle, cx)))
+            .child(
+                CarbonGlyph::carbon(if w.open {
+                    CarbonIcon::ChevronDown
+                } else {
+                    CarbonIcon::ChevronRight
+                })
+                .size_length(px(16.))
+                .color(theme::role(ColorRole::IconSecondary)),
+            )
+            .child(div().type_style(TypeStyle::BodyCompact01).child(heading))
+            .when(step_count > 0, |d| {
+                d.child(
+                    div()
+                        .ml(px(8.))
+                        .type_style(TypeStyle::Label01)
+                        .text_color(theme::role(ColorRole::TextHelper))
+                        .child(steps_text),
+                )
+            });
+
+        if !w.open {
+            return header.into_any_element();
+        }
+
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .mt(px(4.))
+            .ml(px(8.))
+            .pl(px(12.))
+            .border_l_1()
+            .border_color(theme::role(ColorRole::BorderSubtle01));
+
+        for &idx in &w.steps {
+            match &s.items[idx] {
+                Item::Thought { text, secs } => {
+                    list = list.child(self.work_thought(s, idx, text, *secs, cx));
+                }
+                Item::Tool(tool) => {
+                    list = list.child(self.work_tool(faces, s, tool, cx));
+                }
+                _ => {}
+            }
+        }
+        if !w.children.is_empty() {
+            list = list.children(self.work_subagents(s, &w.children, cx));
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .child(header)
+            .child(list)
+            .into_any_element()
+    }
+
+    fn work_thought(
+        &self,
+        s: &Session,
+        idx: usize,
+        text: &str,
+        secs: Option<u64>,
         cx: &mut Context<Self>,
     ) -> Div {
+        let key = format!("{}-{idx}", s.key);
+        let default_open = matches!(
+            self.settings.view,
+            crate::settings::View::Thinking | crate::settings::View::Verbose
+        );
+        let open = default_open != self.expanded.contains(&key);
+        let toggle = key.clone();
+        let label = match secs {
+            None => crate::tr("Thinking"),
+            Some(n) => format!("{} {}", crate::tr("Thought for"), fmt_elapsed(n)).into(),
+        };
+        let row = div()
+            .id(SharedString::from(format!("{key}-think-head")))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .min_h(px(32.))
+            .px(px(8.))
+            .cursor_pointer()
+            .text_color(theme::role(ColorRole::TextSecondary))
+            .hover(|st| {
+                st.bg(theme::role(ColorRole::LayerHover01))
+                    .text_color(theme::role(ColorRole::TextPrimary))
+            })
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle(&toggle, cx)))
+            .child(
+                CarbonGlyph::carbon(if open {
+                    CarbonIcon::ChevronDown
+                } else {
+                    CarbonIcon::ChevronRight
+                })
+                .size_length(px(14.))
+                .color(theme::role(ColorRole::IconSecondary)),
+            )
+            .child(
+                CarbonGlyph::carbon(CarbonIcon::Idea)
+                    .size_length(px(16.))
+                    .color(theme::role(ColorRole::IconSecondary)),
+            )
+            .child(div().text_size(px(13.)).line_height(px(18.)).child(label));
+        div().flex().flex_col().child(row).when(open, |d| {
+            d.child(
+                div()
+                    .pl(px(36.))
+                    .pr(px(8.))
+                    .pb(px(8.))
+                    .text_size(px(13.))
+                    .line_height(px(20.))
+                    .italic()
+                    .text_color(theme::role(ColorRole::TextSecondary))
+                    .child(text.to_owned()),
+            )
+        })
+    }
+
+    fn work_subagents(
+        &self,
+        s: &Session,
+        children: &[usize],
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let statuses: Vec<SubagentStatus> = children
+            .iter()
+            .filter_map(|&idx| match &s.items[idx] {
+                Item::Child { id, .. } => Some(
+                    self.sessions
+                        .all
+                        .iter()
+                        .find(|c| c.parent == Some(s.key) && c.meta.id.as_ref() == Some(id))
+                        .map_or(SubagentStatus::Completed, subagent::status),
+                ),
+                _ => None,
+            })
+            .collect();
+        if statuses.is_empty() {
+            return None;
+        }
+        let desk = cx.entity();
+        Some(
+            div().my(px(4.)).child(
+                SubagentBar::new(
+                    SharedString::from(format!("subbar-{}-{}", s.key, children[0])),
+                    statuses,
+                )
+                .texts(
+                    |n| {
+                        if n == 1 {
+                            crate::tr("1 subagent")
+                        } else {
+                            crate::tr_with("%{n} subagents", &[("n", &n)])
+                        }
+                    },
+                    |n| {
+                        if n == 0 {
+                            SharedString::default()
+                        } else {
+                            crate::tr_with("%{n} running", &[("n", &n)])
+                        }
+                    },
+                    crate::tr("View all"),
+                )
+                .on_view_all(move |_, cx| {
+                    desk.update(cx, |this, cx| {
+                        this.open_surface(crate::aside::Surface::Details, cx);
+                    });
+                }),
+            ),
+        )
+    }
+
+    fn work_tool(&self, faces: &Faces, s: &Session, tool: &Tool, cx: &mut Context<Self>) -> Div {
         let call = &tool.call;
         let key = tool_key(s.key, tool);
         let row = row_of(tool, &s.meta.folder);
@@ -2046,74 +2015,123 @@ impl Desk {
             _ => (a, g),
         });
 
-        let object: AnyElement = match row.kind {
-            Object::Command => {
-                command(faces, &first_line(&row.object), crate::style::LABEL).into_any_element()
+        let is_cmd = call.kind == ToolKind::Execute;
+        let cmd_text = if is_cmd {
+            if row.kind == Object::Command {
+                first_line(&row.object)
+            } else {
+                first_line(&tool.command_line())
             }
-            Object::Mono => ui::one_line(
-                ui::mono(faces, row.object.clone())
-                    .text_size(px(crate::style::LABEL))
-                    .text_color(theme::text()),
-            )
-            .w_auto()
-            .min_w(px(0.))
-            .into_any_element(),
-            Object::Link => {
-                ui::one_line(ui::text(faces, row.object.clone()).text_color(theme::link()))
-                    .w_auto()
-                    .min_w(px(0.))
-                    .into_any_element()
-            }
-            Object::Plain => {
-                // A command's own title of several lines shows its first.
-                let said = if call.kind == ToolKind::Execute {
-                    first_line(&row.object)
-                } else {
-                    row.object.clone()
-                };
-                ui::one_line(ui::text(faces, said).text_color(theme::text()))
-                    .w_auto()
-                    .min_w(px(0.))
-                    .into_any_element()
-            }
-        };
-        let mark: AnyElement = if running {
-            div().mx(px(2.)).child(ui::live_dot()).into_any_element()
         } else {
-            icon(row.icon)
-                .when(failed, |i| i.text_color(theme::coral()))
+            String::new()
+        };
+        let target: AnyElement = if is_cmd {
+            div()
+                .flex()
+                .flex_1()
+                .min_w(px(0.))
+                .items_center()
+                .gap(px(6.))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .font_family(faces.mono.clone())
+                .text_size(px(13.))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(theme::role(ColorRole::TextHelper))
+                        .child("$"),
+                )
+                .child(
+                    div()
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_color(theme::role(if failed {
+                            ColorRole::TextError
+                        } else {
+                            ColorRole::TextPrimary
+                        }))
+                        .child(cmd_text.clone()),
+                )
                 .into_any_element()
-        };
-        let tail: Option<AnyElement> = if running {
-            tool.running()
-                .map(|t| right_in(faces, when::took(t), theme::accent()).into_any_element())
-        } else if failed {
-            Some(right_in(faces, crate::tr("failed"), theme::coral()).into_any_element())
-        } else if call.kind == ToolKind::Execute {
-            tool.took_said()
-                .map(|t| right(faces, when::took(t)).into_any_element())
         } else {
-            None
+            let text_color = theme::role(if failed {
+                ColorRole::TextError
+            } else {
+                ColorRole::TextPrimary
+            });
+            match row.kind {
+                Object::Mono => div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .truncate()
+                    .font_family(faces.mono.clone())
+                    .text_size(px(12.))
+                    .text_color(text_color)
+                    .child(row.object.clone())
+                    .into_any_element(),
+                Object::Link => div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .truncate()
+                    .text_size(px(13.))
+                    .text_color(theme::role(ColorRole::LinkPrimary))
+                    .child(row.object.clone())
+                    .into_any_element(),
+                _ => div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .truncate()
+                    .text_size(px(13.))
+                    .text_color(text_color)
+                    .child(row.object.clone())
+                    .into_any_element(),
+            }
         };
 
-        // An edit opens its file's diff in the column beside, as it stands.
+        let chevron: AnyElement = if has_body(tool) {
+            CarbonGlyph::carbon(if open {
+                CarbonIcon::ChevronDown
+            } else {
+                CarbonIcon::ChevronRight
+            })
+            .size_length(px(14.))
+            .color(theme::role(ColorRole::IconSecondary))
+            .into_any_element()
+        } else {
+            div().w(px(14.)).flex_none().into_any_element()
+        };
+
+        let icon_el: AnyElement = if running {
+            Spin::new(SharedString::from(format!("{key}-spin"))).into_any_element()
+        } else {
+            CarbonGlyph::carbon(tool_kind_icon(call.kind))
+                .size_length(px(16.))
+                .color(theme::role(if failed {
+                    ColorRole::SupportError
+                } else {
+                    ColorRole::IconSecondary
+                }))
+                .into_any_element()
+        };
+
+        let duration_text: Option<String> = if running {
+            tool.running().map(|d| fmt_elapsed(d.as_secs()))
+        } else {
+            tool.took_said().map(|d| fmt_elapsed(d.as_secs()))
+        };
+        let exit_badge = (!running && is_cmd)
+            .then(|| command_exit_code(call))
+            .flatten()
+            .map(|code| {
+                let (label, variant) = exit_tag(code);
+                Badge::new(label).size(BadgeSize::Sm).variant(variant)
+            });
+
         let diff_of = call.content.iter().find_map(|c| match c {
             ToolCallContent::Diff(d) => Some(d.path.clone()),
             _ => None,
         });
-        let open_diff = diff_of.clone().filter(|_| !running).map(|_| {
-            ui::button(
-                SharedString::from(format!("{key}-open-diff")),
-                crate::tr("Show in diff"),
-                ui::Weight::Quiet,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                this.show_changes(crate::git::Scope::Call(i), cx);
-            }))
-        });
-        // On hover, at its end: a command copied, or run again in a
-        // terminal of yours; an edited file opened in your editor.
         let group = SharedString::from(format!("{key}-call"));
         let mut handy = div()
             .flex()
@@ -2121,81 +2139,122 @@ impl Desk {
             .gap(px(2.))
             .invisible()
             .group_hover(group.clone(), Styled::visible);
-        if call.kind == ToolKind::Execute && !running {
+        if is_cmd && !running {
             let (copy, again) = (tool.command_line(), tool.command_line());
             handy = handy
                 .child(
-                    Self::under(&key, "copy-cmd", "copy", crate::tr("Copy the command")).on_click(
-                        move |_, _, cx| {
-                            cx.stop_propagation();
-                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone()));
-                        },
-                    ),
+                    CarbonButton::new(
+                        SharedString::from(format!("{key}-copy-cmd")),
+                        crate::tr("Copy the command"),
+                    )
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Sm)
+                    .icon(CarbonIcon::Copy)
+                    .icon_only(true)
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone()));
+                    }),
                 )
                 .child(
-                    Self::under(
-                        &key,
-                        "again",
-                        "play",
+                    CarbonButton::new(
+                        SharedString::from(format!("{key}-again")),
                         crate::tr("Run it in a terminal of yours"),
                     )
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Sm)
+                    .icon(CarbonIcon::Play)
+                    .icon_only(true)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         this.open_terminal(Some(&again), window, cx);
                     })),
                 );
         }
-        if let Some(path) = diff_of.clone().filter(|_| !running) {
+        if let Some(path) = diff_of.filter(|_| !running) {
             handy = handy.child(
-                Self::under(&key, "editor", "file", crate::tr("Open in your editor")).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.open_named(&path.display().to_string());
-                    }),
-                ),
+                CarbonButton::new(
+                    SharedString::from(format!("{key}-editor")),
+                    crate::tr("Open in your editor"),
+                )
+                .variant(ButtonVariant::Ghost)
+                .size(ButtonSize::Sm)
+                .icon(CarbonIcon::Document)
+                .icon_only(true)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.open_named(&path.display().to_string());
+                })),
             );
         }
+
         let toggle = key.clone();
-        // A command of several lines shows its first; the whole of it on
-        // hover, and opened.
         let whole = whole_command(call);
-        let mut line = step()
+        let mut line = div()
             .id(SharedString::from(format!("{key}-row")))
             .group(group)
-            .when_some(whole.clone(), |d, whole| d.tooltip(ui::tip(whole)))
-            .child(mark)
-            .children(row.verb.map(|said| {
-                verb(faces, crate::tr(said)).when(running, |d| d.text_color(theme::accent()))
-            }))
-            .child(object)
-            .when(added + gone > 0 && call.kind != ToolKind::Execute, |d| {
-                d.child(ui::counts(faces, added, gone, crate::style::CAPTION).gap(px(8.)))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .min_h(px(32.))
+            .px(px(8.))
+            .text_size(px(13.))
+            .line_height(px(18.))
+            .when_some(whole.clone(), |d, w| d.tooltip(ui::tip(w)))
+            .child(chevron)
+            .child(icon_el)
+            .when(!is_cmd, |d| {
+                d.children(row.verb.map(|said| {
+                    div()
+                        .flex_none()
+                        .text_color(theme::role(if failed {
+                            ColorRole::TextError
+                        } else {
+                            ColorRole::TextSecondary
+                        }))
+                        .child(crate::tr(said))
+                }))
             })
-            // What is said at the right (how long, failed) takes the room
-            // left and ends at the row's end, so that every row's lines up.
-            .child(tail.unwrap_or_else(|| div().flex_1().into_any_element()))
-            .children(open_diff)
+            .child(target)
+            .when(added + gone > 0 && !is_cmd, |d| {
+                d.child(ui::counts(faces, added, gone, 12.).gap(px(6.)))
+            })
+            .when_some(duration_text.clone(), |d, t| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .type_style(TypeStyle::Label01)
+                        .text_color(theme::role(ColorRole::TextHelper))
+                        .child(t),
+                )
+            })
+            .children(exit_badge)
+            .when(failed && !is_cmd, |d| {
+                d.child(
+                    CarbonGlyph::carbon(CarbonIcon::ErrorFilled)
+                        .size_length(px(14.))
+                        .color(theme::role(ColorRole::SupportError)),
+                )
+            })
             .child(handy);
+
         if has_body(tool) {
             line = line
                 .cursor_pointer()
+                .hover(|st| st.bg(theme::role(ColorRole::LayerHover01)))
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle(&toggle, cx)));
-            if !open {
-                line = line.hover(|st| st.bg(theme::hover()));
-            }
         }
         if !open {
             return div().child(line);
         }
 
-        // Opened, a call is its line and under it what it did, on the
-        // well's ground: one surface, not a box round a box.
         let mut body = div()
             .flex()
             .flex_col()
             .gap(px(6.))
+            .pb(px(6.))
             .child(line)
-            .children(whole.map(|whole| well(faces).child(whole)));
+            .children(whole.map(|w| well(faces).child(w)));
         let mut diff_n = 0;
         for (j, c) in call.content.iter().enumerate() {
             match c {
@@ -2217,20 +2276,18 @@ impl Desk {
                         continue;
                     }
                     let call_id = call.tool_call_id.clone();
-                    let show_all = u0ui::components::Button::new(
+                    let show_all = CarbonButton::new(
                         SharedString::from(format!("{key}-{j}-show-all")),
                         crate::tr("Show all"),
                     )
-                    .variant(u0ui::components::ButtonVariant::Ghost)
-                    .size(u0ui::components::ButtonSize::Sm)
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Sm)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.open_surface(crate::aside::Surface::Output(call_id.clone()), cx);
                     }))
                     .into_any_element();
                     if is_markdown(call, &x.content, &text) {
-                        // At most `MOST` lines laid out, as printed output
-                        // is: the rest in the column beside.
                         let lines: Vec<&str> = text.lines().collect();
                         let (shown, left) = output::capped(&lines);
                         body = body.child(
@@ -2249,12 +2306,39 @@ impl Desk {
                                     d.child(output::left_out(faces, left, Some(show_all)))
                                 }),
                         );
+                    } else if output::lines(output::unfenced(&text)).len() > output::MOST {
+                        let code = (!running && is_cmd)
+                            .then(|| command_exit_code(call))
+                            .flatten();
+                        let header_label = if is_cmd {
+                            cmd_text.clone()
+                        } else {
+                            call.title.trim().to_owned()
+                        };
+                        body = body.child(output::long_output_card(
+                            faces,
+                            &header_label,
+                            code,
+                            duration_text.as_deref(),
+                            &text,
+                            show_all,
+                        ));
                     } else {
-                        body = body.child(well(faces).child(output::printed_with(
+                        let expand_key = format!("{key}-all");
+                        let all = self.expanded.contains(&expand_key);
+                        let desk_toggle = cx.entity();
+                        let toggle_id = SharedString::from(format!("{key}-{j}-expand"));
+                        body = body.child(well(faces).child(output::printed_toggle(
                             faces,
                             &text,
-                            self.expanded.contains(&format!("{key}-all")),
+                            all,
                             Some(show_all),
+                            Some((
+                                toggle_id,
+                                Box::new(move |_, cx| {
+                                    desk_toggle.update(cx, |this, cx| this.toggle(&expand_key, cx));
+                                }),
+                            )),
                         )));
                     }
                 }
@@ -2348,26 +2432,6 @@ fn has_body(tool: &Tool) -> bool {
             ToolCallContent::Content(x) => !text_of(&x.content).trim().is_empty(),
             _ => false,
         })
-}
-
-/// What you said, in its bubble (the thread's, a side chat's), its words
-/// selectable under `id`.
-pub(crate) fn you_said(faces: &Faces, id: impl Into<SharedString>, text: String) -> Bubble {
-    Bubble::new()
-        .alignment(MessageAlignment::End)
-        .with_variant(BubbleVariant::Secondary)
-        .content(
-            BubbleContent::new()
-                .font_family(faces.ui.clone())
-                .text_color(theme::text())
-                .bg(theme::bubble())
-                .px(px(16.))
-                .py(px(12.))
-                .rounded(px(BUBBLE_RADIUS))
-                .text_size(px(crate::style::BODY))
-                .line_height(px(21.)),
-        )
-        .child(gpui::base::SelectableText::new(id.into(), text))
 }
 
 #[cfg(test)]

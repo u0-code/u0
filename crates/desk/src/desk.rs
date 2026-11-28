@@ -130,8 +130,6 @@ pub enum Popup {
     /// The branch the session's branch is compared with.
     Compare,
     Repository,
-    /// How to take a session back to one of your messages: by key and item.
-    Rewind(u64, usize),
     /// How the sidebar sorts threads and projects.
     SidebarSort,
     /// What the right column can open as a tab.

@@ -287,10 +287,10 @@ impl Desk {
             for (ix, line) in lines.iter().enumerate() {
                 let before = ix.checked_sub(1).and_then(|p| lines.get(p));
                 let last = ix + 1 == lines.len();
-                items = items.child(self.render_line(faces, s, line, before, last, col, cx));
+                items = items.child(self.render_line(faces, s, line, before, last, col, None, cx));
             }
         }
-        let agent_name = self.name_of(&s.meta.agent);
+        let agent_name = self.short_name_of(&s.meta.agent);
         let draft = if s.meta.unsent.trim().is_empty() {
             crate::tr_with("Reply to %{name}…", &[("name", &agent_name)]).to_string()
         } else {

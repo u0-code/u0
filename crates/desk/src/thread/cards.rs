@@ -7,11 +7,15 @@ use gpui::{Context, Div, SharedString, div, prelude::*, px};
 use u0ui::{
     components::button::{Button as CarbonButton, ButtonSize, ButtonVariant},
     icons::CarbonIcon,
-    t3::timeline::{ThreadBannerKind, ThreadErrorBanner},
+    t3::{
+        Spin,
+        timeline::{ThreadBannerKind, ThreadErrorBanner},
+    },
+    tokens::{ColorRole, TypeStyle},
+    typography::TypeStyled as _,
     u0::thread::{NoteKind, NoteLine},
 };
 
-use super::{step, verb};
 use crate::{
     desk::Desk,
     fonts::Faces,
@@ -110,7 +114,7 @@ impl Desk {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         use agent_client_protocol::v1::schema::SessionConfigOptionCategory;
-        use u0ui::t3::timeline::{AssistantMessage, AssistantMessageTexts};
+        use u0ui::t3::timeline::AssistantMessage;
         let end = s.items[you + 1..]
             .iter()
             .position(|x| matches!(x, Item::You(_) | Item::Told(_)))
@@ -123,18 +127,15 @@ impl Desk {
             Item::Agent(text) => Some((k, text.clone())),
             _ => None,
         });
-        let mut who = self.name_of(&s.meta.agent);
+        let mut who = self.short_name_of(&s.meta.agent);
         if let Some(model) = Self::option_name(s, &SessionConfigOptionCategory::Model) {
             who = format!("{who} · {model}");
         }
-        let mut head = AssistantMessage::new(SharedString::from(format!("said-{}-{you}", s.key)))
+        let head_id = format!("said-{}-{you}", s.key);
+        let group = SharedString::from(format!("{head_id}-group"));
+        let mut head = AssistantMessage::new(SharedString::from(head_id.clone()))
             .mark(ui::mark(faces, &self.mark_of(&s.meta.agent), 16.))
-            .model(who)
-            .texts(AssistantMessageTexts {
-                copy: crate::tr("Copy"),
-                reply: crate::tr("Quote in your reply"),
-                fork: crate::tr("Branch off after this"),
-            });
+            .model(who);
         if let Some(secs) = secs {
             head = head.elapsed(secs);
         }
@@ -145,6 +146,17 @@ impl Desk {
                 self.settings.twelve,
             ));
         }
+        let mut actions = div()
+            .absolute()
+            .top_0()
+            .right_0()
+            .h(px(24.))
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .bg(theme::role(u0ui::tokens::ColorRole::Background))
+            .invisible()
+            .group_hover(group.clone(), gpui::Styled::visible);
         if let Some((at, text)) = answer {
             let key = s.key;
             let idle = matches!(
@@ -152,23 +164,46 @@ impl Desk {
                 crate::session::State::Idle | crate::session::State::Closed
             );
             let (copy, quoted) = (text.clone(), text);
-            head = head.on_copy(move |_, cx| {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone()));
-            });
-            let desk = cx.entity();
-            head = head.on_reply(move |window, cx| {
-                desk.update(cx, |this, cx| {
-                    this.quote(&quoted, Some((key, at)), window, cx);
-                });
-            });
+            actions = actions
+                .child(copy_button(
+                    SharedString::from(format!("{head_id}-copy")),
+                    copy,
+                ))
+                .child(
+                    CarbonButton::new(
+                        SharedString::from(format!("{head_id}-reply")),
+                        crate::tr("Quote in your reply"),
+                    )
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Sm)
+                    .icon(CarbonIcon::Reply)
+                    .icon_only(true)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.quote(&quoted, Some((key, at)), window, cx);
+                    })),
+                );
             if idle && s.through(at).is_some() && self.can_fork(s) {
-                let desk = cx.entity();
-                head = head.on_fork(move |_, cx| {
-                    desk.update(cx, |this, cx| this.fork_after(key, at, cx));
-                });
+                actions = actions.child(
+                    CarbonButton::new(
+                        SharedString::from(format!("{head_id}-fork")),
+                        crate::tr("Branch off after this"),
+                    )
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Sm)
+                    .icon(CarbonIcon::Fork)
+                    .icon_only(true)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.fork_after(key, at, cx);
+                    })),
+                );
             }
         }
-        div().px(px(10.)).child(head)
+        div()
+            .relative()
+            .w_full()
+            .group(group)
+            .child(head)
+            .child(actions)
     }
 
     fn handoff_buttons(
@@ -415,10 +450,17 @@ impl Desk {
         let mut buttons = div().flex().flex_wrap().gap(px(6.));
         if busy {
             buttons = buttons.child(
-                step().px(px(0.)).child(ui::live_dot()).child(
-                    verb(faces, crate::tr("Waiting for the sign-in to finish"))
-                        .text_color(theme::accent()),
-                ),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(Spin::new("signing-in").color(theme::role(ColorRole::Interactive)))
+                    .child(
+                        div()
+                            .type_style(TypeStyle::BodyCompact01)
+                            .text_color(theme::role(ColorRole::TextSecondary))
+                            .child(crate::tr("Waiting for the sign-in to finish")),
+                    ),
             );
         } else {
             let host = s.host;

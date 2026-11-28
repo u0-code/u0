@@ -787,16 +787,6 @@ impl Desk {
         }
     }
 
-    /// Branch the session `key` off before your message at `item` of its
-    /// thread: a new session with what was said up to it, and the message
-    /// in the composer to say another way.
-    pub fn fork_at(&mut self, key: u64, item: usize, cx: &mut Context<Self>) {
-        let last = self.sessions.at(key).and_then(|s| s.fork_point(item));
-        if let Some(last) = last {
-            self.branch(key, Some((item, last)), cx);
-        }
-    }
-
     /// Branch the session `key` off after the agent's message at `item`:
     /// a new session with what was said through it.
     pub fn fork_after(&mut self, key: u64, item: usize, cx: &mut Context<Self>) {

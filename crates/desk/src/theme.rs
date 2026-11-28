@@ -157,11 +157,6 @@ pub fn panel() -> Hsla {
     role(ColorRole::Layer01)
 }
 
-/// User message bubble (`chat-bubble-user`).
-pub fn bubble() -> Hsla {
-    role(ColorRole::ChatBubbleUser)
-}
-
 /// Nested surface on `layer-01` (`layer-02`).
 pub fn panel2() -> Hsla {
     role(ColorRole::Layer02)
