@@ -68,8 +68,8 @@ u0 把设置保存在其主目录（`~/.u0`，或 `U0_HOME`）中的 `settings.j
 | `settle_days` | 天数或 `null` | `7` | 闲置这么久的线程会被标为完成。`null`：从不。**线程 › 完成与归档**。 |
 | `settle_merged` | bool | `true` | 拉取请求已合并或已关闭的线程会被标为完成。 |
 | `keep_with_pr` | bool | `false` | 拥有未关闭拉取请求的线程永远不会被标为完成，无论闲置多久。 |
-| `snoozes` | 字符串列表 | `["1h", "tomorrow", "next week"]` | 优先提供的稍后提醒选项，每项的写法与你在 **自定义…** 中输入的一样。 |
-| `resume_at_reset` | bool | `true` | 因智能体用量限制而中止的一轮，会在限制重置时自动继续（前提是智能体说明了重置时间）。**线程 › 稍后提醒与限额**。 |
+| `snoozes` | 字符串列表 | `["1h", "tomorrow", "next week"]` | 优先提供的稍后提醒选项，每项的写法与你在 **自定义…** 中输入的一样。属于本应用。**通用 › 侧边栏 › 稍后提醒**。 |
+| `resume_at_reset` | bool | `true` | 因智能体用量限制而中止的一轮，会在限制重置时自动继续（前提是智能体说明了重置时间）。**线程 › 用量限额**。 |
 | `sort` | `"used"`、`"updated"`、`"begun"`、`"name"` | `"used"` | 侧边栏如何排列项目内的线程：按你的最后一条消息、按任何活动、按开始时间，或按名称。**通用 › 侧边栏 › 线程顺序**。 |
 | `project_grouping` | `"by_project"`、`"by_machine"`、`"flat"` | `"by_project"` | 侧边栏如何对线程分组。 |
 | `project_order` | `"manual"`、`"activity"`、`"name"` | `"manual"` | 侧边栏如何排列项目，置顶的在前：按你在 **项目** 中拖动的顺序（`folders` 的顺序）、按其线程的最近动态，或按名称。**通用 › 侧边栏 › 项目顺序**。 |
@@ -81,7 +81,7 @@ u0 把设置保存在其主目录（`~/.u0`，或 `U0_HOME`）中的 `settings.j
 | `default_modes` | 映射：智能体 ID → 模式 ID | `{}` | 项目中没有上次所选时，各智能体的新线程开始时使用的模式。**新线程 › 任何地方 › 模式**。 |
 | `ask_before_push` | bool | `true` | 在线程中执行 `git push` 前询问确认。 |
 | `streaming` | bool | `true` | 流式显示智能体回复。 |
-| `archive_after` | 天数或 `null` | `30` | 线程标为完成多少天后自动归档；置顶的线程和正在显示的线程除外。`null`：从不。**线程 › 已完成的线程归档于**。 |
+| `archive_after` | 天数或 `null` | `30` | 线程标为完成多少天后自动归档；置顶的线程和正在显示的线程（包括分屏中的任一侧）除外，在那之前一周以上就已完成的线程也除外，所以打开这项不会把很久以前完成的线程一次归档。`null`：从不。**线程 › 已完成的线程归档于**。 |
 | `snooze_until_reset` | bool | `true` | 遇到用量限制时提供“稍后提醒至限制重置”。 |
 | `views` | `{name, kind, state, part, search}` 列表 | `[]` | 拉取请求和议题页面中保存的视图。`kind` 为 `"Pr"` 或 `"Issue"`。 |
 
@@ -99,7 +99,7 @@ u0 把设置保存在其主目录（`~/.u0`，或 `U0_HOME`）中的 `settings.j
 | `uncredit` | bool | `false` | 从压缩（squash）后的提交信息中去掉智能体的 `Co-authored-by` 行和署名脚注。**源代码管理与问题**。 |
 | `worktree_from` | `"origin_default"`、`"local_main"`、`"current_branch"` | `"origin_default"` | 线程未指定分支时新工作树的起点：远程默认分支（先获取）、同名的本地分支，或 `HEAD`。**工作树 › 新工作树起始于**。 |
 | `branch_template` | 字符串 | `"{type}/{thread}"` | 新工作树的分支命名模板。 |
-| `copy_untracked` | 字符串 | `".env, .env.local"` | 你的未跟踪文件，用逗号分隔，从你的检出复制到每个新工作树。**工作树 › 复制未跟踪的文件**。 |
+| `copy_untracked` | 字符串 | `""` | 你的未跟踪文件，用逗号分隔，每个都从仓库顶层算起（`.env, .env.local`），从你的检出复制到每个新工作树；它们可能含有机密。含 `..` 的名字、绝对路径或指向仓库外的链接会略过。**工作树 › 复制未跟踪的文件**。 |
 | `worktree_cleanup` | `"when_archived"`、`"when_merged"`、`"never"` | `"when_archived"` | 已完成工作树的清理时机。 |
 | `keep_dirty_worktrees` | bool | `true` | 清理工作树时跳过仍有未提交改动的工作树。 |
 | `auto_pull` | bool | `false` | 启动和获取时自动拉取干净的默认分支。 |

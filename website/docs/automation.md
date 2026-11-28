@@ -111,8 +111,8 @@ and no task runs or is saved until it is fixed or moved away.
 When an agent stops a turn because a usage limit was reached and says
 when the limit resets, u0 schedules the turn to go on then: a one-time
 task that says "Continue" in the same thread. The error card says when it
-goes on, with **Don't go on** to cancel it. Turn this off with **General ›
-In the background › Go on when a limit resets** (`resume_at_reset`).
+goes on, with **Don't go on** to cancel it. Turn this off with **Threads ›
+Usage limits › Go on when a limit resets** (`resume_at_reset`).
 
 This covers turns you started from the window. Turns run by a task or a
 workflow are not resumed this way.

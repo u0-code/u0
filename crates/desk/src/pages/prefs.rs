@@ -74,6 +74,7 @@ impl Desk {
                     "language",
                     "twelve",
                     "merge",
+                    "snoozes",
                     "fetch_every",
                     "check_agents",
                     "confirm",
@@ -137,6 +138,29 @@ impl Desk {
                             scoped,
                             cx,
                         ),
+                {
+                    let desk_reset = cx.entity();
+                    let def_snoozes = defaults.snoozes.clone();
+                    let changed = self.settings.snoozes != def_snoozes;
+                    self.srow(
+                        "snoozes",
+                        crate::tr("Snooze for"),
+                        crate::tr("Comma-separated, as typed in Custom…: 1h, 5pm, tomorrow."),
+                    )
+                    .disabled(scoped)
+                    .modified(changed, move |window, cx| {
+                        let joined = def_snoozes.join(", ");
+                        desk_reset.update(cx, |this, cx| {
+                            this.settings.snoozes.clone_from(&def_snoozes);
+                            this.pages
+                                .snoozes
+                                .update(cx, |i, cx| i.set_value(joined, window, cx));
+                            this.save_settings();
+                            cx.notify();
+                        });
+                    })
+                    .text_input(&self.pages.snoozes, faces, false)
+                },
                         ],
                     )
                     .description(crate::tr("How projects and threads are ordered.")),

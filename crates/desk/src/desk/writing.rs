@@ -199,7 +199,7 @@ impl Desk {
                 let Some(wt) = s.meta.worktree.as_ref() else {
                     return;
                 };
-                let prefix = &self.settings_on(s.host).branch_prefix;
+                let prefix = self.branch_prefix(s);
                 let name = if semantic {
                     text
                 } else {

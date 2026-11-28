@@ -223,13 +223,14 @@ impl Desk {
     /// Take away the worktree `wt`, which the session `key` works in (and
     /// any others in it): as Remove does in that session's details.
     pub fn remove_checkout(&mut self, wt: crate::git::Worktree, key: u64) {
-        let Some(host) = self.sessions.at(key).map(|s| s.host) else {
+        let Some((host, prefix)) = (self.sessions.at(key)).map(|s| (s.host, self.branch_prefix(s)))
+        else {
             return;
         };
         let call = crate::proto::Call::Git {
             dir: wt.repo.clone(),
             action: crate::repo::GitAction::RemoveWorktree(wt),
-            prefix: self.settings_on(host).branch_prefix.clone(),
+            prefix,
             left_out: Vec::new(),
             key,
         };

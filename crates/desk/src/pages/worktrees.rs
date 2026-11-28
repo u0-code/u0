@@ -2,7 +2,10 @@
 //! worktree is made, what its branch begins with and starts from, what it
 //! is given of your checkout, and when it is taken away.
 
-use gpui::{AnyElement, Context, Div, IntoElement as _, ParentElement as _, Styled as _, div, px};
+use gpui::{
+    AnyElement, Context, Div, IntoElement as _, ParentElement as _, Styled as _, div,
+    prelude::FluentBuilder as _, px,
+};
 
 use gpui::Entity;
 use gpui::component::input::InputState;
@@ -68,7 +71,7 @@ impl Desk {
                     self.text_srow(
                         "copy_untracked",
                         "Copy untracked files",
-                        "From your checkout into each new worktree, commas between.",
+                        "Copied from your checkout into each new worktree. They may hold secrets.",
                         |p| &p.copy_untracked,
                         |s| &mut s.copy_untracked,
                         faces,
@@ -127,8 +130,8 @@ impl Desk {
         )
     }
 
-    /// A setting written in a field, saved as it is typed, reset to its
-    /// default; set everywhere, never for a project alone.
+    /// A setting of the machine the page is of, written in a field, saved
+    /// as it is typed, reset to its default; set for every project there.
     #[allow(
         clippy::too_many_arguments,
         reason = "a text setting row binds its key, copy, field and the setting it writes"
@@ -151,25 +154,25 @@ impl Desk {
             .modified(changed, move |window, cx| {
                 let default = default.clone();
                 desk.update(cx, |this, cx| {
-                    default.clone_into(of(&mut this.settings));
+                    default.clone_into(of(this.edited_mut()));
                     field(&this.pages)
                         .clone()
                         .update(cx, |i, cx| i.set_value(default, window, cx));
-                    this.save_settings();
+                    this.save_edited();
                     cx.notify();
                 });
             })
             .text_input(field(&self.pages), faces, true)
     }
 
-    /// Where new worktrees are made: u0's own folder, or one chosen.
+    /// Where new worktrees are made on the machine the page is of: u0's
+    /// own folder, or one chosen; chosen in a folder of this Mac's only,
+    /// where its picker shows.
     fn worktree_location_srow(&self, scoped: bool, cx: &mut Context<Self>) -> SRow {
-        let folder = &self.worktree_folders(Host::HERE)[0];
-        let missing_err = self
-            .settings
-            .worktrees
-            .as_ref()
-            .filter(|p| !p.exists())
+        let here = self.pages.on == Host::HERE;
+        let folder = &self.worktree_folders(self.pages.on)[0];
+        let missing_err = (self.edited().worktrees.as_ref())
+            .filter(|p| here && !p.exists())
             .map(|p| {
                 crate::tr_with(
                     "That folder is not there: %{folder}",
@@ -187,7 +190,10 @@ impl Desk {
             )
             .disabled(scoped)
             .error(missing_err);
-        if self.settings.worktrees.is_none() {
+        if !here && self.edited().worktrees.is_none() {
+            return row;
+        }
+        if self.edited().worktrees.is_none() {
             let desk_choose = cx.entity();
             row.button(
                 crate::tr("Choose…"),
@@ -197,8 +203,8 @@ impl Desk {
                         Desk::ask_folder(
                             &crate::tr("Make worktrees here"),
                             |d, f| {
-                                d.settings.worktrees = Some(f);
-                                d.save_settings();
+                                d.edited_mut().worktrees = Some(f);
+                                d.save_edited();
                             },
                             cx,
                         );
@@ -218,29 +224,31 @@ impl Desk {
                         .size(ButtonSize::Sm)
                         .on_click(move |_, _, cx| {
                             desk_own.update(cx, |this, cx| {
-                                this.settings.worktrees = None;
-                                this.save_settings();
+                                this.edited_mut().worktrees = None;
+                                this.save_edited();
                                 cx.notify();
                             });
                         }),
                 )
-                .child(
-                    CarbonButton::new("worktrees-choose", crate::tr("Choose…"))
-                        .variant(ButtonVariant::Tertiary)
-                        .size(ButtonSize::Sm)
-                        .on_click(move |_, _, cx| {
-                            desk_choose.update(cx, |_, cx| {
-                                Desk::ask_folder(
-                                    &crate::tr("Make worktrees here"),
-                                    |d, f| {
-                                        d.settings.worktrees = Some(f);
-                                        d.save_settings();
-                                    },
-                                    cx,
-                                );
-                            });
-                        }),
-                );
+                .when(here, |d| {
+                    d.child(
+                        CarbonButton::new("worktrees-choose", crate::tr("Choose…"))
+                            .variant(ButtonVariant::Tertiary)
+                            .size(ButtonSize::Sm)
+                            .on_click(move |_, _, cx| {
+                                desk_choose.update(cx, |_, cx| {
+                                    Desk::ask_folder(
+                                        &crate::tr("Make worktrees here"),
+                                        |d, f| {
+                                            d.edited_mut().worktrees = Some(f);
+                                            d.save_edited();
+                                        },
+                                        cx,
+                                    );
+                                });
+                            }),
+                    )
+                });
             row.control(controls)
         }
     }

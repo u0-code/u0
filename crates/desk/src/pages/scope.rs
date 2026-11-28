@@ -236,4 +236,80 @@ impl Desk {
             row.select(translated, &now, apply)
         }
     }
+
+    /// A setting of the server the page is of, set for the whole machine:
+    /// never for a project, whatever another page chose.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "a setting row binds its key, copy, choices, getter and setter"
+    )]
+    pub(super) fn machine_srow<T: Copy + PartialEq + 'static, const N: usize>(
+        &self,
+        id: &'static str,
+        title: &'static str,
+        about: &'static str,
+        choices: [(&'static str, T); N],
+        get: fn(&Settings) -> T,
+        set: fn(&mut Settings, T),
+        cx: &mut Context<Self>,
+    ) -> SRow {
+        let now = get(self.edited());
+        let default = get(&Settings::default());
+        let desk_set = cx.entity();
+        let desk_reset = cx.entity();
+        let choices = choices.map(|(l, v)| (crate::tr(l), v));
+        let row = self.srow(id, crate::tr(title), crate::tr(about)).modified(
+            now != default,
+            move |_, cx| {
+                desk_reset.update(cx, |this, cx| {
+                    set(this.edited_mut(), default);
+                    this.save_edited();
+                    cx.notify();
+                });
+            },
+        );
+        let picked = move |v: T, _: &mut gpui::Window, cx: &mut gpui::App| {
+            desk_set.update(cx, |this, cx| {
+                set(this.edited_mut(), v);
+                this.save_edited();
+                cx.notify();
+            });
+        };
+        if N > 3 {
+            row.select(choices, &now, picked)
+        } else {
+            row.segmented(choices, now, picked)
+        }
+    }
+
+    /// As `machine_srow`, a setting that is on or off.
+    pub(super) fn machine_switch(
+        &self,
+        id: &'static str,
+        title: &'static str,
+        about: &'static str,
+        get: fn(&Settings) -> bool,
+        set: fn(&mut Settings, bool),
+        cx: &mut Context<Self>,
+    ) -> SRow {
+        let now = get(self.edited());
+        let default = get(&Settings::default());
+        let desk_set = cx.entity();
+        let desk_reset = cx.entity();
+        self.srow(id, crate::tr(title), crate::tr(about))
+            .modified(now != default, move |_, cx| {
+                desk_reset.update(cx, |this, cx| {
+                    set(this.edited_mut(), default);
+                    this.save_edited();
+                    cx.notify();
+                });
+            })
+            .switch(now, move |on, _, cx| {
+                desk_set.update(cx, |this, cx| {
+                    set(this.edited_mut(), on);
+                    this.save_edited();
+                    cx.notify();
+                });
+            })
+    }
 }

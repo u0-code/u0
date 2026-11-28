@@ -303,7 +303,7 @@ impl Desk {
     fn branch_action(&mut self, action: crate::repo::GitAction, cx: &mut Context<Self>) {
         self.popup = super::Popup::Closed;
         let Some(s) = self.session() else { return };
-        let (host, key) = (s.host, s.key);
+        let (host, key, prefix) = (s.host, s.key, self.branch_prefix(s));
         let Some(dir) = s.git_dir() else { return };
         let busy = self.sessions.all.iter().any(|o| {
             o.host == host
@@ -322,7 +322,7 @@ impl Desk {
         let call = Call::Git {
             dir,
             action,
-            prefix: self.settings_on(host).branch_prefix.clone(),
+            prefix,
             left_out: Vec::new(),
             key,
         };

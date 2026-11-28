@@ -206,8 +206,8 @@ impl Pages {
                     .read(cx)
                     .value()
                     .trim()
-                    .clone_into(&mut this.settings.branch_prefix);
-                this.save_settings();
+                    .clone_into(&mut this.edited_mut().branch_prefix);
+                this.save_edited();
             }
         })
         .detach();
@@ -222,8 +222,8 @@ impl Pages {
                     .read(cx)
                     .value()
                     .trim()
-                    .clone_into(&mut this.settings.copy_untracked);
-                this.save_settings();
+                    .clone_into(&mut this.edited_mut().copy_untracked);
+                this.save_edited();
             }
         })
         .detach();

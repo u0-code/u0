@@ -1045,9 +1045,9 @@ impl Desk {
     /// Settle what has been left as many days as its server's settings
     /// say, unless it is pinned or settled, or has a pull request open and
     /// they say to keep those; and archive what has been settled as many
-    /// days as they say after (`archive_after`), unless it is pinned or on
-    /// screen. The sessions settled so come back, for what runs as they
-    /// settle.
+    /// days as they say after (`archive_after`, `archive_due`), unless it
+    /// is pinned or shown, in either pane of a split. The sessions settled
+    /// so come back, for what runs as they settle.
     pub(crate) fn settle_idle(&mut self) -> Vec<u64> {
         let rules: Vec<(crate::hub::Host, Option<u32>, bool, Option<u32>)> = (self.machines.iter())
             .map(|m| {
@@ -1058,6 +1058,7 @@ impl Desk {
         let now = SystemTime::now();
         let mut settled = Vec::new();
         let mut archived = Vec::new();
+        let shown = [self.current, self.split.map(|s| s.other)];
         for s in &mut self.sessions.all {
             let Some(&(_, settle_days, keep_with_pr, archive_after)) =
                 rules.iter().find(|r| r.0 == s.host)
@@ -1066,7 +1067,7 @@ impl Desk {
             };
             let resting = matches!(s.state, State::Closed | State::Idle);
             if resting
-                && Some(s.key) != self.current
+                && !shown.contains(&Some(s.key))
                 && !s.meta.flags.archived
                 && s.meta.flags.pinned.is_none()
                 && archive_due(s.meta.flags.settled, archive_after, store::secs(now))
@@ -1279,12 +1280,19 @@ pub fn out_of_planning(s: &Session) -> Option<Out> {
     })
 }
 
+/// The days past its time a settled session may still be archived on
+/// its own: one settled long before (as each was when archiving came,
+/// or the setting was turned on) stays, rather than all going at once.
+const ARCHIVE_WITHIN: u64 = 7;
+
 /// Whether a session settled at `settled` (seconds since the epoch) is
-/// to be archived at `now`, `after` days on; none, never.
+/// to be archived at `now`: `after` days on, and not `ARCHIVE_WITHIN`
+/// days past that; none, never.
 fn archive_due(settled: Option<u64>, after: Option<u32>, now: u64) -> bool {
-    settled
-        .zip(after)
-        .is_some_and(|(at, days)| now.saturating_sub(at) >= u64::from(days) * 86_400)
+    settled.zip(after).is_some_and(|(at, days)| {
+        let left = now.saturating_sub(at) / 86_400;
+        (u64::from(days)..u64::from(days) + ARCHIVE_WITHIN).contains(&left)
+    })
 }
 
 #[cfg(test)]
@@ -1320,6 +1328,9 @@ mod tests {
         assert!(!super::archive_due(Some(day), None, 100 * day));
         assert!(!super::archive_due(Some(day), Some(30), 30 * day));
         assert!(super::archive_due(Some(day), Some(30), 31 * day));
+        // What settled long before the setting holds is left to you.
+        assert!(super::archive_due(Some(day), Some(30), 37 * day));
+        assert!(!super::archive_due(Some(day), Some(30), 38 * day));
     }
 
     #[test]

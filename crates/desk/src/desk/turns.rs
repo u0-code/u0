@@ -323,6 +323,7 @@ impl Desk {
             return;
         };
         let (host, dir) = (s.host, s.git_dir().unwrap_or_else(|| s.meta.folder.clone()));
+        let prefix = self.branch_prefix(s);
         let left_out: Vec<String> = s.git.left_out.iter().cloned().collect();
         if let Some(s) = self.sessions.at_mut(key) {
             s.git.step = Some(crate::tr("Working").into());
@@ -331,7 +332,7 @@ impl Desk {
         let call = Call::Git {
             dir,
             action,
-            prefix: self.settings_on(host).branch_prefix.clone(),
+            prefix,
             left_out,
             key,
         };

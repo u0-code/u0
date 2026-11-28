@@ -812,6 +812,12 @@ impl Desk {
         self.settings_on(host).worktree_folders(self.home_on(host))
     }
 
+    /// What a branch made for the session `s` begins with: its project's
+    /// prefix, as its server's settings hold it.
+    pub fn branch_prefix(&self, s: &Session) -> String {
+        (self.settings_on(s.host).of(&s.meta.project)).branch_prefix
+    }
+
     /// What of each agent the registry lists is on the server `host`.
     pub fn here_on(&self, host: hub::Host, agent: &str) -> Option<&crate::proto::Here> {
         self.machine(host)?.here.get(agent)
@@ -2059,6 +2065,13 @@ impl Desk {
             }
             crate::pages::Tab::Appearance => self.read_themes(cx),
             crate::pages::Tab::SourceControl => self.call(on, Call::Forges),
+            // Its fields hold what the machine shown has.
+            crate::pages::Tab::Worktrees => {
+                let s = self.settings_on(on);
+                let (prefix, copy) = (s.branch_prefix.clone(), s.copy_untracked.clone());
+                (self.pages.prefix).update(cx, |i, cx| i.set_value(prefix, window, cx));
+                (self.pages.copy_untracked).update(cx, |i, cx| i.set_value(copy, window, cx));
+            }
             crate::pages::Tab::Secrets => {
                 self.pages.secret_providers.clear();
                 self.call(on, Call::Secrets);

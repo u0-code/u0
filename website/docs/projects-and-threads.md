@@ -162,7 +162,9 @@ with an open pull request do not. **Settings › Threads** sets these.
 
 A thread left settled for `archive_after` days (30 by default; **Archive
 settled threads after**) is archived on its own, unless it is pinned or
-on screen; restore it from **Settings › Archive**.
+shown (in either pane of a split); restore it from **Settings ›
+Archive**. One settled a week or more past that is left as it is, so
+turning the setting on does not archive what settled long ago.
 
 ### Links
 

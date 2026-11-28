@@ -661,7 +661,7 @@ impl Tools {
             .await?;
         let home = self.shared.home.clone();
         let done = off(move || {
-            let prefix = Settings::load(&home).0.branch_prefix;
+            let prefix = Settings::load(&home).0.of(&meta.project).branch_prefix;
             let action = GitAction::PullRequest {
                 message: ask.message.unwrap_or_else(|| ask.title.clone()),
                 title: ask.title,
