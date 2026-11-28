@@ -1864,6 +1864,7 @@ impl Desk {
         let rail_dev = active;
         let host = self.session().map_or(crate::hub::Host::HERE, |s| s.host);
         let rail = DeviceControlsRail::new("fd-device-rail")
+            .layer(LayerLevel::Two)
             .actions([
                 DeviceAction::new(crate::tr("Home")).icon(CarbonIcon::Home),
                 DeviceAction::new(crate::tr("Rotate")).icon(CarbonIcon::Rotate),
@@ -1923,12 +1924,7 @@ impl Desk {
                     .items_start()
                     .justify_center()
                     .child(phone_shell)
-                    .child(
-                        div()
-                            .border_1()
-                            .border_color(theme::role(ColorRole::BorderSubtle01))
-                            .child(rail),
-                    ),
+                    .child(rail),
             )
     }
 }

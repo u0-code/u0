@@ -152,9 +152,12 @@ the chat** (the page alone, as the web view draws it, never a window or
 notification over it, beside what you write), **Viewport** (**Responsive**,
 **iPhone 16**, **iPad**, **Desktop 1440**: a width wider than the column is
 zoomed to fit), **Zoom** (**Zoom in**, **Zoom out** and **Actual size**;
-the bar says the zoom) and **Close the page**. **Open in your browser**
+the bar says the zoom) and **Close the page**; **Viewport** and **Zoom**
+say what is set beside them. **Open in your browser**
 names the browser it opens. Under it, a strip names the dev server the page is of
-(its menu switches to another), the machine it runs on, and **Open in
+(its menu, **Dev servers your terminals printed**, switches to another,
+each with its command, address and machine, and has **Open an address…**,
+which puts you in the bar to type one), the machine it runs on, and **Open in
 your browser**; a page of a port brought from another Mac says so under
 the strip, with **Stop**. A window a page asks for, or a
 download it starts, goes to your browser if it is a web address (one in

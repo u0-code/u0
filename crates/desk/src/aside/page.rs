@@ -12,6 +12,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Instant};
 
 use gpui::{Context, Entity, Window, prelude::*};
 use gpui_webview::WebView;
+use u0ui::t3::workspace::PreviewAddress;
 
 use super::{Column, Surface, rules};
 use crate::{
@@ -58,6 +59,9 @@ pub struct Page {
     pub unreached: Option<String>,
     /// Your zoom of it (1 is its own size), over what fits its viewport.
     pub zoom: f64,
+    /// Its address bar's field, which "Open an address…" focuses: made
+    /// as the window is next drawn ([`Desk::sync_web`]).
+    pub field: Option<PreviewAddress>,
 }
 
 /// The zooms More steps through, as a browser's.
@@ -223,6 +227,7 @@ impl Desk {
                         handed: None,
                         unreached: None,
                         zoom: 1.,
+                        field: None,
                     },
                 );
             }
@@ -345,6 +350,9 @@ impl Desk {
             .filter(|_| drawn && self.surface() == Some(Surface::Preview));
         let mut unmade = None;
         for (key, page) in &mut self.web.pages {
+            if page.field.is_none() {
+                page.field = Some(PreviewAddress::new(window, cx));
+            }
             if Some(*key) != self.current {
                 page.view = None;
             }

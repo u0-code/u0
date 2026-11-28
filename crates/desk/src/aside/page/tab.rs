@@ -1,7 +1,8 @@
 //! The Preview tab with a page in it, as the `TerminalBrowser` and
 //! `RightColumnStates` boards draw it in the 400 column: u0ui's narrow
 //! `PreviewChrome` (its More a menu holding the viewport and the zoom),
-//! u0ui's `PreviewStrip` naming the dev server, a note for a port brought
+//! u0ui's `PreviewStrip` naming the dev server, u0ui's `ForwardedPortNote`
+//! for a port brought
 //! from another Mac, then the page, or why it does not load
 //! (`WebViewStates`); with none, the dev servers and the addresses opened
 //! lately.
@@ -13,9 +14,9 @@ use u0ui::{
         Button, ButtonSize, ButtonVariant, EmptyDescription, EmptyHeader, EmptyTitle, MenuItem,
     },
     icons::{CarbonIcon, Icon},
-    t3::workspace::{PreviewChrome, PreviewChromeTexts, PreviewStrip},
-    tokens::{ColorRole, SPACING_03, SPACING_04, SPACING_05, SPACING_06, SPACING_07, TypeStyle},
-    typography::TypeStyled as _,
+    t3::workspace::{ForwardedPortNote, PreviewChrome, PreviewChromeTexts, PreviewStrip},
+    tokens::{ColorRole, SPACING_03, SPACING_05, SPACING_06, SPACING_07},
+    typography::Phrase,
 };
 
 use super::{Page, VIEWPORTS, fit, one_server, openable};
@@ -103,6 +104,9 @@ impl Desk {
                 let desk = desk.clone();
                 move |typed, _, cx| desk.update(cx, |d, cx| d.navigate(key, &typed, cx))
             });
+        if let Some(field) = page.and_then(|p| p.field.as_ref()) {
+            chrome = chrome.address(field);
+        }
         if let Some(view) = view {
             let (back, forward, stop) = (view.clone(), view.clone(), view);
             chrome = chrome
@@ -198,12 +202,20 @@ impl Desk {
                     let desk = desk.clone();
                     move |_, cx| desk.update(cx, |d, cx| d.shoot_page(key, cx))
                 }),
-            MenuItem::item(crate::tr("Viewport")).submenu([viewport]),
-            MenuItem::item(crate::tr("Zoom")).submenu([
-                zoom("Zoom in", 1),
-                zoom("Zoom out", -1),
-                zoom("Actual size", 0),
-            ]),
+            MenuItem::item(crate::tr("Viewport"))
+                .shortcut(
+                    VIEWPORTS
+                        .get(self.web.viewport)
+                        .map_or_else(SharedString::default, |(name, _)| crate::tr(name)),
+                )
+                .submenu([viewport]),
+            MenuItem::item(crate::tr("Zoom"))
+                .shortcut(format!("{}%", (page.zoom * 100.).round() as u32))
+                .submenu([
+                    zoom("Zoom in", 1),
+                    zoom("Zoom out", -1),
+                    zoom("Actual size", 0),
+                ]),
             MenuItem::divider(),
             MenuItem::item(crate::tr("Close the page")).on_select(move |_, cx| {
                 desk.update(cx, |d, cx| {
@@ -234,29 +246,43 @@ impl Desk {
             )
             .machine(crate::tr("This Mac"))
         };
-        // `dev · pnpm dev · localhost:5173 · This Mac`: the board's two
-        // lines of each server in one, as u0ui's radio item has one.
-        let labels: Vec<SharedString> = servers
+        // Each server by its name, and under it `pnpm dev · localhost:5173
+        // · This Mac`, its address as code; its dot green, red for the one
+        // shown while nothing answers there.
+        let unreached = self
+            .web
+            .pages
+            .get(&key)
+            .is_some_and(|p| p.unreached.is_some());
+        let names: Vec<SharedString> = servers.iter().map(|s| s.title.clone().into()).collect();
+        let details: Vec<Phrase> = servers
             .iter()
             .map(|s| {
-                [
-                    Some(s.title.clone()),
-                    s.command.clone(),
-                    url::Url::parse(&s.printed).ok().and_then(|u| {
-                        let port = u.port_or_known_default()?;
-                        Some(format!("{}:{port}", u.host_str()?))
-                    }),
-                    Some(s.machine.clone()),
-                ]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join(" \u{00b7} ")
-                .into()
+                let at = url::Url::parse(&s.printed).ok().and_then(|u| {
+                    let port = u.port_or_known_default()?;
+                    Some(format!("{}:{port}", u.host_str()?))
+                });
+                let line = [s.command.clone(), at.clone(), Some(s.machine.clone())]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" \u{00b7} ");
+                Phrase::marking(&line, at.as_deref().unwrap_or_default())
+            })
+            .collect();
+        let dots: Vec<_> = (0..servers.len())
+            .map(|n| {
+                Some(if unreached && Some(n) == at {
+                    ColorRole::SupportError
+                } else {
+                    ColorRole::SupportSuccess
+                })
             })
             .collect();
         let targets: Vec<_> = servers.into_iter().map(|s| (s.host, s.printed)).collect();
-        let menu = MenuItem::radio_group(crate::tr("Dev servers your terminals printed"), labels)
+        let menu = MenuItem::radio_group(crate::tr("Dev servers your terminals printed"), names)
+            .option_details(details)
+            .option_dots(dots)
             .selected_item(at)
             .on_select_item({
                 let desk = desk.clone();
@@ -268,7 +294,25 @@ impl Desk {
                     }
                 }
             });
-        let strip = strip.servers(crate::tr("Dev servers your terminals printed"), [menu]);
+        // Then the page's address field, to type another over it.
+        let typed = self
+            .web
+            .pages
+            .get(&key)
+            .and_then(|p| p.field.clone())
+            .map(|field| {
+                MenuItem::item(crate::tr("Open an address…"))
+                    .detail(crate::tr("A URL, or a local HTML file"))
+                    .on_select(move |window, cx| field.focus(window, cx))
+            });
+        let items = std::iter::once(menu).chain(
+            typed
+                .into_iter()
+                .flat_map(|item| [MenuItem::divider(), item]),
+        );
+        let strip = strip
+            .servers(crate::tr("Dev servers your terminals printed"), items)
+            .heading(true);
         // A file page is yours, not your browser's.
         match rules::for_browser(address) {
             Some(url) => strip.action(crate::tr("Open in your browser"), move |_, cx| {
@@ -279,60 +323,27 @@ impl Desk {
     }
 
     /// Under the strip, for a page of a server on another Mac
-    /// (`RightColumnStates`' `.pv-fwd`): that its port is brought here,
-    /// and Stop, which ends that.
-    fn forwarded_note(&self, address: &str, cx: &mut Context<Self>) -> Option<Div> {
+    /// (`RightColumnStates`' `.pv-fwd`, u0ui's `ForwardedPortNote`): that
+    /// its port is brought here, its address as code, and Stop, which ends
+    /// that.
+    fn forwarded_note(&self, address: &str, cx: &mut Context<Self>) -> Option<ForwardedPortNote> {
         let s = self
             .dev_servers()
             .into_iter()
             .find(|s| s.forwarded.is_some() && one_server(&s.url, address))?;
         let (there, here) = s.forwarded?;
         let (desk, host) = (cx.entity(), s.host);
-        // `.pv-fwd { display: flex; align-items: flex-start; gap: 8px; padding:
-        // 8px 8px 8px 12px; border-bottom: 1px solid border-subtle-01;
-        // background: layer-02; font-size: 12px; line-height: 16px; color:
-        // text-secondary }`, its icon and words 8px down, level with the
-        // button's label.
-        Some(
-            div()
-                .flex()
-                .flex_none()
-                .items_start()
-                .gap(px(SPACING_03.px_value()))
-                .py(px(SPACING_03.px_value()))
-                .pr(px(SPACING_03.px_value()))
-                .pl(px(SPACING_04.px_value()))
-                .border_b_1()
-                .border_color(theme::role(ColorRole::BorderSubtle01))
-                .bg(theme::role(ColorRole::Layer02))
-                .child(
-                    div().flex_none().mt(px(SPACING_03.px_value())).child(
-                        Icon::carbon(CarbonIcon::Plug)
-                            .size_length(px(16.))
-                            .color(theme::role(ColorRole::IconSecondary)),
-                    ),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .pt(px(SPACING_03.px_value()))
-                        .type_style(TypeStyle::Label01)
-                        .text_color(theme::role(ColorRole::TextSecondary))
-                        .child(crate::tr_with(
-                            "Port %{there} on %{machine}, forwarded to 127.0.0.1:%{here} on this Mac over its own signed link. Your browser opens the same address.",
-                            &[("there", &there), ("machine", &s.machine), ("here", &here)],
-                        )),
-                )
-                .child(
-                    Button::new("page-forwarded-stop", crate::tr("Stop"))
-                        .variant(ButtonVariant::Ghost)
-                        .size(ButtonSize::Sm)
-                        .on_click(move |_, _, cx| {
-                            desk.update(cx, |d, cx| d.stop_forward(host, there, cx));
-                        }),
-                ),
-        )
+        let text = crate::tr_with(
+            "Port %{there} on %{machine}, forwarded to 127.0.0.1:%{here} on this Mac over its own signed link. Your browser opens the same address.",
+            &[("there", &there), ("machine", &s.machine), ("here", &here)],
+        );
+        let note = Phrase::marking(&text, &format!("127.0.0.1:{here}"));
+        Some(ForwardedPortNote::new("page-forwarded", note).action(
+            crate::tr("Stop"),
+            move |_, cx| {
+                desk.update(cx, |d, cx| d.stop_forward(host, there, cx));
+            },
+        ))
     }
 
     /// In the page's place while nothing answers at its address on this
