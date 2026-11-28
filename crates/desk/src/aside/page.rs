@@ -37,6 +37,8 @@ const LATELY: usize = 5;
 pub struct Web {
     /// Each session's page, by its key.
     pub pages: HashMap<u64, Page>,
+    /// The address bar field when no page is open in the active Preview tab.
+    pub empty_field: Option<PreviewAddress>,
     /// The viewport pages are laid out at, of [`VIEWPORTS`].
     pub viewport: usize,
     /// The addresses opened lately, the last first.
@@ -331,6 +333,7 @@ impl Desk {
     /// the window it is in.
     pub(crate) fn close_pages(&mut self) {
         self.web.pages.clear();
+        self.viewer.html_view = None;
     }
 
     /// Before the window is drawn: each page whose tab closed goes, the
@@ -341,6 +344,9 @@ impl Desk {
     /// A webview is a view of macOS's over the window: one left showing
     /// would cover what is drawn in its place.
     pub(crate) fn sync_web(&mut self, drawn: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.web.empty_field.is_none() {
+            self.web.empty_field = Some(PreviewAddress::new(window, cx));
+        }
         let (columns, sessions) = (&self.columns, &self.sessions);
         self.web
             .pages
@@ -373,6 +379,7 @@ impl Desk {
                 desk.update(cx, |d, cx| d.make_view(key, window, cx));
             });
         }
+        self.sync_html_view(drawn, window, cx);
     }
 
     /// The webview of the session `key`'s page, once a frame is drawn; or,

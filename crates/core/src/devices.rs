@@ -211,7 +211,11 @@ pub fn list() -> (Vec<Device>, Vec<String>) {
             }
         }
         Some(Err(why)) => missing.push(format!("Xcode's simulators: {why}")),
-        None => missing.push("Xcode, for iOS simulators".into()),
+        None => missing.push(if cfg!(target_os = "linux") {
+            "Xcode, for iOS simulators (Linux)".into()
+        } else {
+            "Xcode, for iOS simulators".into()
+        }),
     }
     match (sdk("platform-tools", "adb"), sdk("emulator", "emulator")) {
         (Some(adb), emulator) => {
@@ -226,7 +230,9 @@ pub fn list() -> (Vec<Device>, Vec<String>) {
             };
             found.extend(androids(&avds, &running, name_of));
         }
-        (None, _) => missing.push("the Android SDK's platform tools, for emulators".into()),
+        (None, _) => missing.push(
+            "the Android SDK's platform tools, for emulators (looked on the PATH, in ANDROID_HOME, ANDROID_SDK_ROOT and ~/Library/Android/sdk)".into(),
+        ),
     }
     (found, missing)
 }

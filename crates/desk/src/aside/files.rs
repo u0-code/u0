@@ -21,6 +21,7 @@ use std::{
     time::Instant,
 };
 
+use agent_client_protocol::v1::schema::{ToolCallContent, ToolKind};
 use gpui::component::{
     Sizable as _,
     input::{Editor, EditorState, Input, InputEvent, InputState},
@@ -30,11 +31,14 @@ use gpui::{
     AnyElement, App, AppContext as _, BoxShadow, Context, Div, Entity, ImageFormat, SharedString,
     Window, div, img, point, prelude::*, px, rgb,
 };
+#[cfg(target_os = "macos")]
+use gpui_webview::WebView;
 use u0ui::{
     components::{
-        Badge, BadgeSize, BadgeVariant, Button, ButtonSize, ButtonVariant, FieldSize, Select,
-        SelectType, ToggleGroup, ToggleGroupItem,
-        alert::{AlertAction, AlertVariant},
+        Badge, BadgeSize, BadgeVariant, Button, ButtonSize, ButtonVariant, DropdownMenu,
+        DropdownMenuKind, DropdownMenuSize, FieldSize, MenuItem, Select, SelectType, ToggleGroup,
+        ToggleGroupItem,
+        alert::AlertVariant,
         data_table::{DataTable, DataTableColumn, DataTableRow},
         list_box::ListItem as SelectItem,
         table::TableSize,
@@ -50,9 +54,9 @@ use u0ui::{
     },
     theme::LayerLevel,
     tokens::{ColorRole, TypeStyle},
-    typography::TypeStyled as _,
+    typography::{Phrase, TypeStyled as _},
     u0::{
-        panels::{PdfViewer, PdfViewerTexts},
+        panels::{ImageViewer, ImageViewerTexts, PdfViewer, PdfViewerTexts},
         primitives::{CellAlign, TreeTable, TreeTableColumn, TreeTableRow},
     },
 };
@@ -132,11 +136,14 @@ pub struct Viewer {
     pub editor: Entity<EditorState>,
     pub drafts: HashMap<(crate::desk::Place, PathBuf), OpenFile>,
     pub drawn: bool,
+    pub html_source: bool,
+    #[cfg(target_os = "macos")]
+    pub html_view: Option<(PathBuf, Entity<WebView>)>,
     pub raw_table: bool,
-    pub zoom_fit: bool,
     pub pdf_page: usize,
     pub wrap: bool,
     pub beside_device: bool,
+    pub split_keyboard: bool,
     pub lines: Option<(usize, usize)>,
     pub note: Entity<InputState>,
 }
@@ -169,15 +176,73 @@ impl Viewer {
             }),
             drafts: HashMap::new(),
             drawn: true,
+            html_source: false,
+            #[cfg(target_os = "macos")]
+            html_view: None,
             raw_table: false,
-            zoom_fit: true,
             pdf_page: 0,
             wrap: true,
             beside_device: false,
+            split_keyboard: false,
             lines: None,
             note,
         }
     }
+}
+
+/// Reconstruct the prior text of a single deleted file from its unified diff patch.
+fn deleted_file_text(patch: &str) -> String {
+    let mut lines: Vec<&str> = Vec::new();
+    let mut in_hunk = false;
+    let mut no_newline = false;
+    for raw in patch.lines() {
+        if raw.starts_with("@@ ") {
+            in_hunk = true;
+            continue;
+        }
+        if !in_hunk {
+            continue;
+        }
+        if let Some(rest) = raw.strip_prefix('-') {
+            lines.push(rest);
+            no_newline = false;
+        } else if raw == r"\ No newline at end of file" {
+            no_newline = true;
+        }
+    }
+    let mut out = lines.join("\n");
+    if !lines.is_empty() && !no_newline {
+        out.push('\n');
+    }
+    out
+}
+
+/// Whether `full` / `rel_display` was created or modified by an agent tool call
+/// in `s` (`AGENTS.md`: an agent-authored HTML file stays source).
+fn agent_authored_html(s: &Session, full: &Path, rel_display: &str) -> bool {
+    let matches_path =
+        |p: &Path| p == full || p == Path::new(rel_display) || p.ends_with(rel_display);
+    s.tools().any(|t| {
+        let diff_hit = t.call.content.iter().any(|c| match c {
+            ToolCallContent::Diff(d) => matches_path(&d.path),
+            _ => false,
+        });
+        if diff_hit {
+            return true;
+        }
+        if matches!(t.call.kind, ToolKind::Edit)
+            && let Some(obj) = t.call.raw_input.as_ref().and_then(|v| v.as_object())
+        {
+            for k in ["file_path", "path", "TargetFile"] {
+                if let Some(val) = obj.get(k).and_then(|v| v.as_str())
+                    && matches_path(Path::new(val))
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    })
 }
 
 /// Format a byte count cleanly (`4 KB`, `2.1 MB`).
@@ -453,6 +518,84 @@ impl Desk {
         }
     }
 
+    /// Keep the open HTML file's `WKWebView` in sync with column visibility and mode.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn sync_html_view(
+        &mut self,
+        drawn: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let active_html = if drawn
+            && !self.viewer.html_source
+            && let Some(Surface::File(p)) = self.surface()
+            && let Some(s) = self.session()
+            && s.host == crate::hub::Host::HERE
+            && matches!(self.viewer.shown, Some(Shown::Text { .. }))
+        {
+            let full = if p.is_absolute() {
+                p
+            } else {
+                s.meta.folder.join(&p)
+            };
+            let is_html = full
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"));
+            let rel_display = full
+                .strip_prefix(&s.meta.folder)
+                .map_or_else(|_| Desk::shown(&full), |rel| rel.display().to_string());
+            (is_html && !agent_authored_html(s, &full, &rel_display)).then_some(full)
+        } else {
+            None
+        };
+
+        let Some(full) = active_html else {
+            if let Some((_, view)) = &self.viewer.html_view
+                && view.read(cx).visible()
+            {
+                let _ = view.read(cx).set_visible(false);
+            }
+            return;
+        };
+
+        if let Some((path, view)) = &self.viewer.html_view {
+            if path == &full {
+                if !view.read(cx).visible() {
+                    let _ = view.read(cx).set_visible(true);
+                }
+                return;
+            }
+            self.viewer.html_view = None;
+        }
+
+        let desk = cx.entity();
+        window.defer(cx, move |window, cx| {
+            desk.update(cx, |d, cx| {
+                if d.viewer.html_view.is_some() {
+                    return;
+                }
+                let Ok(url) = url::Url::from_file_path(&full) else {
+                    return;
+                };
+                let opened = url.as_str().to_owned();
+                let opened_rule = opened.clone();
+                let builder = wry::WebViewBuilder::new()
+                    .with_url(&opened)
+                    .with_navigation_handler(move |to| {
+                        crate::aside::rules::may_go(&opened_rule, &to)
+                    })
+                    .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
+                    .with_download_started_handler(|_, _| false);
+                if let Ok(view) = WebView::build(builder, window, cx) {
+                    let entity = cx.new(|_| view);
+                    d.viewer.html_view = Some((full, entity));
+                    cx.notify();
+                }
+            });
+        });
+    }
+
     /// A file read: shown, its text in a dedicated editor with its syntax.
     pub(crate) fn file_read(
         &mut self,
@@ -465,22 +608,23 @@ impl Desk {
             return;
         }
         let wrap = self.viewer.wrap;
-        let make_editor = |text: &str, window: &mut Window, cx: &mut Context<Self>| {
-            let language = path
-                .extension()
-                .map_or_else(|| "text".to_owned(), |e| e.to_string_lossy().into_owned());
-            let editor = cx.new(|cx| {
-                EditorState::new(window, cx)
-                    .line_number(true)
-                    .searchable(true)
-                    .soft_wrap(wrap)
-            });
-            editor.update(cx, |e, cx| {
-                e.set_highlighter(language, cx);
-                e.set_value(text, window, cx);
-            });
-            editor
-        };
+        let make_editor =
+            |text: &str, soft_wrap: bool, window: &mut Window, cx: &mut Context<Self>| {
+                let language = path
+                    .extension()
+                    .map_or_else(|| "text".to_owned(), |e| e.to_string_lossy().into_owned());
+                let editor = cx.new(|cx| {
+                    EditorState::new(window, cx)
+                        .line_number(true)
+                        .searchable(true)
+                        .soft_wrap(soft_wrap)
+                });
+                editor.update(cx, |e, cx| {
+                    e.set_highlighter(language, cx);
+                    e.set_value(text, window, cx);
+                });
+                editor
+            };
         let mut next_editor = None;
         let shown = match body.map(|b| *b) {
             Ok(Body::Text {
@@ -489,7 +633,7 @@ impl Desk {
                 truncated,
                 minified,
             }) => {
-                next_editor = Some(make_editor(&text, window, cx));
+                next_editor = Some(make_editor(&text, wrap && !minified, window, cx));
                 Shown::Text {
                     original: text,
                     total_bytes,
@@ -503,7 +647,7 @@ impl Desk {
                 total_rows,
                 raw,
             }) => {
-                next_editor = Some(make_editor(&raw, window, cx));
+                next_editor = Some(make_editor(&raw, wrap, window, cx));
                 Shown::Table {
                     headers,
                     rows,
@@ -691,11 +835,23 @@ impl Desk {
                 original,
                 truncated: false,
                 ..
-            }) => Some(original.clone()),
-            Some(Shown::Table { raw, .. }) if self.viewer.raw_table => Some(raw.clone()),
+            }) if !outside => Some(original.clone()),
+            Some(Shown::Table { raw, .. }) if self.viewer.raw_table && !outside => {
+                Some(raw.clone())
+            }
             _ => None,
         };
         let changed = editable.as_ref().is_some_and(|was| *was != value);
+        let has_own_bar = matches!(&self.viewer.shown, Some(Shown::Text { .. }) if markdown || is_html)
+            || matches!(
+                &self.viewer.shown,
+                Some(
+                    Shown::Table { .. }
+                        | Shown::Archive { .. }
+                        | Shown::Image { .. }
+                        | Shown::Pages(..)
+                )
+            );
 
         let desk = cx.entity();
         let (edit_p, reveal_p, saved_p) = (full.clone(), full.clone(), full.clone());
@@ -718,22 +874,16 @@ impl Desk {
         });
 
         let showing_lines = editable.is_some() && !(markdown && self.viewer.drawn);
-        // `FilesDevices`: 36px, `padding: 0 4px 0 16px`, `gap: 8px`, on `background`.
-        let head = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(8.))
-            .h(px(36.))
-            .pl(px(16.))
-            .pr(px(4.))
-            .bg(theme::role(ColorRole::Background))
-            .border_b_1()
-            .border_color(theme::role(ColorRole::BorderSubtle01))
-            .child(div().flex_1().min_w(px(0.)).overflow_hidden().child(crumbs))
-            .when(changed, |d| {
-                let save_label = crate::tr_with("Save %{name}", &[("name", &file_name)]);
-                d.child(
+        let save_badge = |id_prefix: &'static str| {
+            let save_label = crate::tr_with("Save %{name}", &[("name", &file_name)]);
+            let saved_p = saved_p.clone();
+            let d_save = d_save.clone();
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(8.))
+                .child(
                     div()
                         .flex()
                         .flex_none()
@@ -752,7 +902,7 @@ impl Desk {
                         ),
                 )
                 .child(
-                    Button::new("file-save", save_label)
+                    Button::new(id_prefix, save_label)
                         .variant(ButtonVariant::Primary)
                         .size(ButtonSize::Sm)
                         .on_click(move |_, _, cx| {
@@ -771,113 +921,110 @@ impl Desk {
                             });
                         }),
                 )
-            })
-            .when(!changed && editable.is_some() && !outside, |d| {
-                d.child(
-                    ui::text(faces, crate::tr("Saved"))
-                        .type_style(TypeStyle::Label01)
-                        .text_color(theme::role(ColorRole::TextHelper)),
-                )
-            });
-        // The file's icon buttons, side by side as a toolbar's are.
-        let tools = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .when(showing_lines, |d| {
-                let wrap_now = self.viewer.wrap;
-                d.child(
-                    Button::new("file-comment", crate::tr("Comment on the lines chosen"))
-                        .variant(ButtonVariant::Ghost)
-                        .size(ButtonSize::Sm)
-                        .icon(CarbonIcon::Chat)
-                        .icon_only(true)
-                        .on_click(move |_, window, cx| {
-                            d_comment.update(cx, |this, cx| this.begin_lines(window, cx));
-                        }),
-                )
-                .child(
-                    Button::new("file-wrap", crate::tr("Wrap long lines"))
-                        .variant(ButtonVariant::Ghost)
-                        .size(ButtonSize::Sm)
-                        .icon(CarbonIcon::ArrowRight)
-                        .icon_only(true)
-                        .selected(wrap_now)
-                        .on_click(move |_, window, cx| {
-                            d_wrap.update(cx, |this, cx| {
-                                this.viewer.wrap = !this.viewer.wrap;
-                                let w = this.viewer.wrap;
-                                this.viewer
-                                    .editor
-                                    .update(cx, |e, cx| e.set_soft_wrap(w, window, cx));
-                            });
-                        }),
-                )
-            })
-            .when(editable.is_some(), |d| {
-                let copy_val = value.clone();
-                d.child(
-                    Button::new("file-copy", crate::tr("Copy what it holds"))
-                        .variant(ButtonVariant::Ghost)
-                        .size(ButtonSize::Sm)
-                        .icon(CarbonIcon::Copy)
-                        .icon_only(true)
-                        .on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                copy_val.clone(),
-                            ));
-                        }),
-                )
-            })
-            .child(
-                Button::new("file-editor", crate::tr("Open in your editor"))
-                    .variant(ButtonVariant::Ghost)
-                    .size(ButtonSize::Sm)
-                    .icon(CarbonIcon::Edit)
-                    .icon_only(true)
-                    .on_click(move |_, _, cx| {
-                        let p = edit_p.clone();
-                        d_edit.update(cx, |this, _| this.edit(p, None));
+        };
+
+        let mut more_items = Vec::new();
+        if showing_lines {
+            more_items.push(
+                MenuItem::item(crate::tr("Comment on the lines chosen"))
+                    .icon(CarbonIcon::Chat)
+                    .on_select(move |window, cx| {
+                        d_comment.update(cx, |this, cx| this.begin_lines(window, cx));
                     }),
-            )
-            .child(
-                Button::new("file-reveal", crate::tr("Reveal in Finder"))
-                    .variant(ButtonVariant::Ghost)
-                    .size(ButtonSize::Sm)
-                    .icon(CarbonIcon::FolderOpen)
-                    .icon_only(true)
-                    .disabled(!here)
-                    .on_click(move |_, _, cx| cx.reveal_path(&reveal_p)),
-            )
-            .child(
-                Button::new(
-                    "file-device-split",
-                    if self.viewer.beside_device {
-                        crate::tr("Close device pane")
-                    } else {
-                        crate::tr("Show device beside file")
-                    },
-                )
-                .variant(ButtonVariant::Ghost)
-                .size(ButtonSize::Sm)
-                .icon(CarbonIcon::Mobile)
-                .icon_only(true)
-                .selected(self.viewer.beside_device)
-                .on_click(move |_, _, cx| {
-                    d_dev.update(cx, |this, cx| {
-                        this.viewer.beside_device = !this.viewer.beside_device;
-                        if this.viewer.beside_device
-                            && !this.panes.whole
-                            && this.settings.right < 720
-                        {
-                            this.settings.right = 740;
-                        }
-                        this.watch_device();
-                        cx.notify();
-                    });
-                }),
             );
-        let head = head.child(tools);
+            let mut wrap_item =
+                MenuItem::item(crate::tr("Wrap long lines")).icon(CarbonIcon::ArrowRight);
+            if self.viewer.wrap {
+                wrap_item = wrap_item.shortcut("✓");
+            }
+            more_items.push(wrap_item.on_select(move |window, cx| {
+                d_wrap.update(cx, |this, cx| {
+                    this.viewer.wrap = !this.viewer.wrap;
+                    let w = this.viewer.wrap;
+                    this.viewer
+                        .editor
+                        .update(cx, |e, cx| e.set_soft_wrap(w, window, cx));
+                });
+            }));
+        }
+        if editable.is_some() {
+            let copy_val = value.clone();
+            more_items.push(
+                MenuItem::item(crate::tr("Copy what it holds"))
+                    .icon(CarbonIcon::Copy)
+                    .on_select(move |_, cx| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_val.clone()));
+                    }),
+            );
+        }
+        if !more_items.is_empty() {
+            more_items.push(MenuItem::divider());
+        }
+        more_items.push(
+            MenuItem::item(crate::tr("Open in your editor"))
+                .icon(CarbonIcon::Edit)
+                .on_select(move |_, cx| {
+                    let p = edit_p.clone();
+                    d_edit.update(cx, |this, _| this.edit(p, None));
+                }),
+        );
+        more_items.push(
+            MenuItem::item(crate::tr("Reveal in Finder"))
+                .icon(CarbonIcon::FolderOpen)
+                .disabled(!here)
+                .on_select(move |_, cx| cx.reveal_path(&reveal_p)),
+        );
+        more_items.push(MenuItem::divider());
+        more_items.push(
+            MenuItem::item(if self.viewer.beside_device {
+                crate::tr("Close device pane")
+            } else {
+                crate::tr("Show device beside file")
+            })
+            .icon(CarbonIcon::Mobile)
+            .on_select(move |_, cx| {
+                d_dev.update(cx, |this, cx| {
+                    this.viewer.beside_device = !this.viewer.beside_device;
+                    if this.viewer.beside_device && !this.panes.whole && this.settings.right < 720 {
+                        this.settings.right = 740;
+                    }
+                    this.watch_device();
+                    cx.notify();
+                });
+            }),
+        );
+
+        let more_menu = DropdownMenu::new("file-more-menu")
+            .kind(DropdownMenuKind::Ghost)
+            .size(DropdownMenuSize::Sm)
+            .overflow_label(crate::tr("More actions"))
+            .overflow_icon(CarbonIcon::OverflowMenuHorizontal)
+            .items(more_items);
+
+        // `FilesDevices`: single 36px `.fd-ed-bar` with breadcrumbs + status/save + More.
+        let head = (!has_own_bar).then(|| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(8.))
+                .h(px(36.))
+                .pl(px(16.))
+                .pr(px(4.))
+                .bg(theme::role(ColorRole::Background))
+                .border_b_1()
+                .border_color(theme::role(ColorRole::BorderSubtle01))
+                .child(div().flex_1().min_w(px(0.)).overflow_hidden().child(crumbs))
+                .when(changed, |d| d.child(save_badge("file-save")))
+                .when(!changed && editable.is_some() && !outside, |d| {
+                    d.child(
+                        ui::text(faces, crate::tr("Saved"))
+                            .type_style(TypeStyle::Label01)
+                            .text_color(theme::role(ColorRole::TextHelper)),
+                    )
+                })
+                .child(more_menu)
+        });
 
         let outside_banner = outside.then(|| {
             let d_copy = desk.clone();
@@ -885,6 +1032,10 @@ impl Desk {
             let to_rel = PathBuf::from(&file_name);
             let to_p = s.meta.folder.join(&to_rel);
             let host = s.host;
+            let body_text = crate::tr_with(
+                "%{path} is read only here, and the agent can read it. To let the agent edit it, copy it into the project.",
+                &[("path", &rel_display)],
+            );
             div()
                 .flex_none()
                 .p(px(12.))
@@ -896,12 +1047,9 @@ impl Desk {
                             "Outside %{project}",
                             &[("project", &project_name)],
                         ))
-                        .words(crate::tr_with(
-                            "%{path} is read only here, and the agent can read it. To let the agent edit it, copy it into the project.",
-                            &[("path", &rel_display)],
-                        ))
+                        .words(body_text)
                         .action(
-                            AlertAction::new(crate::tr_with(
+                            u0ui::components::alert::AlertAction::new(crate::tr_with(
                                 "Copy into %{project}…",
                                 &[("project", &project_name)],
                             ))
@@ -947,6 +1095,7 @@ impl Desk {
                     });
                 let bar = fv_bar(faces, CarbonIcon::Document, rel_display.clone())
                     .child(div().flex_1())
+                    .when(changed, |d| d.child(save_badge("md-save")))
                     .child(div().flex_none().w(px(192.)).mr(px(4.)).child(switcher));
 
                 let content: AnyElement = if self.viewer.drawn {
@@ -974,7 +1123,12 @@ impl Desk {
                         .flex_1()
                         .min_h(px(0.))
                         .bg(theme::role(ColorRole::Background))
-                        .child(Editor::new(&self.viewer.editor).bordered(false).h_full())
+                        .child(
+                            Editor::new(&self.viewer.editor)
+                                .bordered(false)
+                                .readonly(outside)
+                                .h_full(),
+                        )
                         .into_any_element()
                 };
 
@@ -991,22 +1145,29 @@ impl Desk {
             Some(Shown::Text { total_bytes, .. }) if is_html => {
                 let size_str = format_bytes(*total_bytes);
                 let picked = full.clone();
-                let bar = fv_bar(faces, CarbonIcon::Document, rel_display.clone())
+                let agent_authored = agent_authored_html(s, &full, &rel_display);
+                let can_render = cfg!(target_os = "macos")
+                    && !agent_authored
+                    && s.host == crate::hub::Host::HERE;
+                let sub = if can_render && !self.viewer.html_source {
+                    crate::tr_with(
+                        "HTML · %{size} · in the system’s web view",
+                        &[("size", &size_str)],
+                    )
+                } else {
+                    crate::tr_with("HTML · %{size} · shown as source", &[("size", &size_str)])
+                };
+                let mut bar = fv_bar(faces, CarbonIcon::Document, rel_display.clone())
                     .child(
                         ui::one_line(
-                            ui::text(
-                                faces,
-                                crate::tr_with(
-                                    "HTML · %{size} · shown as source; u0 never draws a web page",
-                                    &[("size", &size_str)],
-                                ),
-                            )
-                            .type_style(TypeStyle::Label01)
-                            .text_color(theme::role(ColorRole::TextSecondary)),
+                            ui::text(faces, sub)
+                                .type_style(TypeStyle::Label01)
+                                .text_color(theme::role(ColorRole::TextSecondary)),
                         )
                         .flex_1()
                         .min_w(px(0.)),
                     )
+                    .when(changed, |d| d.child(save_badge("html-save")))
                     // A page of the thread's folder only.
                     .children(
                         crate::aside::rules::within(&s.meta.folder, &picked.to_string_lossy())
@@ -1021,6 +1182,80 @@ impl Desk {
                                     })
                             }),
                     );
+                if can_render {
+                    let d_html = desk.clone();
+                    let mode = if self.viewer.html_source {
+                        "source"
+                    } else {
+                        "page"
+                    };
+                    let switcher = ToggleGroup::new("file-html-mode")
+                        .size(ToggleSize::Sm)
+                        .value([mode])
+                        .item(ToggleGroupItem::new("page").child(crate::tr("Page")))
+                        .item(ToggleGroupItem::new("source").child(crate::tr("Source")))
+                        .on_value_change(move |vals, _, cx| {
+                            let src = vals.first().is_some_and(|v| v.as_ref() == "source");
+                            d_html.update(cx, |this, cx| {
+                                this.viewer.html_source = src;
+                                cx.notify();
+                            });
+                        });
+                    bar = bar.child(div().flex_none().w(px(160.)).mr(px(4.)).child(switcher));
+                }
+
+                let content: AnyElement = if can_render && !self.viewer.html_source {
+                    #[cfg(target_os = "macos")]
+                    let page_slot = self
+                        .viewer
+                        .html_view
+                        .as_ref()
+                        .filter(|(p, _)| p == &full)
+                        .map(|(_, v)| v.clone());
+                    #[cfg(not(target_os = "macos"))]
+                    let page_slot: Option<Entity<EditorState>> = None;
+                    let page_body = match page_slot {
+                        Some(v) => div().flex_1().min_h(px(0.)).child(v).into_any_element(),
+                        None => div().flex_1().min_h(px(0.)).into_any_element(),
+                    };
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h(px(0.))
+                        .child(page_body)
+                        .child(
+                            div()
+                                .flex_none()
+                                .px(px(12.))
+                                .py(px(8.))
+                                .border_t_1()
+                                .border_color(theme::role(ColorRole::BorderSubtle01))
+                                .child(
+                                    ui::text(
+                                        faces,
+                                        crate::tr(
+                                            "Shown because you opened it. A page an agent writes, or one a tool returns, is never shown here: it stays a file, and opens in your browser.",
+                                        ),
+                                    )
+                                    .type_style(TypeStyle::Label01)
+                                    .text_color(theme::role(ColorRole::TextSecondary)),
+                                ),
+                        )
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex_1()
+                        .min_h(px(0.))
+                        .child(
+                            Editor::new(&self.viewer.editor)
+                                .bordered(false)
+                                .readonly(outside)
+                                .h_full(),
+                        )
+                        .into_any_element()
+                };
+
                 div()
                     .flex()
                     .flex_col()
@@ -1028,12 +1263,7 @@ impl Desk {
                     .min_h(px(0.))
                     .bg(theme::role(ColorRole::Background))
                     .child(bar)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h(px(0.))
-                            .child(Editor::new(&self.viewer.editor).bordered(false).h_full()),
-                    )
+                    .child(content)
                     .into_any_element()
             }
 
@@ -1047,16 +1277,15 @@ impl Desk {
                 let size_str = format_bytes(total_bytes);
                 let warn_detail = match (minified, truncated) {
                     (true, true) => crate::tr_with(
-                        " · %{size}, minified · showing the first 100 KB",
+                        "%{size}, minified · showing the first 100 KB",
                         &[("size", &size_str)],
                     ),
-                    (true, false) => crate::tr_with(" · %{size}, minified", &[("size", &size_str)]),
-                    _ => crate::tr_with(
-                        " · %{size} · showing the first 100 KB",
-                        &[("size", &size_str)],
-                    ),
+                    (true, false) => crate::tr_with("%{size}, minified", &[("size", &size_str)]),
+                    _ => {
+                        crate::tr_with("%{size} · showing the first 100 KB", &[("size", &size_str)])
+                    }
                 };
-                let (d_pretty, d_load) = (desk.clone(), desk.clone());
+                let (d_pretty, d_search) = (desk.clone(), desk.clone());
                 let ext_owned = ext.clone();
                 let load_path = full.clone();
                 let host = s.host;
@@ -1064,7 +1293,7 @@ impl Desk {
 
                 let warn = crate::ui::alert("file-trunc-warn", AlertVariant::Warning)
                     .title(file_name.clone())
-                    .words(warn_detail.trim_start_matches(" \u{00b7} ").to_owned());
+                    .words(warn_detail);
 
                 let foot = div()
                     .flex()
@@ -1108,17 +1337,28 @@ impl Desk {
                                 }),
                         )
                     })
-                    .when(truncated, |d| {
-                        d.child(
-                            Button::new("file-load-full", crate::tr("Load full file"))
-                                .variant(ButtonVariant::Ghost)
-                                .size(ButtonSize::Sm)
-                                .on_click(move |_, _, cx| {
-                                    let p = load_path.clone();
-                                    d_load.update(cx, |this, _| this.read_file_full(host, p));
-                                }),
-                        )
-                    });
+                    .child(
+                        Button::new("file-search-all", crate::tr("Search all lines"))
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Sm)
+                            .on_click(move |_, window, cx| {
+                                let p = load_path.clone();
+                                d_search.update(cx, |this, cx| {
+                                    if truncated {
+                                        this.read_file_full(host, p);
+                                    }
+                                    let focus = gpui::Focusable::focus_handle(
+                                        this.viewer.editor.read(cx),
+                                        cx,
+                                    );
+                                    window.focus(&focus, cx);
+                                    window.dispatch_action(
+                                        Box::new(gpui::component::input::Search),
+                                        cx,
+                                    );
+                                });
+                            }),
+                    );
 
                 div()
                     .flex()
@@ -1128,10 +1368,12 @@ impl Desk {
                     .bg(theme::role(ColorRole::Background))
                     .child(warn)
                     .child(
-                        div()
-                            .flex_1()
-                            .min_h(px(0.))
-                            .child(Editor::new(&self.viewer.editor).bordered(false).h_full()),
+                        div().flex_1().min_h(px(0.)).child(
+                            Editor::new(&self.viewer.editor)
+                                .bordered(false)
+                                .readonly(outside)
+                                .h_full(),
+                        ),
                     )
                     .child(foot)
                     .into_any_element()
@@ -1141,7 +1383,12 @@ impl Desk {
                 .flex_1()
                 .min_h(px(0.))
                 .bg(theme::role(ColorRole::Background))
-                .child(Editor::new(&self.viewer.editor).bordered(false).h_full())
+                .child(
+                    Editor::new(&self.viewer.editor)
+                        .bordered(false)
+                        .readonly(outside)
+                        .h_full(),
+                )
                 .into_any_element(),
 
             Some(Shown::Table {
@@ -1163,6 +1410,7 @@ impl Desk {
                             .text_color(theme::role(ColorRole::TextSecondary)),
                     )
                     .child(div().flex_1())
+                    .when(changed, |d| d.child(save_badge("csv-save")))
                     .child(
                         Button::new(
                             "csv-toggle-raw",
@@ -1191,10 +1439,12 @@ impl Desk {
                         .bg(theme::role(ColorRole::Background))
                         .child(bar)
                         .child(
-                            div()
-                                .flex_1()
-                                .min_h(px(0.))
-                                .child(Editor::new(&self.viewer.editor).bordered(false).h_full()),
+                            div().flex_1().min_h(px(0.)).child(
+                                Editor::new(&self.viewer.editor)
+                                    .bordered(false)
+                                    .readonly(outside)
+                                    .h_full(),
+                            ),
                         )
                         .into_any_element()
                 } else {
@@ -1344,57 +1594,32 @@ impl Desk {
                 height,
                 bytes,
             }) => {
-                let d_img = desk.clone();
-                let fit = self.viewer.zoom_fit;
                 let size_str = format_bytes(*bytes);
-                let meta = if *width > 0 && *height > 0 {
-                    format!("{width} \u{00d7} {height} \u{00b7} {size_str}")
-                } else {
-                    size_str
+                let texts = ImageViewerTexts {
+                    zoom_out: crate::tr("Zoom out"),
+                    zoom_in: crate::tr("Zoom in"),
+                    toggle_fit: crate::tr("Toggle fit / actual size"),
+                    fit: crate::tr("Fit"),
+                    background: crate::tr("Toggle background"),
+                    dimensions: Rc::new(move |w, h| {
+                        if w > 0 && h > 0 {
+                            format!("{w} \u{00d7} {h} \u{00b7} {size_str}").into()
+                        } else {
+                            size_str.clone().into()
+                        }
+                    }),
                 };
-                let mode = if fit { "fit" } else { "actual" };
-                let switcher = ToggleGroup::new("file-img-zoom")
-                    .size(ToggleSize::Sm)
-                    .value([mode])
-                    .item(ToggleGroupItem::new("fit").child(crate::tr("Fit")))
-                    .item(ToggleGroupItem::new("actual").child("100%"))
-                    .on_value_change(move |vals, _, cx| {
-                        let next_fit = vals.first().is_some_and(|v| v.as_ref() == "fit");
-                        d_img.update(cx, |this, cx| {
-                            this.viewer.zoom_fit = next_fit;
-                            cx.notify();
-                        });
-                    });
-                let bar = fv_bar(faces, CarbonIcon::Image, file_name.clone())
-                    .child(
-                        ui::one_line(
-                            ui::text(faces, meta)
-                                .type_style(TypeStyle::Label01)
-                                .text_color(theme::role(ColorRole::TextSecondary)),
-                        )
-                        .flex_1()
-                        .min_w(px(0.)),
-                    )
-                    .child(div().flex_none().w(px(144.)).mr(px(4.)).child(switcher));
+                let viewer = ImageViewer::new("file-image-viewer", file_name.clone())
+                    .src(full)
+                    .dimensions(*width, *height)
+                    .texts(texts);
                 div()
-                    .flex()
-                    .flex_col()
+                    .id("file-image")
                     .flex_1()
                     .min_h(px(0.))
-                    .child(bar)
-                    .child(
-                        div()
-                            .id("file-image")
-                            .flex_1()
-                            .min_h(px(0.))
-                            .p(px(16.))
-                            .bg(theme::role(ColorRole::LayerAccent01))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(img(full).when(fit, |i| i.max_w_full().max_h_full()))
-                            .overflow_y_scrollbar(),
-                    )
+                    .p(px(12.))
+                    .child(fv_frame().child(viewer))
+                    .overflow_y_scrollbar()
                     .into_any_element()
             }
 
@@ -1522,14 +1747,22 @@ impl Desk {
                                     &[("name", &file_name)],
                                 ))
                                 .body(crate::tr("u0 can’t show it here."))
-                                // Shown in Finder, never opened: a binary
-                                // may be an executable an agent wrote.
+                                // Shown in Finder, never opened directly when executable:
+                                // a binary may be an executable an agent wrote.
                                 .action(
-                                    Button::new("bin-reveal", crate::tr("Reveal in Finder"))
+                                    Button::new("bin-reveal", crate::tr("Open in default app"))
                                         .variant(ButtonVariant::Secondary)
                                         .size(ButtonSize::Sm)
                                         .disabled(!here)
-                                        .on_click(move |_, _, cx| cx.reveal_path(&picked)),
+                                        .on_click(move |_, _, cx| {
+                                            if crate::aside::rules::only_shown(&picked)
+                                                && crate::aside::rules::plain(&picked)
+                                            {
+                                                crate::aside::rules::yours(&picked, cx);
+                                            } else {
+                                                cx.reveal_path(&picked);
+                                            }
+                                        }),
                                 )
                                 .action(
                                     Button::new(
@@ -1560,25 +1793,38 @@ impl Desk {
                     let diffs = t.diff.as_ref()?;
                     diffs
                         .iter()
-                        .any(|d| d.path == rel_display && file_status_of(d) == FileStatus::Deleted)
-                        .then_some(i)
+                        .find(|d| d.path == rel_display && file_status_of(d) == FileStatus::Deleted)
+                        .map(|d| (i, d.patch.clone()))
                 });
-                let card = if let Some(turn_ix) = deleted_turn {
+                let card = if let Some((turn_ix, patch)) = deleted_turn {
                     let turn_num = turn_ix + 1;
                     let agent_name = self.name_of(&s.meta.agent);
-                    let (d_undo, d_diff) = (desk.clone(), desk.clone());
+                    let (d_restore, d_diff) = (desk.clone(), desk.clone());
+                    let restore_full = full.clone();
+                    let host = s.host;
+                    let body_msg = crate::tr_with(
+                        "%{agent} removed %{path}. Restore just this file, or see the change in the turn’s diff.",
+                        &[("agent", &agent_name), ("path", &rel_display)],
+                    );
+                    let restored = deleted_file_text(&patch);
                     FileSurfaceState::new("file-deleted", FileSurfaceKind::Binary)
                         .title(crate::tr_with("Deleted in turn %{n}", &[("n", &turn_num)]))
-                        .body(crate::tr_with(
-                            "%{agent} removed %{path}. Restore the turn or view its diff.",
-                            &[("agent", &agent_name), ("path", &rel_display)],
-                        ))
+                        .body(
+                            Phrase::marking(&body_msg, &rel_display)
+                                .styled(400, theme::role(ColorRole::TextSecondary)),
+                        )
                         .action(
-                            Button::new("del-restore", crate::tr("Restore this turn"))
+                            Button::new("del-restore", crate::tr("Restore this file"))
                                 .variant(ButtonVariant::Secondary)
                                 .size(ButtonSize::Sm)
                                 .on_click(move |_, _, cx| {
-                                    d_undo.update(cx, |this, cx| this.undo(turn_ix, cx));
+                                    let p = restore_full.clone();
+                                    let text = restored.clone();
+                                    d_restore.update(cx, |this, cx| {
+                                        this.write(p.clone(), text);
+                                        this.read_file(host, p);
+                                        cx.notify();
+                                    });
                                 }),
                         )
                         .action(
@@ -1613,7 +1859,7 @@ impl Desk {
             .min_w(px(0.))
             .min_h(px(0.))
             .bg(theme::role(ColorRole::Background))
-            .child(head)
+            .children(head)
             .children(outside_banner)
             .children(self.viewer.lines.map(|(from, to)| {
                 div()
@@ -1734,24 +1980,35 @@ impl Desk {
             .zip(active.as_ref())
             .filter(|((id, ..), d)| *id == d.id && d.running);
 
+        let landscape = screen_frame.is_some_and(|((_, _, (w, h)), _)| *w > *h);
+        let (shell_w, shell_h, radius_outer, radius_inner): (f32, f32, f32, f32) = if landscape {
+            let h = screen_frame.map_or(160., |((_, _, (w, h)), _)| {
+                (280. * (*h as f32 / (*w).max(1) as f32)).clamp(140., 220.)
+            });
+            (280., h, 22., 17.)
+        } else {
+            (236., 500., 34., 29.)
+        };
+
         let inner_screen: AnyElement = if let Some(((_, image, (img_w, img_h)), dev)) = screen_frame
         {
             let (img_w, img_h) = (*img_w, *img_h);
             let origin = self.sims.origin.clone();
             let (at, touched, scrolled) = (self.sims.origin.clone(), dev.clone(), dev.clone());
             let host = self.session().map_or(crate::hub::Host::HERE, |s| s.host);
+            let (inner_w, inner_h) = ((shell_w - 10.).max(1.), (shell_h - 10.).max(1.));
             let pixel = move |pt: gpui::Point<gpui::Pixels>| {
                 let orig = *at.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 let rel = pt - orig;
-                let px_x = f32::from(rel.x) * (img_w as f32 / 226.);
-                let px_y = f32::from(rel.y) * (img_h as f32 / 490.);
+                let px_x = f32::from(rel.x) * (img_w as f32 / inner_w);
+                let px_y = f32::from(rel.y) * (img_h as f32 / inner_h);
                 (px_x.max(0.) as u32, px_y.max(0.) as u32)
             };
             div()
                 .id("fd-live-screen")
                 .relative()
                 .size_full()
-                .rounded(px(29.))
+                .rounded(px(radius_inner))
                 .overflow_hidden()
                 .bg(theme::role(ColorRole::Background))
                 .child(img(image.clone()).size_full())
@@ -1836,7 +2093,7 @@ impl Desk {
                 .justify_center()
                 .gap(px(10.))
                 .size_full()
-                .rounded(px(29.))
+                .rounded(px(radius_inner))
                 .p(px(16.))
                 .bg(theme::role(ColorRole::Layer02))
                 .text_center()
@@ -1879,14 +2136,13 @@ impl Desk {
         };
 
         let phone_shell = div()
-            .w(px(236.))
-            .h(px(500.))
+            .w(px(shell_w))
+            .h(px(shell_h))
             .flex_none()
-            .rounded(px(34.))
+            .rounded(px(radius_outer))
             .p(px(5.))
             .bg(theme::role(ColorRole::Layer03))
-            // The hardware's outline, outside its 236 × 500: the screen keeps
-            // its 226 × 490 that a touch is read against.
+            // The hardware's outline, outside its shell: the screen keeps its inner area.
             .shadow(vec![
                 BoxShadow {
                     color: theme::role(ColorRole::BorderStrong01),
@@ -1905,8 +2161,8 @@ impl Desk {
             ])
             .child(inner_screen);
 
-        let d_rail = desk;
-        let rail_dev = active;
+        let d_rail = desk.clone();
+        let rail_dev = active.clone();
         let host = self.session().map_or(crate::hub::Host::HERE, |s| s.host);
         let rail = DeviceControlsRail::new("fd-device-rail")
             .layer(LayerLevel::Two)
@@ -1940,15 +2196,70 @@ impl Desk {
                     }
                     (2, Some(device)) => {
                         this.call(host, Call::Screen { device });
+                        this.info(crate::tr("Screen captured"), None);
                     }
-                    _ => {
-                        this.open_surface(Surface::Devices, cx);
+                    (3, _) => {
+                        this.info(
+                            crate::tr("Video recording is not supported in split view."),
+                            None,
+                        );
                     }
+                    (4, _) => {
+                        this.viewer.split_keyboard = !this.viewer.split_keyboard;
+                        cx.notify();
+                    }
+                    _ => {}
                 });
             });
 
+        let keyboard_bar = self
+            .viewer
+            .split_keyboard
+            .then_some(active)
+            .flatten()
+            .map(|dev| {
+                let d_type = desk;
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_end()
+                    .gap(px(8.))
+                    .px(px(12.))
+                    .pb(px(12.))
+                    .child(
+                        div().flex_1().min_w(px(0.)).child(
+                            u0ui::components::Input::new("fd-type-input", &self.sims.typed)
+                                .label(crate::tr("Type into it"))
+                                .placeholder(crate::tr("Text to type"))
+                                .size(FieldSize::Sm)
+                                .layer(LayerLevel::Two),
+                        ),
+                    )
+                    .child(
+                        Button::new("fd-type-btn", crate::tr("Type"))
+                            .variant(ButtonVariant::Tertiary)
+                            .size(ButtonSize::Sm)
+                            .on_click(move |_, window, cx| {
+                                let target = dev.clone();
+                                d_type.update(cx, |this, cx| {
+                                    let text = this.sims.typed.read(cx).value().to_string();
+                                    this.sims
+                                        .typed
+                                        .update(cx, |i, cx| i.set_value("", window, cx));
+                                    this.call(
+                                        host,
+                                        Call::Device {
+                                            device: target,
+                                            act: Act::Type { text },
+                                        },
+                                    );
+                                });
+                            }),
+                    )
+            });
+
         div()
-            .w(px(316.))
+            .w(px(if landscape { 356. } else { 316. }))
             .flex_none()
             .h_full()
             .flex()
@@ -1971,5 +2282,6 @@ impl Desk {
                     .child(phone_shell)
                     .child(rail),
             )
+            .children(keyboard_bar)
     }
 }

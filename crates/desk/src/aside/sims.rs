@@ -15,8 +15,7 @@ use gpui::{AppContext as _, Context, Div, Entity, SharedString, Window, div, pre
 use u0ui::{
     components::{
         Button, ButtonSize, ButtonVariant, Empty, EmptyDescription, EmptyHeader, EmptyTitle,
-        FieldSize, Input, Spinner, SpinnerSize,
-        alert::{Alert, AlertVariant},
+        FieldSize, Input, Spinner, SpinnerSize, alert::AlertVariant,
     },
     icons::{CarbonIcon, Icon},
     t3::workspace::{DeviceAction, DeviceControlsRail},
@@ -275,12 +274,11 @@ impl Desk {
             );
 
         let outcome_alert = self.sims.axe_outcome.as_ref().map(|outcome| match outcome {
-            Ok(()) => Alert::new("axe-installed-alert")
-                .variant(AlertVariant::Success)
+            Ok(()) => crate::ui::alert("axe-installed-alert", AlertVariant::Success)
                 .title(crate::tr("AXe is installed"))
-                .description(div().max_w(px(300.)).child(crate::tr(
+                .words(crate::tr(
                     "iOS simulators are streamed and touched here now.",
-                ))),
+                )),
             Err(why) => crate::ui::alert("axe-failed-alert", AlertVariant::Error)
                 .title(crate::tr("AXe was not installed"))
                 .words(why.clone()),
@@ -403,14 +401,25 @@ impl Desk {
             .find(|d| !d.android && d.running)
             .filter(|_| missing.iter().any(|m| m == NO_SIMULATOR));
         let no_sim_alert = running_ios_no_sim.map(|d| {
+            let dir = (host == Host::HERE)
+                .then(crate::devices::active_developer_dir)
+                .flatten()
+                .map(|p| p.display().to_string());
+            let words = match dir {
+                Some(dir) => crate::tr_with(
+                    "Without AXe a simulator is touched in Simulator.app, and the Xcode in use (%{dir}) has none. Its screen shows here as pictures, one at a time.",
+                    &[("dir", &dir)],
+                ),
+                None => crate::tr(
+                    "Without AXe a simulator is touched in Simulator.app, and the Xcode in use has none. Its screen shows here as pictures, one at a time.",
+                ),
+            };
             crate::ui::alert("no-simulator-app-alert", AlertVariant::Warning)
                 .title(crate::tr_with(
                     "%{name} runs, but can’t be touched",
                     &[("name", &d.name)],
                 ))
-                .words(crate::tr(
-                    "Without AXe a simulator is touched in Simulator.app, and the Xcode in use has none. Its screen shows here as pictures, one at a time.",
-                ))
+                .words(words)
         });
 
         // While AXe installs, what is missing of it is not said: the busy line says it.
@@ -418,6 +427,15 @@ impl Desk {
             .iter()
             .filter(|m| *m != NO_SIMULATOR && !(self.sims.axe_installing && *m == AXE))
             .map(|m| {
+                let text = if m == "Xcode, for iOS simulators (Linux)" {
+                    crate::tr_with(
+                        "Xcode, for iOS simulators (%{machine} runs Linux)",
+                        &[("machine", &machine)],
+                    )
+                    .to_string()
+                } else {
+                    m.clone()
+                };
                 div()
                     .flex()
                     .items_start()
@@ -428,7 +446,7 @@ impl Desk {
                             .color(theme::role(ColorRole::IconSecondary)),
                     )
                     .child(
-                        ui::text(faces, crate::tr_with("Not found: %{m}", &[("m", m)]))
+                        ui::text(faces, crate::tr_with("Not found: %{m}", &[("m", &text)]))
                             .flex_1()
                             .min_w(px(0.))
                             .type_style(TypeStyle::Label01)

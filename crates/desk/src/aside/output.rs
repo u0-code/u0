@@ -4,7 +4,10 @@
 
 use agent_client_protocol::v1::schema::{ToolCallContent, ToolCallId};
 use gpui::component::{Sizable as _, input::Input};
-use gpui::{ClipboardItem, Context, Div, SharedString, div, prelude::*, px, uniform_list};
+use gpui::{
+    ClipboardItem, Context, Div, FontWeight, SharedString, StyledText, TextRun, div, prelude::*,
+    px, uniform_list,
+};
 use u0ui::prelude::*;
 
 use crate::{
@@ -12,9 +15,51 @@ use crate::{
     fonts::Faces,
     session::{Session, text_of},
     theme,
-    thread::output::{self, Line},
+    thread::{
+        kinds,
+        output::{self, Ink, Line},
+    },
     ui,
 };
+
+fn styled_output_line(faces: &Faces, line: &Line) -> StyledText {
+    let mut each = vec![Ink::Plain; line.text.len()];
+    for (r, ink) in &line.inks {
+        each[r.clone()].fill(*ink);
+    }
+    for r in kinds::alarms(&line.text) {
+        each[r].fill(Ink::Red);
+    }
+    let mut runs: Vec<TextRun> = Vec::new();
+    for ink in each {
+        let color = match ink {
+            Ink::Plain => theme::text(),
+            Ink::Red => theme::coral(),
+            Ink::Green => theme::code_argument(),
+            Ink::Yellow => theme::code_number(),
+            Ink::Blue => theme::code_program(),
+        };
+        if let Some(last) = runs.last_mut().filter(|r| r.color == color) {
+            last.len += 1;
+            continue;
+        }
+        runs.push(TextRun {
+            len: 1,
+            font: gpui::Font {
+                family: faces.mono.clone(),
+                features: gpui::FontFeatures::default(),
+                fallbacks: Some(crate::fonts::fallbacks(FontWeight::NORMAL)),
+                weight: FontWeight::NORMAL,
+                style: gpui::FontStyle::Normal,
+            },
+            color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        });
+    }
+    StyledText::new(SharedString::from(line.text.clone())).with_runs(runs)
+}
 
 impl Desk {
     /// Full text of the tool call `id` in session `s`, unfenced as the thread
@@ -64,11 +109,20 @@ impl Desk {
         let bytes = crate::tidy::shown(full.len() as u64);
         let tool = s.tools().find(|t| &t.call.tool_call_id == id);
         let title = tool.map_or_else(|| id.0.to_string(), crate::session::Tool::command_line);
-        // `LongAndMany`: how long it took, where that is known, and its size.
-        let said = tool
-            .and_then(crate::session::Tool::took_said)
-            .map(crate::when::took)
-            .map_or_else(|| bytes.clone(), |took| format!("{took} \u{b7} {bytes}"));
+        // `LongAndMany`: `exit <code> · <took> · <bytes>`.
+        let exit = tool
+            .and_then(|t| t.call.raw_output.as_ref())
+            .and_then(|v| v.get("exit_code").or_else(|| v.get("exitCode")))
+            .and_then(serde_json::Value::as_i64);
+        let mut parts = Vec::new();
+        if let Some(code) = exit {
+            parts.push(crate::tr_with("exit %{code}", &[("code", &code)]).to_string());
+        }
+        if let Some(took) = tool.and_then(crate::session::Tool::took_said) {
+            parts.push(crate::when::took(took));
+        }
+        parts.push(bytes);
+        let said = parts.join(" \u{00b7} ");
 
         let query = if self.find.open {
             self.find.input.read(cx).value().trim().to_lowercase()
@@ -199,10 +253,10 @@ impl Desk {
                     let matched =
                         !query_list.is_empty() && line.text.to_lowercase().contains(&query_list);
                     let current = active_line == Some(ix);
-                    // `.lmb-out pre`: mono 12/18 in `text-primary`, 12px at each side.
+                    // `LongAndMany`: mono 12/19 in `text-primary`, 16px at each side.
                     div()
-                        .h(px(crate::style::MONO_LINE))
-                        .px(px(12.))
+                        .h(px(19.))
+                        .px(px(16.))
                         .when(current, |d| d.bg(color(ColorRole::LayerSelected02)))
                         .when(matched && !current, |d| {
                             d.bg(color(ColorRole::LayerSelected01))
@@ -211,14 +265,18 @@ impl Desk {
                         .whitespace_nowrap()
                         .font_family(faces_list.mono.clone())
                         .text_size(px(crate::style::MONO))
-                        .line_height(px(crate::style::MONO_LINE))
+                        .line_height(px(19.))
                         .text_color(theme::text())
-                        .child(output::styled_one(&faces_list, line))
+                        .child(if line.text.is_empty() {
+                            output::styled_one(&faces_list, line)
+                        } else {
+                            styled_output_line(&faces_list, line)
+                        })
                 })
                 .collect()
         })
         .track_scroll(&self.output_scroll)
-        .py(px(8.))
+        .py(px(12.))
         .flex_1()
         .min_h(px(0.));
 
