@@ -1,99 +1,127 @@
-//! Settings → Projects, as t3code's: the projects, each a click from its
-//! page, where it is named, its icon shown, the agent and the way of
-//! working its new sessions take chosen, pinned, archived, or removed.
+//! `Settings › Projects` (`SetProjects.dc.html`): inline project overview
+//! (reorderable non-archived list + scratch row), `New projects` settings, and
+//! inline detail for the selected project (header, Repositories + external
+//! folders, Actions from `u0.json`, and Environment variables from `Prefs::env`).
 
 use std::path::{Path, PathBuf};
 
-use gpui::component::{
-    Sizable as _,
-    button::{Button, ButtonVariants as _},
-    input::Input,
-    menu::{DropdownMenu as _, PopupMenuItem},
-};
+use gpui::component::WindowExt as _;
 use gpui::{AnyElement, Context, Div, SharedString, Window, div, prelude::*, px};
+use u0ui::{
+    components::{
+        badge::{Badge, BadgeSize, BadgeVariant},
+        button::{Button as CarbonButton, ButtonSize, ButtonVariant},
+        checkbox::Checkbox,
+        dropdown_menu::{DropdownMenu, DropdownMenuKind, DropdownMenuSize},
+        form::FieldSize,
+        input::Input as CarbonInput,
+        list_box::ListItem,
+        menu::MenuItem,
+        select::Select,
+        textarea::Textarea as CarbonTextarea,
+    },
+    icons::{CarbonIcon, Icon as CarbonGlyph},
+    theme::LayerLevel,
+    tokens::ColorRole,
+    u0::settings::{ScriptRow, ScriptRowTexts},
+};
 
 use super::srow::{SGroup, SRow, carbon_page, whole_row};
 use crate::{
-    desk::{Desk, Place, Renaming},
-    fonts::Faces,
+    desk::{Desk, Place, Renaming, projects::MARKS},
+    fonts::{Faces, Weighted as _},
+    proto::Call,
     theme, ui,
 };
 
 impl Desk {
-    /// The projects, each a row that opens its page; archived ones too.
-    /// With a project chosen, its page.
+    /// Carbon `Projects` page (`SetProjects.dc.html`): overview list + inline selected detail.
     pub(super) fn projects_tab(
         &self,
         query: &str,
         faces: &Faces,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if let Some(folder) = self.pages.project.clone() {
-            return self.project_page(&folder, query, faces, cx);
-        }
+        let on = self.pages.on;
+        let active_folders: Vec<Place> = (self.edited().folders.iter())
+            .map(|f| Place::new(on, f.clone()))
+            .filter(|p| !self.prefs(p).archived)
+            .collect();
+
+        let selected = self
+            .pages
+            .project
+            .clone()
+            .filter(|p| p.host == on && active_folders.contains(p))
+            .or_else(|| active_folders.first().cloned());
+
+        let desk_add = cx.entity();
+        let desk_clone = cx.entity();
         let desk_folders = cx.entity();
         let host_folders = self.edited().host_folders;
-        let groups = vec![
+
+        let mut groups = vec![
             SGroup::of(
-                "",
+                crate::tr("Project overview"),
                 vec![
                     whole_row(
                         "projects-list",
-                        "projects folders pinned archived",
-                        self.project_list(faces, cx),
+                        "projects overview pinned reorder scratch",
+                        self.project_overview_list(&active_folders, selected.as_ref(), faces, cx),
                     ),
                     whole_row(
                         "projects-actions",
                         "add clone",
                         div()
                             .flex()
-                            .gap(px(8.))
+                            .items_center()
+                            .gap(px(12.))
                             .child(
-                                super::srow::button(
-                                    "projects-add",
-                                    crate::tr("Add project"),
-                                    ui::Weight::Secondary,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, window, cx| {
-                                        this.close_settings(window, cx);
-                                        this.add_project_page(window, cx);
-                                    },
-                                )),
+                                CarbonButton::new("projects-add", crate::tr("Add project"))
+                                    .variant(ButtonVariant::Tertiary)
+                                    .size(ButtonSize::Sm)
+                                    .icon(CarbonIcon::Add)
+                                    .on_click(move |_, window, cx| {
+                                        desk_add.update(cx, |this, cx| {
+                                            this.close_settings(window, cx);
+                                            this.add_project_page(window, cx);
+                                        });
+                                    }),
                             )
                             .child(
-                                super::srow::button(
+                                CarbonButton::new(
                                     "projects-clone",
                                     crate::tr("Clone a repository…"),
-                                    ui::Weight::Secondary,
                                 )
-                                .on_click(cx.listener(
-                                    |this, _, window, cx| {
+                                .variant(ButtonVariant::Ghost)
+                                .size(ButtonSize::Sm)
+                                .on_click(move |_, window, cx| {
+                                    desk_clone.update(cx, |this, cx| {
                                         this.close_settings(window, cx);
                                         this.clone_page(window, cx);
-                                    },
-                                )),
+                                    });
+                                }),
                             ),
                     ),
                 ],
-            ),
+            )
+            .description(crate::tr(
+                "Drag to reorder. Pinned projects stay on top; archived ones leave the sidebar.",
+            )),
             SGroup::new(
                 crate::tr("New projects"),
                 vec![
                     SRow::new("projects-in-row", crate::tr("New projects go in"))
                         .description(crate::tr_with(
                             "%{folder}: a project made or cloned in the palette.",
-                            &[("folder", &Desk::shown(&self.projects_in(self.pages.on)))],
+                            &[("folder", &Desk::shown(&self.projects_in(on)))],
                         ))
-                        .control(
-                            // macOS's folder picker shows this Mac's folders.
-                            super::srow::button(
-                                "projects-in",
-                                crate::tr("Choose…"),
-                                ui::Weight::Secondary,
-                            )
-                            .on_click(cx.listener(|_, _, _, cx| Desk::choose_parent(cx))),
-                        ),
+                        .button(crate::tr("Choose…"), ButtonVariant::Tertiary, {
+                            let d_parent = cx.entity();
+                            move |_, cx| {
+                                d_parent.update(cx, |_, cx| Desk::choose_parent(cx));
+                            }
+                        }),
                     SRow::new("host-folders", crate::tr("Clone into host folders"))
                         .description(crate::tr(
                             "A clone goes in <host>/<owner>/<repo> there, as ghq lays them out.",
@@ -108,6 +136,11 @@ impl Desk {
                 ],
             ),
         ];
+
+        if let Some(folder) = &selected {
+            groups.extend(self.selected_project_groups(folder, faces, cx));
+        }
+
         carbon_page(
             "settings-projects",
             super::Tab::Projects.title(),
@@ -119,27 +152,44 @@ impl Desk {
         )
     }
 
-    /// The projects, each a row that opens its page, with its threads
-    /// counted; dragged onto another, it goes before it, in the order the
-    /// sidebar keeps by hand.
-    fn project_list(&self, faces: &Faces, cx: &mut Context<Self>) -> Div {
+    fn project_overview_list(
+        &self,
+        active_folders: &[Place],
+        selected: Option<&Place>,
+        faces: &Faces,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let on = self.pages.on;
-        let mut folders: Vec<Place> = (self.edited().folders.iter())
-            .map(|f| Place::new(on, f.clone()))
-            .collect();
-        folders.sort_by_key(|f| (self.prefs(f).archived, !self.prefs(f).pinned));
+        let machine_name = self
+            .machine(on)
+            .map_or_else(|| crate::tr("This Mac").to_string(), |m| m.name.clone());
+        let mut folders: Vec<Place> = active_folders.to_vec();
+        folders.sort_by_key(|f| !self.prefs(f).pinned);
+
+        let scratch_count = (self.sessions.all.iter())
+            .filter(|s| {
+                s.host == on
+                    && s.parent.is_none()
+                    && s.beside.is_none()
+                    && !s.is_draft()
+                    && !s.meta.flags.archived
+                    && s.meta.project.as_os_str().is_empty()
+            })
+            .count();
+
         div()
             .flex()
             .flex_col()
             .w_full()
             .children(folders.into_iter().enumerate().map(|(n, folder)| {
                 let prefs = self.prefs(&folder);
+                let is_selected = selected == Some(&folder);
                 let open = folder.clone();
                 let icon = self.icon_of(&folder);
                 let threads = (self.sessions.all.iter())
                     .filter(|s| s.parent.is_none() && Place::project_of(s) == folder)
                     .count();
-                let threads = crate::tr_with(
+                let thread_word = crate::tr_with(
                     if threads == 1 {
                         "%{sessions} thread"
                     } else {
@@ -154,19 +204,41 @@ impl Desk {
                 let onto = folder.folder.clone();
                 div()
                     .id(SharedString::from(format!("project-{n}")))
+                    .relative()
                     .on_drag(dragged, |d, _, _, cx| cx.new(|_| d.clone()))
-                    .drag_over::<Moved>(|st, _, _, _| st.bg(theme::row_hover()))
+                    .drag_over::<Moved>(|st, _, _, _| st.bg(theme::role(ColorRole::LayerHover01)))
                     .on_drop(cx.listener(move |this, d: &Moved, _, cx| {
                         this.move_project(&d.folder, &onto, cx);
                     }))
                     .flex()
                     .items_center()
                     .gap(px(12.))
-                    .px(px(4.))
+                    .px(px(12.))
                     .h(px(52.))
+                    .border_b_1()
+                    .border_color(theme::role(ColorRole::BorderSubtle01))
+                    .when(is_selected, |d| {
+                        d.bg(theme::role(ColorRole::LayerSelected01)).child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top_0()
+                                .bottom_0()
+                                .w(px(3.))
+                                .bg(theme::role(ColorRole::BorderInteractive)),
+                        )
+                    })
+                    .when(!is_selected, |d| {
+                        d.hover(|s| s.bg(theme::role(ColorRole::LayerHover01)))
+                    })
                     .cursor_pointer()
-                    .hover(|d| d.bg(theme::row_hover()))
-                    .child(crate::desk::projects::project_icon(icon, 16.))
+                    .child(
+                        CarbonGlyph::carbon(CarbonIcon::Draggable)
+                            .size_length(px(16.))
+                            .color(theme::role(ColorRole::IconSecondary))
+                            .flex_none(),
+                    )
+                    .child(crate::desk::projects::project_icon(icon, 20.))
                     .child(
                         div()
                             .flex()
@@ -175,29 +247,47 @@ impl Desk {
                             .min_w(px(0.))
                             .child(
                                 ui::text(faces, self.project_name(&folder))
-                                    .text_size(px(crate::style::LABEL)),
+                                    .text_size(px(crate::style::BODY))
+                                    .text_color(theme::text()),
                             )
-                            .child(ui::fine(
-                                faces,
-                                format!("{} · {threads}", Desk::shown(&folder.folder)),
-                            )),
+                            .child(ui::fine(faces, format!("{machine_name} · {thread_word}"))),
                     )
                     .when(prefs.pinned, |d| {
-                        d.child(ui::fine(faces, crate::tr("Pinned")))
+                        d.child(
+                            CarbonGlyph::carbon(CarbonIcon::PinFilled)
+                                .size_length(px(14.))
+                                .color(theme::role(ColorRole::IconSecondary))
+                                .flex_none(),
+                        )
                     })
-                    .when(prefs.archived, |d| {
-                        d.child(ui::fine(faces, crate::tr("Archived")))
-                    })
-                    .child(ui::icon("chevron-right", 12.).text_color(theme::faint()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.pages.project = Some(open.clone());
                         cx.notify();
                     }))
             }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .px(px(12.))
+                    .h(px(44.))
+                    .text_color(theme::text2())
+                    .child(
+                        CarbonGlyph::carbon(CarbonIcon::Chat)
+                            .size_length(px(16.))
+                            .color(theme::role(ColorRole::IconSecondary)),
+                    )
+                    .child(ui::fine(
+                        faces,
+                        crate::tr_with(
+                            "No project (scratch threads) · %{n} threads",
+                            &[("n", &scratch_count)],
+                        ),
+                    )),
+            )
     }
 
-    /// Put the project `folder` before `onto` among the server's
-    /// projects, the order they keep by hand.
     fn move_project(&mut self, folder: &Path, onto: &Path, cx: &mut Context<Self>) {
         let folders = &mut self.edited_mut().folders;
         let (Some(from), Some(to)) = (
@@ -212,52 +302,117 @@ impl Desk {
         cx.notify();
     }
 
-    /// One project's page.
-    fn project_page(
+    fn selected_project_groups(
         &self,
         folder: &Place,
-        query: &str,
         faces: &Faces,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let mut rows: Vec<(SharedString, AnyElement)> = vec![
-            whole_row(
-                "project-back",
-                "",
-                div().flex().child(
-                    Button::new("all-projects")
-                        .ghost()
-                        .small()
-                        .icon(ui::glyph("chevron-left"))
-                        .label(crate::tr("Projects"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.pages.project = None;
-                            cx.notify();
+    ) -> Vec<SGroup> {
+        let name = self.project_name(folder);
+        let prefs = self.prefs(folder);
+        let icon = self.icon_of(folder);
+
+        let renaming = matches!(&self.renaming, Some(Renaming::Project(f)) if f == folder);
+        let marking = matches!(&self.renaming, Some(Renaming::Mark(f)) if f == folder);
+        let (desk_bring, desk_archive) = (cx.entity(), cx.entity());
+        let dir_arch = folder.clone();
+
+        let title_el: AnyElement = if renaming {
+            div()
+                .w(px(220.))
+                .child(
+                    CarbonInput::new("proj-rename-input", &self.rename)
+                        .layer(LayerLevel::Two)
+                        .size(FieldSize::Sm),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    ui::text(faces, name.clone())
+                        .text_size(px(16.))
+                        .weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(theme::text()),
+                )
+                .child(
+                    CarbonButton::new("proj-rename", crate::tr("Rename"))
+                        .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::Sm)
+                        .on_click(Self::on_project(cx, folder, |d, f, window, cx| {
+                            d.begin_rename(Renaming::Project(f.clone()), window, cx);
                         })),
-                ),
-            ),
-            SRow::new("project-name", crate::tr("Name"))
-                .description(crate::tr("What the sidebar calls it."))
-                .control(self.project_name_control(folder, faces, cx))
-                .into_search_row(),
-            SRow::new("project-icon-row", crate::tr("Icon"))
-                .description(crate::tr(
-                    "An image, or letters or an emoji on a colour. Automatic uses its own icon.",
-                ))
-                .control(self.icon_control(folder, self.icon_of(folder), cx))
-                .into_search_row(),
+                )
+                .into_any_element()
+        };
+
+        let header_card = div()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .w_full()
+            .child(crate::desk::projects::project_icon(icon, 32.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .gap(px(2.))
+                    .child(title_el)
+                    .child(ui::fine(faces, Desk::shown(&folder.folder))),
+            )
+            .when(marking, |d| {
+                d.child(
+                    div().w(px(80.)).child(
+                        CarbonInput::new("proj-mark-input", &self.rename)
+                            .layer(LayerLevel::Two)
+                            .size(FieldSize::Sm),
+                    ),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        CarbonButton::new("proj-bring-in", crate::tr("Bring in threads…"))
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Sm)
+                            .on_click(move |_, window, cx| {
+                                desk_bring.update(cx, |this, cx| {
+                                    this.pick_settings_tab(super::Tab::Archive, window, cx);
+                                });
+                            }),
+                    )
+                    .child(Self::icon_dropdown(folder, cx))
+                    .child(
+                        CarbonButton::new("proj-archive", crate::tr("Archive project"))
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Sm)
+                            .on_click(move |_, _, cx| {
+                                let p = dir_arch.clone();
+                                desk_archive.update(cx, |this, cx| this.archive_project(&p, cx));
+                            }),
+                    ),
+            );
+
+        let mut settings_rows = vec![
+            whole_row("proj-header-card", name.clone(), header_card),
             SRow::new("project-agent-row", crate::tr("Agent"))
                 .description(crate::tr("The agent its new threads begin with."))
-                .control(self.project_agent(folder, cx))
+                .control(self.project_agent_select(folder, cx))
                 .into_search_row(),
         ];
         if self.held.get(folder).is_some_and(|h| h.repo) {
-            let worktree = self
-                .prefs(folder)
+            let worktree = prefs
                 .worktree
                 .unwrap_or(self.settings_on(folder.host).worktree);
             let (desk, dir) = (cx.entity(), folder.clone());
-            rows.push(
+            settings_rows.push(
                 SRow::new("project-worktree", crate::tr("New threads"))
                     .description(crate::tr("In the folder, or a worktree on a new branch."))
                     .segmented(
@@ -273,287 +428,690 @@ impl Desk {
                     .into_search_row(),
             );
         }
-        let prefs = self.prefs(folder);
-        let switch =
-            |id: &'static str,
-             title: &'static str,
-             about: &'static str,
-             on: bool,
-             flip: fn(&mut Desk, &Place, &mut Window, &mut Context<Desk>)| {
-                let (desk, dir) = (cx.entity(), folder.clone());
-                SRow::new(id, crate::tr(title))
-                    .description(crate::tr(about))
-                    .switch(on, move |_, window, cx| {
-                        desk.update(cx, |d, cx| flip(d, &dir, window, cx));
-                    })
-                    .into_search_row()
-            };
-        rows.push(switch(
-            "project-pinned",
-            "Pinned",
-            "Pinned projects come first in the sidebar and in project pickers.",
-            prefs.pinned,
-            |d, f, _, cx| d.toggle_project_pin(f, cx),
-        ));
-        rows.push(switch(
-            "project-pull",
-            "Pull its default branch",
-            "On start and each fetch, when clean and it can fast-forward.",
-            prefs.pull,
-            |d, f, _, cx| d.set_prefs(f, cx, |p| p.pull = !p.pull),
-        ));
-        rows.push(switch(
-            "project-archived",
-            "Archived",
-            "Hidden from the sidebar and pickers. Threads and files are kept.",
-            prefs.archived,
-            |d, f, _, cx| {
-                if d.prefs(f).archived {
-                    d.restore_project(f, cx);
-                } else {
-                    d.archive_project(f, cx);
-                }
-            },
-        ));
-        let danger = SRow::new("remove-project-row", crate::tr("Remove project"))
-            .description(crate::tr(
-                "Forgets the project and its threads here. Files on disk are not touched.",
-            ))
-            .control(
-                Button::new("remove-project")
-                    .danger()
-                    .small()
-                    .label(crate::tr("Remove…"))
-                    .on_click(Self::on_project(cx, folder, Desk::ask_remove_project)),
-            );
-        let mut groups = vec![SGroup::of("", rows)];
-        groups.extend(self.repositories(folder));
-        groups.push(SGroup::new(
-            crate::tr("Checkouts"),
-            self.checkouts(folder, cx),
-        ));
-        groups.push(SGroup::new(crate::tr("Danger zone"), vec![danger]));
-        carbon_page(
-            "settings-project",
-            self.project_name(folder).into(),
-            Desk::shown(&folder.folder).into(),
-            self.carbon_settings_banner(super::Tab::Projects, cx),
-            groups,
-            query,
-            faces,
-        )
+        let (dp, fp) = (cx.entity(), folder.clone());
+        settings_rows.push(
+            SRow::new("project-pinned", crate::tr("Pinned"))
+                .description(crate::tr(
+                    "Pinned projects come first in the sidebar and in project pickers.",
+                ))
+                .switch(prefs.pinned, move |_, _, cx| {
+                    dp.update(cx, |d, cx| d.toggle_project_pin(&fp, cx));
+                })
+                .into_search_row(),
+        );
+        let (du, fu) = (cx.entity(), folder.clone());
+        settings_rows.push(
+            SRow::new("project-pull", crate::tr("Pull its default branch"))
+                .description(crate::tr(
+                    "On start and each fetch, when clean and it can fast-forward.",
+                ))
+                .switch(prefs.pull, move |_, _, cx| {
+                    du.update(cx, |d, cx| d.set_prefs(&fu, cx, |p| p.pull = !p.pull));
+                })
+                .into_search_row(),
+        );
+        settings_rows.push(
+            SRow::new("remove-project-row", crate::tr("Remove project"))
+                .description(crate::tr(
+                    "Forgets the project and its threads here. Files on disk are not touched.",
+                ))
+                .button(crate::tr("Remove…"), ButtonVariant::DangerTertiary, {
+                    let (dr, fr) = (cx.entity(), folder.clone());
+                    move |window, cx| {
+                        dr.update(cx, |d, cx| d.ask_remove_project(&fr, window, cx));
+                    }
+                })
+                .into_search_row(),
+        );
+
+        vec![
+            SGroup::of("", settings_rows),
+            self.project_repositories_group(folder, &name, cx),
+            self.project_actions_group(folder, &name, cx),
+            self.project_env_group(folder, &name, faces, cx),
+        ]
     }
 
-    /// The project's name, and the way to rename it, or the field it is
-    /// renamed in.
-    fn project_name_control(
-        &self,
-        folder: &Place,
-        faces: &Faces,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        if matches!(&self.renaming, Some(Renaming::Project(f)) if f == folder) {
-            return div()
-                .w(px(220.))
-                .child(Input::new(&self.rename).small())
-                .into_any_element();
+    fn project_agent_select(&self, folder: &Place, cx: &mut Context<Self>) -> AnyElement {
+        let prefs = self.prefs(folder);
+        let current = prefs.agent.as_deref().unwrap_or("__default__");
+        let mut items = vec![ListItem::labeled(
+            "__default__",
+            crate::tr("The one on screen"),
+        )];
+        for slot in self.slots_on(folder.host) {
+            items.push(ListItem::labeled(
+                slot.entry.id.clone(),
+                self.name_of(&slot.entry.id),
+            ));
         }
+        let (desk, dir) = (cx.entity(), folder.clone());
         div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .child(ui::text(faces, self.project_name(folder)).text_size(px(crate::style::LABEL)))
+            .w(px(240.))
             .child(
-                Button::new("rename-project")
-                    .ghost()
-                    .small()
-                    .label(crate::tr("Rename"))
-                    .on_click(Self::on_project(cx, folder, |d, f, window, cx| {
-                        d.begin_rename(Renaming::Project(f.clone()), window, cx);
-                    })),
+                Select::new("project-agent")
+                    .size(FieldSize::Sm)
+                    .layer(LayerLevel::Two)
+                    .items(items)
+                    .value(Some(SharedString::from(current.to_owned())))
+                    .on_value_change(move |val, _, cx| {
+                        let picked = val
+                            .filter(|v| v.as_ref() != "__default__")
+                            .map(std::string::ToString::to_string);
+                        desk.update(cx, |d, cx| d.set_project_agent(&dir, picked, cx));
+                    }),
             )
             .into_any_element()
     }
 
-    /// The agent the project's new sessions begin with, and the menu of
-    /// those there are.
-    fn project_agent(&self, folder: &Place, cx: &mut Context<Self>) -> AnyElement {
-        let prefs = self.prefs(folder);
-        let agent_name = prefs.agent.as_deref().map_or_else(
-            || crate::tr("The one on screen").to_string(),
-            |a| self.name_of(a),
-        );
-        let desk = cx.entity();
-        let (menu_dir, menu_agent) = (folder.clone(), prefs.agent.clone());
-        let agents: Vec<(Option<String>, String)> =
-            std::iter::once((None, crate::tr("The one on screen").to_string()))
-                .chain(
-                    self.slots_on(folder.host)
-                        .map(|s| (Some(s.entry.id.clone()), self.name_of(&s.entry.id))),
-                )
-                .collect();
-        Button::new("project-agent")
-            .outline()
-            .small()
-            .label(agent_name)
-            .dropdown_menu(move |mut menu, _, _| {
-                for (id, name) in &agents {
-                    let (desk, dir, id) = (desk.clone(), menu_dir.clone(), id.clone());
-                    menu = menu.item(
-                        PopupMenuItem::new(name.clone())
-                            .checked(menu_agent == id)
-                            .on_click(move |_, _, cx| {
-                                desk.update(cx, |d, cx| d.set_project_agent(&dir, id.clone(), cx));
-                            }),
-                    );
-                }
-                menu
-            })
-            .into_any_element()
-    }
+    fn icon_dropdown(folder: &Place, cx: &mut Context<Self>) -> DropdownMenu {
+        let (d_auto, d_pic, d_mark) = (cx.entity(), cx.entity(), cx.entity());
+        let (f_auto, f_pic, f_mark) = (folder.clone(), folder.clone(), folder.clone());
+        let mut menu = DropdownMenu::new("project-icon-menu")
+            .kind(DropdownMenuKind::Ghost)
+            .size(DropdownMenuSize::Sm)
+            .label(crate::tr("Change icon"))
+            .item(
+                MenuItem::item(crate::tr("Automatic")).on_select(move |_, cx| {
+                    d_auto.update(cx, |d, cx| d.set_prefs(&f_auto, cx, |p| p.icon = None));
+                }),
+            )
+            .item(
+                MenuItem::item(crate::tr("Choose a picture…")).on_select(move |_, cx| {
+                    d_pic.update(cx, |_, cx| Desk::choose_icon(&f_pic, cx));
+                }),
+            )
+            .item(
+                MenuItem::item(crate::tr("Letters or an emoji…")).on_select(move |window, cx| {
+                    d_mark.update(cx, |d, cx| {
+                        d.begin_rename(Renaming::Mark(f_mark.clone()), window, cx);
+                    });
+                }),
+            )
+            .item(MenuItem::divider());
 
-    /// The repositories the project's folder holds, as it was found to:
-    /// itself, or each inside it. None for a folder of none.
-    fn repositories(&self, folder: &Place) -> Option<SGroup> {
-        let held = self.held.get(folder)?;
-        let rows: Vec<SRow> = if held.repo {
-            vec![
-                SRow::new("project-repo-self", crate::tr("The folder itself"))
-                    .description(crate::tr("One repository.")),
-            ]
-        } else {
-            (held.repos.iter())
-                .enumerate()
-                .map(|(n, r)| {
-                    let shown = r.strip_prefix(&folder.folder).unwrap_or(r);
-                    SRow::new(
-                        SharedString::from(format!("project-repo-{n}")),
-                        shown.display().to_string(),
-                    )
-                })
-                .collect()
-        };
-        (!rows.is_empty()).then(|| {
-            SGroup::new(crate::tr("Repositories"), rows).description(crate::tr(
-                "Each has its own changes, commits and pull request in the Diff tab.",
-            ))
-        })
-    }
-
-    /// Where the project is checked out: its folder, and each of u0's
-    /// worktrees of it, with the sessions in it, each one removable.
-    fn checkouts(&self, folder: &Place, cx: &mut Context<Self>) -> Vec<SRow> {
-        let mut worktrees: Vec<(crate::git::Worktree, u64, usize)> = Vec::new();
-        for s in self
-            .sessions
-            .all
-            .iter()
-            .filter(|s| Place::project_of(s) == *folder)
-        {
-            let Some(wt) = &s.meta.worktree else { continue };
-            match worktrees.iter_mut().find(|(w, ..)| w.path == wt.path) {
-                Some((.., n)) => *n += 1,
-                None => worktrees.push((wt.clone(), s.key, 1)),
-            }
+        for (n, (name, _)) in MARKS.iter().enumerate() {
+            let (d_col, f_col) = (cx.entity(), folder.clone());
+            menu = menu.item(MenuItem::item(crate::tr(name)).on_select(move |_, cx| {
+                #[allow(clippy::cast_possible_truncation, reason = "MARKS has 8 elements")]
+                let col = n as u8;
+                d_col.update(cx, |d, cx| d.mark_colour(&f_col, col, cx));
+            }));
         }
-        let mut rows = vec![
-            SRow::new("checkout-main", Desk::shown(&folder.folder))
-                .description(crate::tr("The project's own folder.")),
-        ];
-        for (n, (wt, key, sessions)) in worktrees.into_iter().enumerate() {
-            let about = crate::tr_with(
-                if sessions == 1 {
-                    "%{branch} · %{sessions} thread"
-                } else {
-                    "%{branch} · %{sessions} threads"
-                },
-                &[("branch", &wt.branch), ("sessions", &sessions)],
-            );
-            rows.push(
-                SRow::new(
-                    SharedString::from(format!("checkout-{n}")),
-                    Desk::shown(&wt.path),
-                )
-                .description(about)
-                .control(
-                    Button::new(SharedString::from(format!("remove-checkout-{n}")))
-                        .ghost()
-                        .small()
-                        .label(crate::tr("Remove"))
-                        .tooltip(crate::tr(
-                            "Its branch is kept; one with changes not committed is refused",
-                        ))
-                        .on_click(cx.listener(move |this, _, _, _| {
-                            this.remove_checkout(wt.clone(), key);
-                        })),
-                ),
-            );
-        }
-        rows
+        menu
     }
 
-    /// The project's icon, and the menu that changes it; its mark's
-    /// letters typed in place.
-    fn icon_control(
+    fn project_repositories_group(
         &self,
         folder: &Place,
-        icon: Option<crate::settings::Icon>,
+        project_name: &str,
         cx: &mut Context<Self>,
-    ) -> Div {
-        use crate::desk::projects::MARKS;
-        let marking = matches!(&self.renaming, Some(Renaming::Mark(f)) if f == folder);
-        let (desk, dir) = (cx.entity(), folder.clone());
-        let menu = Button::new("project-icon")
-            .outline()
-            .small()
-            .label(crate::tr("Change"))
-            .dropdown_menu(move |mut menu, _, _| {
-                let on = |f: fn(&mut Desk, &Place, &mut Window, &mut Context<Desk>)| {
-                    let (desk, dir) = (desk.clone(), dir.clone());
-                    move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut gpui::App| {
-                        desk.update(cx, |d, cx| f(d, &dir, window, cx));
-                    }
-                };
-                menu = menu
-                    .item(
-                        PopupMenuItem::new(crate::tr("Automatic")).on_click(on(|d, f, _, cx| {
-                            d.set_prefs(f, cx, |p| p.icon = None);
-                        })),
-                    )
-                    .item(
-                        PopupMenuItem::new(crate::tr("Choose a picture…"))
-                            .on_click(on(|_, f, _, cx| Desk::choose_icon(f, cx))),
-                    )
-                    .item(
-                        PopupMenuItem::new(crate::tr("Letters or an emoji…")).on_click(on(
-                            |d, f, w, cx| {
-                                d.begin_rename(Renaming::Mark(f.clone()), w, cx);
-                            },
-                        )),
-                    )
-                    .separator();
-                for (n, (name, _)) in MARKS.iter().enumerate() {
-                    let (desk, dir) = (desk.clone(), dir.clone());
-                    menu = menu.item(PopupMenuItem::new(crate::tr(name)).on_click(
-                        move |_, _, cx| {
-                            desk.update(cx, |d, cx| d.mark_colour(&dir, n as u8, cx));
-                        },
-                    ));
+    ) -> SGroup {
+        let mut rows: Vec<(SharedString, AnyElement)> = Vec::new();
+        if let Some(held) = self.held.get(folder) {
+            if held.repo {
+                rows.push(
+                    SRow::new("proj-repo-self", crate::tr("The folder itself"))
+                        .description(crate::tr("Main git repository."))
+                        .into_search_row(),
+                );
+            } else {
+                for (n, r) in held.repos.iter().enumerate() {
+                    let rel = r.strip_prefix(&folder.folder).unwrap_or(r);
+                    let excluded = self.prefs(folder).excluded_submodules.contains(r);
+                    let (desk, dir, path) = (cx.entity(), folder.clone(), r.clone());
+                    rows.push(
+                        SRow::new(
+                            SharedString::from(format!("proj-sub-{n}")),
+                            rel.display().to_string(),
+                        )
+                        .description(crate::tr(if excluded {
+                            "Excluded from worktrees"
+                        } else {
+                            "Included in worktrees"
+                        }))
+                        .switch(!excluded, move |include, _, cx| {
+                            let path = path.clone();
+                            desk.update(cx, |d, cx| {
+                                d.set_prefs(&dir, cx, |p| {
+                                    p.excluded_submodules.retain(|x| x != &path);
+                                    if !include {
+                                        p.excluded_submodules.push(path);
+                                    }
+                                });
+                            });
+                        })
+                        .into_search_row(),
+                    );
                 }
-                menu
-            });
-        div()
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .child(crate::desk::projects::project_icon(icon, 20.))
-            .when(marking, |d| {
-                d.child(div().w(px(80.)).child(Input::new(&self.rename).small()))
-            })
-            .child(menu)
+            }
+        }
+        for (n, ext) in self.prefs(folder).external_folders.iter().enumerate() {
+            let (desk, dir, path) = (cx.entity(), folder.clone(), ext.clone());
+            rows.push(
+                SRow::new(
+                    SharedString::from(format!("proj-ext-{n}")),
+                    Desk::shown(ext),
+                )
+                .description(crate::tr("External folder"))
+                .button(crate::tr("Remove"), ButtonVariant::Ghost, move |_, cx| {
+                    let path = path.clone();
+                    desk.update(cx, |d, cx| {
+                        d.set_prefs(&dir, cx, |p| p.external_folders.retain(|x| x != &path));
+                    });
+                })
+                .into_search_row(),
+            );
+        }
+
+        let (desk_ext, dir_ext) = (cx.entity(), folder.clone());
+        rows.push(whole_row(
+            "proj-add-external-row",
+            "external folder",
+            CarbonButton::new("proj-add-external", crate::tr("Add external folder"))
+                .variant(ButtonVariant::Tertiary)
+                .size(ButtonSize::Sm)
+                .icon(CarbonIcon::Add)
+                .on_click(move |_, _, cx| {
+                    let dir = dir_ext.clone();
+                    desk_ext.update(cx, |this, cx| {
+                        this.pages.project = Some(dir);
+                        Desk::ask_folder(
+                            &crate::tr("Add external folder"),
+                            |d, f| {
+                                if let Some(dir) = d.pages.project.clone() {
+                                    let prefs = d.edited_mut().prefs.entry(dir.folder).or_default();
+                                    if !prefs.external_folders.contains(&f) {
+                                        prefs.external_folders.push(f);
+                                        d.save_edited();
+                                    }
+                                }
+                            },
+                            cx,
+                        );
+                    });
+                }),
+        ));
+
+        SGroup::of(
+            crate::tr_with("Repositories in %{project}", &[("project", &project_name)]),
+            rows,
+        )
     }
 
-    /// A listener doing `f` to the project `dir`, whatever its event.
+    fn project_actions_group(
+        &self,
+        folder: &Place,
+        project_name: &str,
+        cx: &mut Context<Self>,
+    ) -> SGroup {
+        let cfg = crate::scripts::config(&folder.folder);
+        let mut rows: Vec<(SharedString, AnyElement)> = cfg
+            .scripts
+            .iter()
+            .enumerate()
+            .map(|(ix, sc)| {
+                let kind = if sc.worktree {
+                    "setup"
+                } else if sc.settle {
+                    "settle"
+                } else {
+                    "run"
+                };
+                let (desk_del, dir_del, host) = (cx.entity(), folder.folder.clone(), folder.host);
+                whole_row(
+                    SharedString::from(format!("proj-script-{ix}")),
+                    format!("{} {}", sc.name, sc.command),
+                    ScriptRow::new(
+                        SharedString::from(format!("proj-script-row-{ix}")),
+                        sc.name.clone(),
+                        sc.command.clone(),
+                    )
+                    .kind(kind)
+                    .texts(ScriptRowTexts {
+                        edit: std::rc::Rc::new(|_| crate::tr("Remove")),
+                        ..ScriptRowTexts::default()
+                    })
+                    .on_edit(move |_, cx| {
+                        let d = dir_del.clone();
+                        desk_del.update(cx, |this, cx| {
+                            this.call(
+                                host,
+                                Call::SaveScript {
+                                    dir: d,
+                                    at: Some(ix),
+                                    script: None,
+                                    key: 0,
+                                },
+                            );
+                            cx.notify();
+                        });
+                    }),
+                )
+            })
+            .collect();
+
+        if self.pages.proj_adding_action {
+            let (d_save, d_cancel) = (cx.entity(), cx.entity());
+            let (dir_save, host) = (folder.folder.clone(), folder.host);
+            rows.push(whole_row(
+                "proj-add-action-form",
+                "add action script",
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .w_full()
+                    .child(
+                        div().w(px(140.)).child(
+                            CarbonInput::new("proj-action-name", &self.pages.proj_action_name)
+                                .layer(LayerLevel::Two)
+                                .size(FieldSize::Sm),
+                        ),
+                    )
+                    .child(
+                        div().flex_1().child(
+                            CarbonInput::new("proj-action-cmd", &self.pages.proj_action_cmd)
+                                .layer(LayerLevel::Two)
+                                .size(FieldSize::Sm),
+                        ),
+                    )
+                    .child(
+                        CarbonButton::new("proj-action-save", crate::tr("Save"))
+                            .variant(ButtonVariant::Primary)
+                            .size(ButtonSize::Sm)
+                            .on_click(move |_, window, cx| {
+                                let d = dir_save.clone();
+                                d_save.update(cx, |this, cx| {
+                                    let name = this
+                                        .pages
+                                        .proj_action_name
+                                        .read(cx)
+                                        .value()
+                                        .trim()
+                                        .to_owned();
+                                    let cmd = this
+                                        .pages
+                                        .proj_action_cmd
+                                        .read(cx)
+                                        .value()
+                                        .trim()
+                                        .to_owned();
+                                    if !name.is_empty() && !cmd.is_empty() {
+                                        this.call(
+                                            host,
+                                            Call::SaveScript {
+                                                dir: d,
+                                                at: None,
+                                                script: Some(crate::scripts::Script {
+                                                    name,
+                                                    command: cmd,
+                                                    ..Default::default()
+                                                }),
+                                                key: 0,
+                                            },
+                                        );
+                                        this.pages.proj_adding_action = false;
+                                        this.pages
+                                            .proj_action_name
+                                            .update(cx, |i, cx| i.set_value("", window, cx));
+                                        this.pages
+                                            .proj_action_cmd
+                                            .update(cx, |i, cx| i.set_value("", window, cx));
+                                    }
+                                    cx.notify();
+                                });
+                            }),
+                    )
+                    .child(
+                        CarbonButton::new("proj-action-cancel", crate::tr("Cancel"))
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Sm)
+                            .on_click(move |_, _, cx| {
+                                d_cancel.update(cx, |this, cx| {
+                                    this.pages.proj_adding_action = false;
+                                    cx.notify();
+                                });
+                            }),
+                    ),
+            ));
+        }
+
+        let desk_add = cx.entity();
+        let u0_json = folder.folder.join("u0.json");
+        rows.push(whole_row(
+            "proj-actions-footer",
+            "add action u0.json",
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .child(
+                    CarbonButton::new("proj-add-action-btn", crate::tr("Add action"))
+                        .variant(ButtonVariant::Tertiary)
+                        .size(ButtonSize::Sm)
+                        .icon(CarbonIcon::Add)
+                        .on_click(move |_, _, cx| {
+                            desk_add.update(cx, |this, cx| {
+                                this.pages.proj_adding_action = true;
+                                cx.notify();
+                            });
+                        }),
+                )
+                .when(folder.host == crate::hub::Host::HERE, |d| {
+                    d.child(
+                        CarbonButton::new("proj-open-u0-json", crate::tr("Open u0.json"))
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Sm)
+                            .on_click(move |_, _, cx| cx.reveal_path(&u0_json)),
+                    )
+                }),
+        ));
+
+        SGroup::of(
+            crate::tr_with("Actions in %{project}", &[("project", &project_name)]),
+            rows,
+        )
+    }
+
+    fn project_env_group(
+        &self,
+        folder: &Place,
+        project_name: &str,
+        faces: &Faces,
+        cx: &mut Context<Self>,
+    ) -> SGroup {
+        let prefs = self.prefs(folder);
+        let mut rows: Vec<(SharedString, AnyElement)> = prefs
+            .env
+            .iter()
+            .enumerate()
+            .map(|(ix, (k, v))| {
+                let is_secret = v.starts_with("secret:");
+                let display_val = if is_secret {
+                    v.strip_prefix("secret:")
+                        .map_or_else(|| v.clone(), |r| format!("•••••••• ({r})"))
+                } else {
+                    v.clone()
+                };
+                let (desk_rm, dir_rm, key_rm) = (cx.entity(), folder.clone(), k.clone());
+                whole_row(
+                    SharedString::from(format!("proj-env-{ix}")),
+                    format!("{k} env variable"),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(12.))
+                        .w_full()
+                        .child(
+                            ui::mono(faces, k.clone())
+                                .w(px(180.))
+                                .truncate()
+                                .text_size(px(13.))
+                                .text_color(theme::text()),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .items_center()
+                                .gap(px(8.))
+                                .when(is_secret, |d| {
+                                    d.child(
+                                        Badge::new(crate::tr("Secret"))
+                                            .variant(BadgeVariant::Blue)
+                                            .size(BadgeSize::Sm),
+                                    )
+                                })
+                                .child(
+                                    ui::mono(faces, display_val)
+                                        .truncate()
+                                        .text_size(px(12.))
+                                        .text_color(theme::text2()),
+                                ),
+                        )
+                        .child(
+                            CarbonButton::new(
+                                SharedString::from(format!("proj-env-rm-{ix}")),
+                                crate::tr("Remove"),
+                            )
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Sm)
+                            .on_click(move |_, _, cx| {
+                                let k = key_rm.clone();
+                                desk_rm.update(cx, |d, cx| {
+                                    d.set_prefs(&dir_rm, cx, |p| {
+                                        p.env.remove(&k);
+                                    });
+                                });
+                            }),
+                        ),
+                )
+            })
+            .collect();
+
+        if self.pages.proj_adding_env {
+            let (d_save, d_sec, d_cancel) = (cx.entity(), cx.entity(), cx.entity());
+            let dir_save = folder.clone();
+            rows.push(whole_row(
+                "proj-add-env-form",
+                "add variable env",
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .w_full()
+                    .child(
+                        div().w(px(150.)).child(
+                            CarbonInput::new("proj-env-name", &self.pages.proj_env_name)
+                                .layer(LayerLevel::Two)
+                                .size(FieldSize::Sm),
+                        ),
+                    )
+                    .child(
+                        div().flex_1().child(
+                            CarbonInput::new("proj-env-val", &self.pages.proj_env_val)
+                                .layer(LayerLevel::Two)
+                                .size(FieldSize::Sm)
+                                .password(self.pages.proj_env_secret),
+                        ),
+                    )
+                    .child(
+                        Checkbox::new("proj-env-secret")
+                            .label(crate::tr("Secret"))
+                            .checked(self.pages.proj_env_secret)
+                            .on_checked_change(move |on, _, cx| {
+                                d_sec.update(cx, |this, cx| {
+                                    this.pages.proj_env_secret = on;
+                                    cx.notify();
+                                });
+                            }),
+                    )
+                    .child(
+                        CarbonButton::new("proj-env-save", crate::tr("Save"))
+                            .variant(ButtonVariant::Primary)
+                            .size(ButtonSize::Sm)
+                            .on_click(move |_, window, cx| {
+                                let dir = dir_save.clone();
+                                d_save.update(cx, |this, cx| {
+                                    let k =
+                                        this.pages.proj_env_name.read(cx).value().trim().to_owned();
+                                    let v = this.pages.proj_env_val.read(cx).value().clone();
+                                    if !k.is_empty() {
+                                        let stored = if this.pages.proj_env_secret {
+                                            format!("secret:{k}")
+                                        } else {
+                                            v.to_string()
+                                        };
+                                        if this.pages.proj_env_secret {
+                                            this.call(
+                                                dir.host,
+                                                Call::SetSecretRef {
+                                                    entry: crate::secrets::SecretRef {
+                                                        name: k.clone(),
+                                                        source:
+                                                            crate::secrets::SecretSource::Keychain,
+                                                        reference: None,
+                                                        projects: vec![dir.folder.clone()],
+                                                    },
+                                                    value: Some(v.to_string()),
+                                                },
+                                            );
+                                        }
+                                        this.set_prefs(&dir, cx, |p| {
+                                            p.env.insert(k, stored);
+                                        });
+                                        this.pages.proj_adding_env = false;
+                                        this.pages
+                                            .proj_env_name
+                                            .update(cx, |i, cx| i.set_value("", window, cx));
+                                        this.pages
+                                            .proj_env_val
+                                            .update(cx, |i, cx| i.set_value("", window, cx));
+                                    }
+                                    cx.notify();
+                                });
+                            }),
+                    )
+                    .child(
+                        CarbonButton::new("proj-env-cancel", crate::tr("Cancel"))
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Sm)
+                            .on_click(move |_, _, cx| {
+                                d_cancel.update(cx, |this, cx| {
+                                    this.pages.proj_adding_env = false;
+                                    cx.notify();
+                                });
+                            }),
+                    ),
+            ));
+        }
+
+        if self.pages.proj_pasting_env {
+            let (d_apply, d_cancel) = (cx.entity(), cx.entity());
+            let dir_paste = folder.clone();
+            rows.push(whole_row(
+                "proj-paste-env-form",
+                "paste .env",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .w_full()
+                    .child(
+                        CarbonTextarea::new("proj-env-paste-area", &self.pages.proj_env_paste)
+                            .layer(LayerLevel::Two)
+                            .rows(4),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(8.))
+                            .child(
+                                CarbonButton::new("proj-env-paste-cancel", crate::tr("Cancel"))
+                                    .variant(ButtonVariant::Ghost)
+                                    .size(ButtonSize::Sm)
+                                    .on_click(move |_, _, cx| {
+                                        d_cancel.update(cx, |this, cx| {
+                                            this.pages.proj_pasting_env = false;
+                                            cx.notify();
+                                        });
+                                    }),
+                            )
+                            .child(
+                                CarbonButton::new("proj-env-paste-add", crate::tr("Import .env"))
+                                    .variant(ButtonVariant::Primary)
+                                    .size(ButtonSize::Sm)
+                                    .on_click(move |_, window, cx| {
+                                        let dir = dir_paste.clone();
+                                        d_apply.update(cx, |this, cx| {
+                                            let raw =
+                                                this.pages.proj_env_paste.read(cx).value().clone();
+                                            let parsed: Vec<(String, String)> = raw
+                                                .lines()
+                                                .filter_map(|line| {
+                                                    let t = line.trim();
+                                                    if t.is_empty() || t.starts_with('#') {
+                                                        return None;
+                                                    }
+                                                    let (k, v) = t.split_once('=')?;
+                                                    let key = k
+                                                        .trim()
+                                                        .trim_start_matches("export ")
+                                                        .trim();
+                                                    let val = v
+                                                        .trim()
+                                                        .trim_matches('"')
+                                                        .trim_matches('\'');
+                                                    (!key.is_empty())
+                                                        .then(|| (key.to_owned(), val.to_owned()))
+                                                })
+                                                .collect();
+                                            if !parsed.is_empty() {
+                                                this.set_prefs(&dir, cx, |p| {
+                                                    for (k, v) in parsed {
+                                                        p.env.insert(k, v);
+                                                    }
+                                                });
+                                            }
+                                            this.pages.proj_pasting_env = false;
+                                            this.pages
+                                                .proj_env_paste
+                                                .update(cx, |t, cx| t.set_value("", window, cx));
+                                            cx.notify();
+                                        });
+                                    }),
+                            ),
+                    ),
+            ));
+        }
+
+        let (d_add_env, d_paste_env) = (cx.entity(), cx.entity());
+        rows.push(whole_row(
+            "proj-env-footer",
+            "add variable paste .env",
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .child(
+                    CarbonButton::new("proj-add-env-btn", crate::tr("Add variable"))
+                        .variant(ButtonVariant::Tertiary)
+                        .size(ButtonSize::Sm)
+                        .icon(CarbonIcon::Add)
+                        .on_click(move |_, _, cx| {
+                            d_add_env.update(cx, |this, cx| {
+                                this.pages.proj_adding_env = true;
+                                this.pages.proj_pasting_env = false;
+                                cx.notify();
+                            });
+                        }),
+                )
+                .child(
+                    CarbonButton::new("proj-paste-env-btn", crate::tr("Paste .env"))
+                        .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::Sm)
+                        .on_click(move |_, _, cx| {
+                            d_paste_env.update(cx, |this, cx| {
+                                this.pages.proj_pasting_env = true;
+                                this.pages.proj_adding_env = false;
+                                cx.notify();
+                            });
+                        }),
+                ),
+        ));
+
+        SGroup::of(
+            crate::tr_with(
+                "Environment variables in %{project}",
+                &[("project", &project_name)],
+            ),
+            rows,
+        )
+    }
+
     fn on_project<E: 'static>(
         cx: &mut Context<Desk>,
         dir: &Place,
@@ -563,7 +1121,7 @@ impl Desk {
         cx.listener(move |this, _: &E, window, cx| f(this, &dir, window, cx))
     }
 
-    /// Settings → Projects, at the page of `folder`.
+    /// Settings → Projects, selecting `folder` inline.
     pub fn project_settings(
         &mut self,
         folder: &Place,
@@ -575,15 +1133,14 @@ impl Desk {
         self.open_tab(super::Tab::Projects, window, cx);
     }
 
-    /// Ask before removing the project `folder`, in t3code's words: its
-    /// sessions are forgotten here, the agents keep theirs.
+    /// Ask before removing the project `folder`: its threads are forgotten
+    /// here while agents and disk files stay untouched.
     pub(crate) fn ask_remove_project(
         &mut self,
         folder: &Place,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use gpui::component::WindowExt as _;
         let n = self
             .sessions
             .all
@@ -617,8 +1174,6 @@ impl Desk {
         });
     }
 
-    /// Take the project `folder` off the list, and forget its sessions
-    /// and their records; their worktrees and the files are left alone.
     fn remove_project(&mut self, folder: &Place, cx: &mut Context<Self>) {
         let keys: Vec<u64> = self
             .sessions
@@ -643,7 +1198,6 @@ impl Desk {
     }
 }
 
-/// A project being dragged in the list, to its place among the others.
 #[derive(Clone)]
 struct Moved {
     folder: PathBuf,

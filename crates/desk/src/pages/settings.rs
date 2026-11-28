@@ -4,8 +4,6 @@
 //! `Machine` picker, and `u0`) and the `720px`-centered Carbon page on the
 //! right.
 
-use std::time::SystemTime;
-
 use gpui::component::scroll::ScrollableElement as _;
 use gpui::{
     AnyElement, Context, Div, Pixels, SharedString, Window, div, linear_color_stop,
@@ -27,15 +25,12 @@ use u0ui::{
     tokens::ColorRole,
 };
 
-use super::srow::{SGroup, SRow, carbon_page, whole_row};
 use crate::fonts::Weighted as _;
 use crate::{
     desk::Desk,
     fonts::Faces,
     hub::{Auth, Host, Stage, Up},
-    theme,
-    ui::{self, Weight},
-    when,
+    theme, ui,
 };
 
 /// How tall the settings dialog stands in `window`.
@@ -563,6 +558,7 @@ impl Tab {
             ],
             Self::Secrets => &["Keychain", "1Password", "Secrets", "Tokens"],
             Self::Diagnostics => &[
+                "Maintenance",
                 "Build",
                 "Power",
                 "Keep the Mac awake",
@@ -573,6 +569,7 @@ impl Tab {
                 "What u0 keeps",
                 "Storage",
                 "Logs",
+                "OpenTelemetry export",
             ],
             Self::Telemetry => &[
                 "Telemetry",
@@ -1345,213 +1342,6 @@ impl Desk {
                 this.open_agent(host, &id, window, cx);
             }))
             .into_any_element()
-    }
-
-    pub(super) fn storage(&self, cx: &mut Context<Self>) -> SGroup {
-        use crate::tidy::Tidy;
-        use u0ui::u0::diagnostics::{StorageBreakdown, StorageItem, StorageTexts};
-        let free = self.pages.sizes.free_bytes;
-        let can_tidy = self.store_refused(self.pages.on).is_none();
-        let storage_items: Vec<StorageItem> = (self.pages.sizes.buckets.iter())
-            .map(|b| {
-                let mut detail = if free > 0 && b.label == "Worktrees" {
-                    crate::tr_with(
-                        "%{detail} · %{free} free",
-                        &[("detail", &b.detail), ("free", &crate::tidy::shown(free))],
-                    )
-                    .to_string()
-                } else {
-                    b.detail.clone()
-                };
-                if let Some(c) = b.cleanable.filter(|&c| c > 0) {
-                    detail = format!(
-                        "{detail} · {}",
-                        crate::tr_with(
-                            "%{size} · %{freed} can be freed",
-                            &[
-                                ("size", &crate::tidy::shown(b.bytes)),
-                                ("freed", &crate::tidy::shown(c)),
-                            ],
-                        )
-                    );
-                }
-                let mut item = StorageItem::new(b.label.clone(), detail, b.bytes as f64);
-                let tidy_label = match b.label.as_str() {
-                    "Worktrees"
-                    | "Thread database"
-                    | "Checkpoints"
-                    | "Snapshots and attachments"
-                        if can_tidy && b.cleanable.is_some_and(|c| c > 0) =>
-                    {
-                        Some(crate::tr("Remove"))
-                    }
-                    _ => None,
-                };
-                if let Some(t) = tidy_label {
-                    item = item.tidy(t);
-                }
-                item
-            })
-            .collect();
-        let desk = cx.entity();
-        let mut breakdown = StorageBreakdown::new("storage-breakdown", storage_items)
-            .texts(StorageTexts {
-                kept: crate::tr("Kept"),
-                ..StorageTexts::default()
-            })
-            .on_tidy(move |label, _, cx| {
-                let what = match label.as_ref() {
-                    "Worktrees" => Some(Tidy::Worktrees),
-                    "Thread database" => Some(Tidy::Records),
-                    "Checkpoints" => Some(Tidy::Checkpoints),
-                    "Snapshots and attachments" => Some(Tidy::Snapshots),
-                    _ => None,
-                };
-                if let Some(what) = what {
-                    desk.update(cx, |this, cx| this.tidy(what, cx));
-                }
-            });
-        if free > 0 {
-            breakdown = breakdown.total(free as f64);
-        }
-        let mut items = vec![whole_row(
-            "storage-breakdown-row",
-            "storage worktrees records checkpoints snapshots tidy",
-            breakdown,
-        )];
-        if let Some(tidied) = self.pages.tidied.clone() {
-            items.push(
-                SRow::new("storage-tidied", crate::tr("Tidy"))
-                    .description(tidied)
-                    .into_search_row(),
-            );
-        }
-        if let Some(refused) = self.store_refused(self.pages.on).cloned() {
-            items.push(whole_row(
-                "store-refused-row",
-                "",
-                ui::trouble("store-refused", refused),
-            ));
-        }
-        SGroup::of(crate::tr("What u0 keeps"), items).description(crate::tr_with(
-            "In %{home}. Uncommitted worktrees are kept; undo covers this run only.",
-            &[("home", &Desk::shown(self.home_on(self.pages.on)))],
-        ))
-    }
-
-    fn archived_projects(&self, cx: &mut Context<Self>) -> Option<SGroup> {
-        let items: Vec<SRow> = (self.edited().prefs.iter())
-            .filter(|(_, p)| p.archived)
-            .enumerate()
-            .map(|(n, (folder, _))| {
-                let f = crate::desk::Place::new(self.pages.on, folder.clone());
-                SRow::new(
-                    SharedString::from(format!("archived-project-{n}")),
-                    self.project_name(&f),
-                )
-                .description(Desk::shown(folder))
-                .control(
-                    super::srow::button(
-                        SharedString::from(format!("restore-p-{n}")),
-                        crate::tr("Restore"),
-                        Weight::Secondary,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| this.restore_project(&f, cx))),
-                )
-            })
-            .collect();
-        (!items.is_empty()).then(|| SGroup::new(crate::tr("Archived projects"), items))
-    }
-
-    pub(super) fn archive_tab(
-        &self,
-        query: &str,
-        faces: &Faces,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let mut list: Vec<(SharedString, AnyElement)> = (self.sessions.all.iter())
-            .filter(|s| s.meta.flags.archived && !self.deleting(s.key))
-            .map(|s| {
-                whole_row(
-                    SharedString::from(format!("archived-row-{}", s.key)),
-                    s.meta.title.clone(),
-                    self.archived_row(faces, s.key, cx),
-                )
-            })
-            .collect();
-        if list.is_empty() {
-            list.push(
-                SRow::new("archive-empty", crate::tr("Nothing archived"))
-                    .description(crate::tr(
-                        "Threads you archive from their menu show here, read only.",
-                    ))
-                    .into_search_row(),
-            );
-        }
-        let mut groups = vec![SGroup::of(crate::tr("Archived threads"), list)];
-        groups.extend(self.archived_projects(cx));
-        carbon_page(
-            "settings-archive",
-            Tab::Archive.title(),
-            crate::tr("Threads and projects put away. Restore one to put it back in the sidebar."),
-            self.carbon_settings_banner(Tab::Archive, cx),
-            groups,
-            query,
-            faces,
-        )
-    }
-
-    fn archived_row(&self, faces: &Faces, key: u64, cx: &mut Context<Self>) -> Div {
-        let Some(s) = self.sessions.at(key) else {
-            return div();
-        };
-        div()
-            .flex()
-            .items_center()
-            .gap(px(12.))
-            .w_full()
-            .child(ui::mark(faces, &self.mark_of(&s.meta.agent), 16.))
-            .child(
-                div()
-                    .id(SharedString::from(format!("read-{key}")))
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.show(key, window, cx);
-                    }))
-                    .child(ui::one_line(
-                        ui::text(faces, s.meta.title.clone()).text_size(px(crate::style::LABEL)),
-                    ))
-                    .child(ui::fine(
-                        faces,
-                        format!(
-                            "{} · {}",
-                            Desk::shown(&s.meta.project),
-                            when::ago(s.meta.updated, SystemTime::now())
-                        ),
-                    )),
-            )
-            .child(
-                super::srow::button(
-                    SharedString::from(format!("restore-{key}")),
-                    crate::tr("Restore"),
-                    Weight::Secondary,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| this.restore(key, cx))),
-            )
-            .child(
-                super::srow::button(
-                    SharedString::from(format!("delete-{key}")),
-                    crate::tr("Delete"),
-                    Weight::Quiet,
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.ask_delete(vec![key], window, cx);
-                })),
-            )
     }
 }
 

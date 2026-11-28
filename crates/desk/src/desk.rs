@@ -2079,17 +2079,34 @@ impl Desk {
             // Its fields hold what the machine shown has.
             crate::pages::Tab::Worktrees => {
                 let s = self.settings_on(on);
-                let (prefix, copy) = (s.branch_prefix.clone(), s.copy_untracked.clone());
+                let (prefix, copy, tpl) = (
+                    s.branch_prefix.clone(),
+                    s.copy_untracked.clone(),
+                    s.branch_template.clone(),
+                );
+                let wt_loc = self.worktree_folders(on)[0].display().to_string();
                 (self.pages.prefix).update(cx, |i, cx| i.set_value(prefix, window, cx));
                 (self.pages.copy_untracked).update(cx, |i, cx| i.set_value(copy, window, cx));
+                (self.pages.branch_template_input).update(cx, |i, cx| i.set_value(tpl, window, cx));
+                (self.pages.worktree_dir_input).update(cx, |i, cx| i.set_value(wt_loc, window, cx));
+            }
+            crate::pages::Tab::Simulators => {
+                self.call(on, Call::Devices);
             }
             crate::pages::Tab::Secrets => {
                 self.pages.secret_providers.clear();
+                self.pages.secrets_error = None;
                 self.call(on, Call::Secrets);
             }
             crate::pages::Tab::Usage => self.read_used(),
             crate::pages::Tab::Diagnostics => {
                 self.diagnose(on);
+                let otlp = self
+                    .settings_on(on)
+                    .otlp_endpoint
+                    .clone()
+                    .unwrap_or_default();
+                (self.pages.otlp_input).update(cx, |i, cx| i.set_value(otlp, window, cx));
                 // Whether its background service is installed.
                 self.call(on, Call::Share(crate::share::Share::Look));
                 // What u0 keeps, measured afresh on the server shown: what

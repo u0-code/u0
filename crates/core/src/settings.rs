@@ -892,12 +892,14 @@ pub enum CommitStyle {
 }
 
 /// Whether agents may use the devices here through u0's tools: each
-/// thing that acts asked of you in its thread, or none at all.
+/// thing that acts asked of you in its thread, allowed without asking,
+/// or none at all.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DeviceAccess {
     #[default]
     Ask,
+    Allow,
     Off,
 }
 

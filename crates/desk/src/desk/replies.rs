@@ -492,8 +492,27 @@ impl Desk {
             Event::TermClosed { id, busy } => self.terminal_closed(id, busy, cx),
 
             Event::Forges(seen) => self.pages.forges = seen,
-            Event::Secrets { providers, .. } => self.pages.secret_providers = providers,
-            Event::Devices { found, missing, .. } => self.devices_listed(found, missing),
+            Event::Secrets { providers, refs } => {
+                self.pages.secret_providers = providers;
+                match refs {
+                    Ok(list) => {
+                        self.pages.secret_refs = list;
+                        self.pages.secrets_error = None;
+                    }
+                    Err(e) => {
+                        self.pages.secret_refs.clear();
+                        self.pages.secrets_error = Some(e);
+                    }
+                }
+            }
+            Event::Devices {
+                found,
+                missing,
+                tools,
+            } => {
+                self.pages.device_tools = tools;
+                self.devices_listed(found, missing);
+            }
             Event::AxeInstalled(result) => self.axe_installed(result),
             Event::Screen { id, picture } => self.device_screen(id, picture),
             Event::Held { folder, held } => {

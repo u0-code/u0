@@ -1,94 +1,475 @@
-//! `Settings › Secrets` (`SetSecrets.dc.html`): where the server the page
-//! is of reads a secret from, as it last said (`Event::Secrets`), and
-//! which of its agents' variables are kept secret, each a way to its
-//! agent's page where it is set.
+//! `Settings › Secrets` (`SetSecrets.dc.html`): secret providers with status +
+//! action buttons, `References` `SecretField` editor (`Call::SetSecretRef` /
+//! `Call::DropSecretRef`), and the `When an agent asks` `SecretRequestCard` preview.
 
-use gpui::{AnyElement, Context, SharedString};
-use u0ui::components::{
-    badge::{Badge, BadgeSize, BadgeVariant},
-    button::ButtonVariant,
+use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};
+use u0ui::{
+    components::{
+        alert::AlertVariant,
+        badge::{Badge, BadgeSize, BadgeVariant},
+        button::{Button as CarbonButton, ButtonSize, ButtonVariant},
+        checkbox::Checkbox,
+        empty::{Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle},
+        form::FieldSize,
+        input::Input as CarbonInput,
+    },
+    icons::{CarbonIcon, Icon as CarbonGlyph},
+    t3::timeline::{SecretField as CardSecretField, SecretRequestCard, SecretTexts},
+    theme::LayerLevel,
+    tokens::ColorRole,
+    u0::primitives::{SecretField, SecretSource as UiSecretSource},
 };
 
 use super::{
     Tab,
-    srow::{SGroup, SRow, carbon_page},
+    srow::{SGroup, SRow, carbon_page, whole_row},
 };
-use crate::{desk::Desk, fonts::Faces};
+use crate::{
+    desk::Desk,
+    fonts::{Faces, Weighted as _},
+    hub::Host,
+    proto::Call,
+    secrets::{SecretRef, SecretSource},
+    theme, ui,
+};
+
+fn to_ui_source(src: SecretSource) -> UiSecretSource {
+    match src {
+        SecretSource::Keychain => UiSecretSource::Keychain,
+        SecretSource::OnePassword => UiSecretSource::OnePassword,
+        SecretSource::Plain => UiSecretSource::Plain,
+    }
+}
+
+fn from_ui_source(src: UiSecretSource) -> SecretSource {
+    match src {
+        UiSecretSource::Keychain => SecretSource::Keychain,
+        UiSecretSource::OnePassword => SecretSource::OnePassword,
+        UiSecretSource::Plain => SecretSource::Plain,
+    }
+}
 
 impl Desk {
-    /// Carbon `Secrets` page.
+    /// Carbon `Secrets` page (`SetSecrets.dc.html`).
     pub(super) fn secrets_tab(
         &self,
         query: &str,
         faces: &Faces,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let providers: Vec<SRow> = (self.pages.secret_providers.iter())
-            .map(|p| {
-                let (word, variant) = if p.connected {
-                    ("Connected", BadgeVariant::Green)
-                } else {
-                    ("Not connected", BadgeVariant::Default)
-                };
+        let on = self.pages.on;
+        let here = on == Host::HERE;
+
+        // ── 1. Secret providers ───────────────────────────────────────────
+        let mut providers: Vec<(SharedString, AnyElement)> = (self.pages.secret_providers.iter())
+            .enumerate()
+            .map(|(ix, p)| {
+                let is_keychain = p.id.contains("keychain") || p.name.contains("Keychain");
+                let status_el = div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                CarbonGlyph::carbon(if p.connected {
+                                    CarbonIcon::CheckmarkFilled
+                                } else {
+                                    CarbonIcon::CircleStroke
+                                })
+                                .size_length(px(16.))
+                                .color(theme::role(
+                                    if p.connected {
+                                        ColorRole::SupportSuccess
+                                    } else {
+                                        ColorRole::IconSecondary
+                                    },
+                                )),
+                            )
+                            .child(
+                                ui::text(
+                                    faces,
+                                    crate::tr(if p.connected {
+                                        "Connected"
+                                    } else {
+                                        "Not connected"
+                                    }),
+                                )
+                                .text_size(px(13.))
+                                .text_color(theme::text()),
+                            ),
+                    )
+                    .when(is_keychain && here, |d| {
+                        d.child(
+                            CarbonButton::new(
+                                SharedString::from(format!("provider-open-{ix}")),
+                                crate::tr("Open Keychain"),
+                            )
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Sm)
+                            .on_click(|_, _, _| {
+                                let _ = std::process::Command::new("open")
+                                    .args(["-a", "Keychain Access"])
+                                    .spawn();
+                            }),
+                        )
+                    });
                 SRow::new(
                     SharedString::from(format!("provider-{}", p.id)),
                     p.name.clone(),
                 )
                 .description(p.detail.clone())
-                .control(
-                    Badge::new(crate::tr(word))
-                        .variant(variant)
-                        .size(BadgeSize::Sm),
-                )
+                .control(status_el)
+                .into_search_row()
             })
             .collect();
-        let on = self.pages.on;
-        let used: Vec<SRow> = (self.edited().env.iter())
-            .filter_map(|(agent, vars)| {
-                let kept: Vec<String> = (vars.iter())
-                    .filter_map(|(name, value)| match value.as_deref() {
-                        None => Some(
-                            crate::tr_with("%{name} in the Keychain", &[("name", name)]).into(),
-                        ),
-                        Some(v) if v.starts_with("op://") => {
-                            Some(crate::tr_with("%{name} from 1Password", &[("name", name)]).into())
-                        }
-                        Some(_) => None,
-                    })
-                    .collect();
-                if kept.is_empty() {
-                    return None;
-                }
-                let id = agent.clone();
-                let desk = cx.entity();
-                Some(
-                    SRow::new(
-                        SharedString::from(format!("secret-of-{agent}")),
-                        self.name_of(agent),
-                    )
-                    .description(kept.join(" · "))
-                    .button(
-                        crate::tr("Change"),
-                        ButtonVariant::Ghost,
-                        move |window, cx| {
-                            desk.update(cx, |this, cx| this.open_agent(on, &id, window, cx));
-                        },
+
+        let desk_add_p = cx.entity();
+        providers.push(whole_row(
+            "secret-provider-add-row",
+            "add secret provider 1password keychain",
+            CarbonButton::new("secret-provider-add", crate::tr("Add secret reference"))
+                .variant(ButtonVariant::Tertiary)
+                .size(ButtonSize::Sm)
+                .icon(CarbonIcon::Add)
+                .on_click(move |_, _, cx| {
+                    desk_add_p.update(cx, |this, cx| {
+                        this.pages.secrets_adding = true;
+                        cx.notify();
+                    });
+                }),
+        ));
+
+        // ── 2. References (`SecretField` editor + project scope) ──────────
+        let mut ref_rows: Vec<(SharedString, AnyElement)> = Vec::new();
+        if let Some(err) = &self.pages.secrets_error {
+            ref_rows.push(whole_row(
+                "secrets-error-row",
+                "",
+                ui::alert("secrets-error", AlertVariant::Error)
+                    .title(crate::tr("Secrets"))
+                    .words(err.clone()),
+            ));
+        }
+
+        if self.pages.secret_refs.is_empty() && !self.pages.secrets_adding {
+            let media = EmptyMedia::new();
+            let icon_color = media.icon_color();
+            ref_rows.push(whole_row(
+                "secret-refs-empty",
+                "references empty",
+                Empty::new()
+                    .child(
+                        EmptyHeader::new()
+                            .child(
+                                media.child(
+                                    CarbonGlyph::carbon(CarbonIcon::Password)
+                                        .size_length(px(32.))
+                                        .color(icon_color),
+                                ),
+                            )
+                            .child(EmptyTitle::new(crate::tr("No secret references yet")))
+                            .child(EmptyDescription::new(crate::tr(
+                                "Store credentials in the macOS Keychain or link 1Password op:// paths.",
+                            ))),
                     ),
-                )
-            })
-            .collect();
-        let mut groups = vec![
-            SGroup::new(crate::tr("Secret providers"), providers).description(crate::tr(
+            ));
+        }
+
+        for (ix, sr) in self.pages.secret_refs.iter().enumerate() {
+            let scope_label = if sr.projects.is_empty() {
+                crate::tr("All projects")
+            } else if sr.projects.len() == 1 {
+                let name = self.project_name(&crate::desk::Place::new(on, sr.projects[0].clone()));
+                crate::tr_with("%{project} only", &[("project", &name)])
+            } else {
+                crate::tr_with("%{n} projects", &[("n", &sr.projects.len())])
+            };
+            let remote_keychain_warn = !here && sr.source == SecretSource::Keychain;
+            let val = match sr.source {
+                SecretSource::OnePassword => sr.reference.clone().unwrap_or_default(),
+                SecretSource::Keychain => format!("u0 / {}", crate::secrets::ref_account(&sr.name)),
+                SecretSource::Plain => String::new(),
+            };
+            let (d_chg, d_src, d_rm) = (cx.entity(), cx.entity(), cx.entity());
+            let (sr_c, sr_s, name_rm) = (sr.clone(), sr.clone(), sr.name.clone());
+
+            ref_rows.push(whole_row(
+                SharedString::from(format!("secret-ref-{ix}")),
+                format!("{} {} secret reference", sr.name, scope_label),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .w_full()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(
+                                        ui::mono(faces, sr.name.clone())
+                                            .text_size(px(14.))
+                                            .weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(theme::text()),
+                                    )
+                                    .child(
+                                        Badge::new(scope_label)
+                                            .variant(BadgeVariant::Outline)
+                                            .size(BadgeSize::Sm),
+                                    )
+                                    .when(remote_keychain_warn, |d| {
+                                        d.child(
+                                            CarbonGlyph::carbon(CarbonIcon::WarningAltFilled)
+                                                .size_length(px(14.))
+                                                .color(theme::role(ColorRole::SupportWarning)),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                CarbonButton::new(
+                                    SharedString::from(format!("secret-ref-rm-{ix}")),
+                                    crate::tr("Remove"),
+                                )
+                                .variant(ButtonVariant::Ghost)
+                                .size(ButtonSize::Sm)
+                                .on_click(move |_, _, cx| {
+                                    let n = name_rm.clone();
+                                    d_rm.update(cx, |this, cx| {
+                                        this.call(on, Call::DropSecretRef(n));
+                                        cx.notify();
+                                    });
+                                }),
+                            ),
+                    )
+                    .child(
+                        SecretField::new(SharedString::from(format!("secret-field-{ix}")))
+                            .level(LayerLevel::Two)
+                            .value(val)
+                            .source(to_ui_source(sr.source))
+                            .sources([UiSecretSource::Keychain, UiSecretSource::OnePassword])
+                            .on_change(move |text, _, cx| {
+                                let mut updated = sr_c.clone();
+                                let raw = text.to_string();
+                                let value_opt = match updated.source {
+                                    SecretSource::OnePassword => {
+                                        updated.reference = Some(raw);
+                                        None
+                                    }
+                                    SecretSource::Keychain | SecretSource::Plain => Some(raw),
+                                };
+                                d_chg.update(cx, |this, _| {
+                                    this.call(
+                                        on,
+                                        Call::SetSecretRef {
+                                            entry: updated,
+                                            value: value_opt,
+                                        },
+                                    );
+                                });
+                            })
+                            .on_source_change(move |new_src, _, cx| {
+                                let mut updated = sr_s.clone();
+                                updated.source = from_ui_source(new_src);
+                                if updated.source == SecretSource::OnePassword
+                                    && updated.reference.as_deref().unwrap_or("").is_empty()
+                                {
+                                    updated.reference = Some("op://Vault/Item/field".into());
+                                }
+                                d_src.update(cx, |this, _| {
+                                    this.call(
+                                        on,
+                                        Call::SetSecretRef {
+                                            entry: updated,
+                                            value: None,
+                                        },
+                                    );
+                                });
+                            }),
+                    ),
+            ));
+        }
+
+        if self.pages.secrets_adding {
+            let (d_save, d_op, d_cancel) = (cx.entity(), cx.entity(), cx.entity());
+            ref_rows.push(whole_row(
+                "secret-ref-add-form",
+                "add secret reference",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .w_full()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div().w(px(180.)).child(
+                                    CarbonInput::new(
+                                        "secret-new-name",
+                                        &self.pages.secret_new_name,
+                                    )
+                                    .layer(LayerLevel::Two)
+                                    .size(FieldSize::Sm),
+                                ),
+                            )
+                            .child(
+                                div().flex_1().child(
+                                    CarbonInput::new("secret-new-val", &self.pages.secret_new_val)
+                                        .layer(LayerLevel::Two)
+                                        .size(FieldSize::Sm)
+                                        .password(!self.pages.secret_new_op),
+                                ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                Checkbox::new("secret-new-op")
+                                    .label(crate::tr("1Password op:// reference"))
+                                    .checked(self.pages.secret_new_op)
+                                    .on_checked_change(move |checked, _, cx| {
+                                        d_op.update(cx, |this, cx| {
+                                            this.pages.secret_new_op = checked;
+                                            cx.notify();
+                                        });
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(px(8.))
+                                    .child(
+                                        CarbonButton::new("secret-new-cancel", crate::tr("Cancel"))
+                                            .variant(ButtonVariant::Ghost)
+                                            .size(ButtonSize::Sm)
+                                            .on_click(move |_, _, cx| {
+                                                d_cancel.update(cx, |this, cx| {
+                                                    this.pages.secrets_adding = false;
+                                                    cx.notify();
+                                                });
+                                            }),
+                                    )
+                                    .child(
+                                        CarbonButton::new(
+                                            "secret-new-save",
+                                            crate::tr("Save reference"),
+                                        )
+                                        .variant(ButtonVariant::Primary)
+                                        .size(ButtonSize::Sm)
+                                        .on_click(
+                                            move |_, window, cx| {
+                                                d_save.update(cx, |this, cx| {
+                                                    let name = this
+                                                        .pages
+                                                        .secret_new_name
+                                                        .read(cx)
+                                                        .value()
+                                                        .trim()
+                                                        .to_owned();
+                                                    let val = this
+                                                        .pages
+                                                        .secret_new_val
+                                                        .read(cx)
+                                                        .value()
+                                                        .trim()
+                                                        .to_owned();
+                                                    if !name.is_empty() && !val.is_empty() {
+                                                        let (source, reference, value) =
+                                                            if this.pages.secret_new_op
+                                                                || val.starts_with("op://")
+                                                            {
+                                                                (
+                                                                    SecretSource::OnePassword,
+                                                                    Some(val),
+                                                                    None,
+                                                                )
+                                                            } else {
+                                                                (
+                                                                    SecretSource::Keychain,
+                                                                    None,
+                                                                    Some(val),
+                                                                )
+                                                            };
+                                                        this.call(
+                                                            on,
+                                                            Call::SetSecretRef {
+                                                                entry: SecretRef {
+                                                                    name,
+                                                                    source,
+                                                                    reference,
+                                                                    projects: Vec::new(),
+                                                                },
+                                                                value,
+                                                            },
+                                                        );
+                                                        this.pages.secrets_adding = false;
+                                                        this.pages.secret_new_name.update(
+                                                            cx,
+                                                            |i, cx| {
+                                                                i.set_value("", window, cx);
+                                                            },
+                                                        );
+                                                        this.pages.secret_new_val.update(
+                                                            cx,
+                                                            |i, cx| {
+                                                                i.set_value("", window, cx);
+                                                            },
+                                                        );
+                                                    }
+                                                    cx.notify();
+                                                });
+                                            },
+                                        ),
+                                    ),
+                            ),
+                    ),
+            ));
+        }
+
+        // ── 3. When an agent asks (`SecretRequestCard` preview) ───────────
+        let ask_preview = SecretRequestCard::new("secrets-ask-preview", "STRIPE_TEST_KEY")
+            .description(crate::tr(
+                "Used to run integration tests against the sandbox billing API.",
+            ))
+            .fields(vec![CardSecretField::new(crate::tr("Value"))])
+            .texts(SecretTexts {
+                requested: crate::tr("Requested by the agent · Preview"),
+                decline: crate::tr("Deny"),
+                save: crate::tr("Save to Keychain & allow"),
+            });
+
+        let groups = vec![
+            SGroup::of(crate::tr("Secret providers"), providers).description(crate::tr(
                 "Where u0 reads a secret when an agent needs one.",
             )),
+            SGroup::of(crate::tr("References"), ref_rows).description(crate::tr(
+                "Named secrets passed to agents only as references, never stored in plain JSON.",
+            )),
+            SGroup::of(
+                crate::tr("When an agent asks"),
+                vec![whole_row(
+                    "secrets-ask-preview-row",
+                    "agent asks secret request card keychain",
+                    ask_preview,
+                )],
+            ),
         ];
-        if !used.is_empty() {
-            groups.push(
-                SGroup::new(crate::tr("Kept secret"), used).description(crate::tr(
-                    "Agents' variables whose values are never written to a file.",
-                )),
-            );
-        }
+
         carbon_page(
             "settings-secrets",
             Tab::Secrets.title(),

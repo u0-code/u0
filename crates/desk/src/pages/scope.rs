@@ -6,7 +6,7 @@
 
 use std::path::PathBuf;
 
-use gpui::{Context, SharedString, div, prelude::*};
+use gpui::{Context, SharedString, div, prelude::*, px};
 use u0ui::u0::settings::{ScopeHeader, ScopeHeaderTexts};
 
 use super::{Tab, srow::SRow};
@@ -131,6 +131,21 @@ impl Desk {
             });
         }
         div().child(header)
+    }
+
+    /// Banners atop a page with project-overridable settings (`Threads`, `Worktrees`).
+    pub(super) fn scoped_banners(
+        &self,
+        tab: Tab,
+        faces: &Faces,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .children(self.carbon_settings_banner(tab, cx))
+            .child(self.scope_banner(faces, cx))
     }
 
     /// Project-overridable Carbon `SRow`: reads `Settings::of(project)`, writes

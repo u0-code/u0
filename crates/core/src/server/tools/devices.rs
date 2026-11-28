@@ -109,7 +109,9 @@ impl Tools {
             may_start(&settings, running)?;
         }
         let title = format!("Use the device {}", device.name);
-        self.allowed("use_device", title, &ask).await?;
+        if settings.agent_devices != DeviceAccess::Allow {
+            self.allowed("use_device", title, &ask).await?;
+        }
         let act = ask.act;
         off(move || devices::act(&device, &act)).await??;
         Ok("Done.".into())

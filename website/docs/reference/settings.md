@@ -268,7 +268,7 @@ writes for you (titles, branch names, commit messages, pull requests):
 | `forward_port` | number | `41873` | First local port used when forwarding a remote dev server. **Browser › Dev servers › First port for forwarding**. |
 | `snapshots` | `{shortcut, keys, include_text, never_capture, sound, flash, animations}` | see defaults | Desktop window snapshot capture and feedback settings. |
 | `use_devices` | bool | `true` | Offer the Devices tab in the right column. **Simulators & devices › Use devices**. |
-| `agent_devices` | `"ask"`, `"off"` | `"ask"` | Whether agents may use the devices through u0's tools: each act asked in its thread, or not at all. **Simulators & devices › Agents can use devices**. |
+| `agent_devices` | `"ask"`, `"allow"`, `"off"` | `"ask"` | Whether agents may use the devices through u0's tools: each act asked in its thread, always allowed, or not at all. **Simulators & devices › Agents can use devices**. |
 | `local_simulators` | bool | `true` | An agent may start a device. **Simulators & devices › Agents start devices**. |
 | `max_simulators` | number | `2` | An agent may not start a device while this many run. **Simulators & devices › Devices running at once**. |
 | `machine_id` | `"color_and_name"`, `"name_only"`, `"off"` | `"color_and_name"` | How remote machines are marked in the title bar. |

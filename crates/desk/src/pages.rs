@@ -4,6 +4,7 @@
 
 mod agent;
 mod agents;
+mod archive;
 mod begin;
 mod browser;
 mod devices;
@@ -113,8 +114,10 @@ pub struct Pages {
     /// What is known of each forge here, and a token of yours for each,
     /// as it is typed (by `forge::Host::ALL`).
     pub forges: Vec<crate::forge::Seen>,
-    /// Where the server shown reads secrets from, as it last said.
+    /// Where the server shown reads secrets from, and its named references.
     pub secret_providers: Vec<crate::secrets::SecretProvider>,
+    pub(super) secret_refs: Vec<crate::secrets::SecretRef>,
+    pub(super) secrets_error: Option<String>,
     pub tokens: [Entity<InputState>; 5],
     /// Themes of yours that did not read, each said.
     pub themes_refused: Vec<String>,
@@ -141,8 +144,6 @@ pub struct Pages {
     pub install_id: Option<String>,
     /// How sharing this u0 stands, as its server last said.
     pub shared: Option<crate::share::Shared>,
-    /// The port to listen at, as you write it.
-    pub port: Entity<InputState>,
     /// The named tunnel's address and token as you write them.
     pub named_host: Entity<InputState>,
     pub named_token: Entity<InputState>,
@@ -202,6 +203,36 @@ pub struct Pages {
     pub(super) workflows_run_filter: u8,
     /// Expanded run ids in Settings › Workflows.
     pub(super) workflows_expanded: std::collections::HashSet<u64>,
+    /// Helper tools reported by `Event::Devices` (`Xcode`, `AXe`, `adb`).
+    pub(super) device_tools: Vec<crate::devices::ToolStatus>,
+    /// Archive subtab (`0 = Threads`, `1 = Projects`) and filter (`0 = All`, `1 = Archived by you`, `2 = Not brought in`).
+    pub(super) archive_subtab: u8,
+    pub(super) archive_filter: u8,
+    pub(super) worktree_dir_input: Entity<InputState>,
+    pub(super) branch_template_input: Entity<InputState>,
+    pub(super) otlp_input: Entity<InputState>,
+    /// Devices subtab (`0 = This Mac, shared`, `1 = Macs this one controls`) and selected remote Mac.
+    pub(super) devices_subtab: u8,
+    pub(super) selected_server: Option<String>,
+    /// Inline add-reference state in Settings › Secrets.
+    pub(super) secrets_adding: bool,
+    pub(super) secret_new_name: Entity<InputState>,
+    pub(super) secret_new_val: Entity<InputState>,
+    pub(super) secret_new_op: bool,
+    /// Toggle for inline snooze presets editor in Settings › Threads.
+    pub(super) threads_snooze_open: bool,
+    /// Forge host whose token input is currently expanded in Source control.
+    pub(super) hosts_editing: Option<crate::forge::Host>,
+    /// Inline add-action / add-env / paste-.env forms in Settings › Projects.
+    pub(super) proj_adding_action: bool,
+    pub(super) proj_action_name: Entity<InputState>,
+    pub(super) proj_action_cmd: Entity<InputState>,
+    pub(super) proj_adding_env: bool,
+    pub(super) proj_env_name: Entity<InputState>,
+    pub(super) proj_env_val: Entity<InputState>,
+    pub(super) proj_env_secret: bool,
+    pub(super) proj_pasting_env: bool,
+    pub(super) proj_env_paste: Entity<TextareaState>,
 }
 
 impl Pages {
@@ -312,6 +343,78 @@ impl Pages {
         let keys_when = cx.new(|cx| InputState::new(window, cx));
         cx.subscribe(&keys_when, |_, _, _: &InputEvent, cx| cx.notify())
             .detach();
+        let wt_default = settings
+            .worktrees
+            .as_ref()
+            .map_or_else(|| "~/.u0/worktrees".into(), |p| p.display().to_string());
+        let worktree_dir_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("~/.u0/worktrees")
+                .default_value(wt_default)
+        });
+        cx.subscribe(&worktree_dir_input, |this, input, e: &InputEvent, cx| {
+            if matches!(e, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                let raw = input.read(cx).value().trim().to_owned();
+                let next = if raw.is_empty() || raw == "~/.u0/worktrees" {
+                    None
+                } else {
+                    Some(std::path::PathBuf::from(raw))
+                };
+                if this.edited().worktrees != next {
+                    this.edited_mut().worktrees = next;
+                    this.save_edited();
+                    cx.notify();
+                }
+            }
+        })
+        .detach();
+        let branch_template_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("{type}/{thread}")
+                .default_value(settings.branch_template.clone())
+        });
+        cx.subscribe(&branch_template_input, |this, input, e: &InputEvent, cx| {
+            if let InputEvent::Change = e {
+                let next = input.read(cx).value().trim().to_owned();
+                if !next.is_empty() {
+                    this.edited_mut().branch_template = next;
+                    this.save_edited();
+                }
+            }
+        })
+        .detach();
+        let otlp_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("http://localhost:4318")
+                .default_value(settings.otlp_endpoint.clone().unwrap_or_default())
+        });
+        cx.subscribe(&otlp_input, |this, input, e: &InputEvent, cx| {
+            if matches!(e, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                let raw = input.read(cx).value().trim().to_owned();
+                let next = (!raw.is_empty()).then_some(raw);
+                if this.edited().otlp_endpoint != next {
+                    this.edited_mut().otlp_endpoint = next;
+                    this.save_edited();
+                    cx.notify();
+                }
+            }
+        })
+        .detach();
+        let secret_new_val = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(crate::tr("Secret value or op://vault/item/field"))
+                .masked(true)
+        });
+        let proj_env_val = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(crate::tr("value"))
+                .masked(false)
+        });
+        let proj_env_paste = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(3, 8)
+                .placeholder("KEY=value\nTOKEN=secret:API_TOKEN")
+        });
         Self {
             open: false,
             tab: Tab::General,
@@ -345,6 +448,8 @@ impl Pages {
             scope: None,
             forges: Vec::new(),
             secret_providers: Vec::new(),
+            secret_refs: Vec::new(),
+            secrets_error: None,
             themes_refused: Vec::new(),
             theme_search,
             vsx: None,
@@ -366,7 +471,6 @@ impl Pages {
             }),
             on: crate::hub::Host::HERE,
             shared: None,
-            port: field("Port", window, cx),
             named_host: field("u0.example.com", window, cx),
             named_token: cx.new(|cx| {
                 InputState::new(window, cx)
@@ -400,6 +504,29 @@ impl Pages {
             writing_guides_open: false,
             workflows_run_filter: 2,
             workflows_expanded: std::collections::HashSet::new(),
+            device_tools: Vec::new(),
+            archive_subtab: 0,
+            archive_filter: 0,
+            worktree_dir_input,
+            branch_template_input,
+            otlp_input,
+            devices_subtab: 0,
+            selected_server: None,
+            secrets_adding: false,
+            secret_new_name: field("API_KEY", window, cx),
+            secret_new_val,
+            secret_new_op: false,
+            threads_snooze_open: false,
+            hosts_editing: None,
+            proj_adding_action: false,
+            proj_action_name: field("test", window, cx),
+            proj_action_cmd: field("npm test", window, cx),
+            proj_adding_env: false,
+            proj_env_name: field("NODE_ENV", window, cx),
+            proj_env_val,
+            proj_env_secret: false,
+            proj_pasting_env: false,
+            proj_env_paste,
             pair_link: field("u0://pair?host=…", window, cx),
             pairing: false,
             grant: crate::access::Grant::default(),
