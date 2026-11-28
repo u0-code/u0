@@ -134,8 +134,6 @@ pub enum Popup {
     Rewind(u64, usize),
     /// How the sidebar sorts threads and projects.
     SidebarSort,
-    /// The project a new session works in, from its chip.
-    StartIn,
     /// What the right column can open as a tab.
     Surfaces,
     /// What a session's details show.

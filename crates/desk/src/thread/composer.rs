@@ -15,9 +15,9 @@ use gpui::component::{
     speech::{SpeechButton, SpeechStatus},
 };
 use gpui::{
-    AnyElement, Context, Div, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use u0ui::{
     components::{
@@ -46,14 +46,30 @@ use crate::{
 
 impl Desk {
     /// Carbon `ThreadComposer`: notices and menus above, `.tc` stack in the
-    /// middle, and workspace/worktree/stash/later controls underneath.
+    /// middle, and stash/later controls underneath. On the New Thread page,
+    /// `Desk::thread` embeds `composer_inner` undocked inside the top-down
+    /// column, so the bottom dock stays empty.
     pub(crate) fn composer(
         &self,
         faces: &Faces,
         column: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> Div {
+        if self.is_new_thread_page() {
+            return div();
+        }
+        self.composer_inner(faces, column, true, window, cx)
+    }
+
+    pub(super) fn composer_inner(
+        &self,
+        faces: &Faces,
+        column: f32,
+        docked: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let unbegun = self.unbegun();
         let Some(s) = self.session().or(unbegun.as_ref()) else {
             return div();
@@ -62,6 +78,7 @@ impl Desk {
             return shut;
         }
         let name = self.name_of(&s.meta.agent);
+        let short_name = self.short_name_of(&s.meta.agent);
         let working = matches!(s.state, State::Working | State::Opening);
         let waiting_approval = s.waiting().is_some();
         let suggested = self.suggestion(s.key, cx).map(SharedString::from);
@@ -84,7 +101,7 @@ impl Desk {
         } else {
             crate::tr_with(
                 "Reply to %{name}. @ to mention, / for commands",
-                &[("name", &name)],
+                &[("name", &short_name)],
             )
         };
         self.composer.input.update(cx, |i, cx| {
@@ -95,16 +112,15 @@ impl Desk {
 
         let focused =
             gpui::Focusable::focus_handle(self.composer.input.read(cx), cx).is_focused(window);
-        let offers = self.offers_menu(s, &name, column, cx);
+        let offers = self.offers_menu(s, &short_name, column, cx);
         let has_offers = offers.is_some();
         let banners = self.banners_above(s, &name, column, cx);
 
-        div()
+        let mut root = div()
             .flex()
             .flex_col()
-            .flex_none()
-            .items_center()
-            .pb(px(16.))
+            .when(docked, |d| d.flex_none().items_center().pb(px(16.)))
+            .when(!docked, gpui::Styled::w_full)
             .when(self.current.is_none(), |d| {
                 d.capture_any_mouse_down(cx.listener(|this, _, window, cx| {
                     this.begin_unbegun(window, cx);
@@ -113,10 +129,21 @@ impl Desk {
             .children(self.children_asking(faces, s, column, cx))
             .children(banners)
             .children(offers)
-            .children(self.also_run_row(faces, s, column, cx))
-            .children(Self::planning_strip(faces, s, &name, column, cx))
-            .child(self.tc_stack(faces, s, &name, column, focused, has_offers, suggested, cx))
-            .child(self.workspace_strip(faces, s, column, cx))
+            .children(Self::planning_strip(faces, s, &short_name, column, cx))
+            .child(self.tc_stack(
+                faces,
+                s,
+                &short_name,
+                column,
+                focused,
+                has_offers,
+                suggested,
+                cx,
+            ));
+        if docked {
+            root = root.children(self.workspace_strip(faces, s, column, cx));
+        }
+        root
     }
 
     #[allow(
@@ -739,173 +766,31 @@ impl Desk {
             .into_any_element()
     }
 
-    /// Compact workspace strip below the composer box: project folder,
-    /// worktree toggle / base branch, stashed prompts (`⌘S`) and scheduled
-    /// prompts (`Say it later`).
+    /// Stashed prompts (`⌘S`) and scheduled prompts (`Say it later`) under
+    /// the docked composer when any apply.
     fn workspace_strip(
         &self,
         faces: &Faces,
         s: &Session,
         column: f32,
         cx: &mut Context<Self>,
-    ) -> Div {
-        let draft = s.is_draft();
+    ) -> Option<Div> {
         let mut row = div()
             .flex()
             .items_center()
             .gap(px(2.))
             .w(px(column))
-            .mt(px(6.))
-            // A thread begun says its project and branch in the title bar.
-            .when(draft, |d| {
-                d.h(px(28.)).child(self.project_chip(faces, s, draft, cx))
-            });
-        if draft && s.git_dir().is_some() {
-            let on = s.wants_worktree;
-            row = row.child(
-                ui::opener("worktree")
-                    .h(px(26.))
-                    .rounded(px(0.))
-                    .selected(on)
-                    .child(
-                        CarbonGlyph::carbon(CarbonIcon::Branch)
-                            .size_length(px(14.))
-                            .color(theme::role(ColorRole::IconSecondary)),
-                    )
-                    .child(chip_text(faces, crate::tr("Worktree")))
-                    .tooltip(crate::tr(if on {
-                        "A worktree of its own on a new branch: your folder is left as it is"
-                    } else {
-                        "In this folder, on its branch"
-                    }))
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_worktree(!on, cx))),
-            );
-        }
-        if draft && s.git_dir().is_some() && s.wants_worktree {
-            row = row.child(self.base_chip(faces, s, cx));
-            if !self.composer.draft.also_run.is_empty() {
-                let total = self.composer.draft.also_run.len() + 1;
-                let base = match &s.begin {
-                    Some(crate::session::Begin::Branch(b)) => b.clone(),
-                    Some(crate::session::Begin::Pr(n, _)) => format!("#{n}"),
-                    None => s.branch.clone().unwrap_or_else(|| "HEAD".into()),
-                };
-                row = row.child(chip_text(
-                    faces,
-                    crate::tr_with(
-                        "%{n} worktrees from %{branch}, one per agent",
-                        &[("n", &total), ("branch", &base)],
-                    ),
-                ));
-            }
-        } else if draft && let Some(branch) = &s.branch {
-            row = row.child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(6.))
-                    .px(px(8.))
-                    .child(
-                        CarbonGlyph::carbon(CarbonIcon::Branch)
-                            .size_length(px(14.))
-                            .color(theme::role(ColorRole::IconSecondary)),
-                    )
-                    .child(chip_text(faces, ui::fit(branch, 28))),
-            );
-        }
-        if draft {
-            let bg_on = self.composer.draft.in_background;
-            row = row.child(
-                ui::opener("start-bg")
-                    .h(px(26.))
-                    .rounded(px(0.))
-                    .selected(bg_on)
-                    .child(chip_text(faces, crate::tr("Start in the background")))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.composer.draft.in_background = !this.composer.draft.in_background;
-                        cx.notify();
-                    })),
-            );
-        }
+            .mt(px(6.));
+        let mut any = false;
         if !self.composer.stashed.is_empty() {
             row = row.child(self.stash_menu(faces, cx));
+            any = true;
         }
         if s.meta.id.is_some() && s.parent.is_none() {
             row = row.child(self.later_menu(faces, s, cx));
+            any = true;
         }
-        row
-    }
-
-    fn project_chip(
-        &self,
-        faces: &Faces,
-        s: &Session,
-        draft: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let named = self.project_on(&crate::desk::Place::project_of(s));
-        let says = |chevron: bool| {
-            ui::opener("project-chip")
-                .h(px(26.))
-                .rounded(px(0.))
-                .child(
-                    CarbonGlyph::carbon(CarbonIcon::Folder)
-                        .size_length(px(14.))
-                        .color(theme::role(ColorRole::IconSecondary)),
-                )
-                .child(chip_text(faces, ui::fit(&named, 28)))
-                .when(chevron, |b| {
-                    b.child(
-                        CarbonGlyph::carbon(CarbonIcon::ChevronDown)
-                            .size_length(px(12.))
-                            .color(theme::role(ColorRole::IconSecondary)),
-                    )
-                })
-        };
-        if !draft {
-            return says(false)
-                .tooltip(Desk::shown(&s.meta.folder))
-                .into_any_element();
-        }
-        over_line(self.menu(
-            Popup::StartIn,
-            says(true),
-            |d, menu, desk, _| d.work_in_menu(menu, desk),
-            cx,
-        ))
-        .into_any_element()
-    }
-
-    fn work_in_menu(&self, mut menu: PopupMenu, desk: &Entity<Self>) -> PopupMenu {
-        let here = self.session().map(crate::desk::Place::folder_of);
-        menu = menu.check_side(gpui::component::Side::Right);
-        let mut server = None;
-        for p in self.projects() {
-            if server != Some(p.host)
-                && let Some(name) = self.server_chip(p.host)
-            {
-                menu = menu.label(name.to_owned());
-            }
-            server = Some(p.host);
-            let on = here.as_ref() == Some(&p);
-            let name = ui::fit(&self.project_name(&p), 28);
-            menu = menu.item(
-                Self::menu_item(desk, name, move |this, _, cx| {
-                    if let Some(key) = this.current {
-                        this.work_in(key, &p, cx);
-                    }
-                })
-                .icon(ui::menu_glyph("folder"))
-                .checked(on),
-            );
-        }
-        menu.separator().item(
-            Self::menu_item(desk, crate::tr("Choose a folder…"), |this, _, cx| {
-                this.choose_folder(cx);
-            })
-            .icon(ui::menu_glyph("plus")),
-        )
+        any.then_some(row)
     }
 
     /// `+` attach trigger in the Carbon footer left group.
@@ -927,7 +812,12 @@ impl Desk {
                 .and_then(crate::hub::Slot::caps)
                 .is_some_and(|k| k.session_capabilities.additional_directories.is_some());
         let desk = cx.entity();
-        over_line(
+        let anchor = if self.is_new_thread_page() {
+            gpui::Anchor::TopLeft
+        } else {
+            gpui::Anchor::BottomLeft
+        };
+        over_box(
             Popover::new("composer-add")
                 .open(self.popup == Popup::Add)
                 .trigger(button.selected(self.popup == Popup::Add))
@@ -1001,71 +891,9 @@ impl Desk {
                         .min_w(px(230.))
                     })
                 }),
+            anchor,
         )
         .offset(px(10.))
-    }
-
-    /// Multi-model fanout strip ("Also run on") above a draft's composer.
-    fn also_run_row(
-        &self,
-        faces: &Faces,
-        s: &Session,
-        column: f32,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
-        if !s.is_draft() || self.composer.draft.also_run.is_empty() {
-            return None;
-        }
-        let mut row = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(6.))
-            .w(px(column))
-            .mb(px(8.))
-            .child(
-                ui::text(faces, crate::tr("Also run on"))
-                    .text_size(px(crate::style::CAPTION))
-                    .text_color(theme::faint()),
-            );
-        for (n, (agent, model)) in self.composer.draft.also_run.iter().enumerate() {
-            let label = self.also_label(s, agent, model.as_deref());
-            let (a, m) = (agent.clone(), model.clone());
-            row = row.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .h(px(24.))
-                    .pl(px(8.))
-                    .pr(px(2.))
-                    .border_1()
-                    .border_color(theme::tag_line())
-                    .bg(theme::panel())
-                    .child(ui::mark(faces, &self.mark_of(agent), 13.))
-                    .child(
-                        ui::text(faces, label)
-                            .text_size(px(crate::style::CAPTION))
-                            .text_color(theme::text2()),
-                    )
-                    .child(
-                        ui::icon_button(
-                            SharedString::from(format!("also-run-rm-{n}")),
-                            "x",
-                            crate::tr("Not this one"),
-                        )
-                        .size(px(18.))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.toggle_also_run(&a, m.clone(), cx);
-                        })),
-                    ),
-            );
-        }
-        row = row.child(
-            ui::button("also-add-model", crate::tr("Add model"), ui::Weight::Quiet)
-                .on_click(cx.listener(|this, _, window, cx| this.open_model(window, cx))),
-        );
-        Some(row)
     }
 
     /// Notices above the composer (`ComposerBannerStack` + `ComposerBanner`).
@@ -1078,7 +906,7 @@ impl Desk {
     ) -> Option<Div> {
         let mut banners: Vec<AnyElement> = Vec::new();
 
-        if self.composer.draft.from_link {
+        if self.composer.draft.from_link && !(s.is_draft() && s.items.is_empty()) {
             let desk = cx.entity();
             banners.push(
                 ComposerBanner::new("banner-prompt-link", BannerKind::Info)
@@ -1940,11 +1768,4 @@ pub(super) fn over_box(menu: Popover, corner: gpui::Anchor) -> Popover {
 /// A menu of the composer's at its left.
 pub(super) fn over_line(menu: Popover) -> Popover {
     over_box(menu, gpui::Anchor::BottomLeft)
-}
-
-fn chip_text(faces: &Faces, text: impl Into<SharedString>) -> Div {
-    ui::text(faces, text)
-        .flex_none()
-        .text_size(px(12.))
-        .text_color(theme::role(ColorRole::TextSecondary))
 }

@@ -45,17 +45,28 @@ use gpui::component::{
     input::Textarea,
     menu::{PopupMenu, PopupMenuItem},
     message::MessageAlignment,
-    popover::Popover,
     scroll::ScrollableElement as _,
 };
-use gpui::{AnyElement, Context, Div, Entity, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, Entity, FontWeight, SharedString, div, prelude::*, px};
 use u0ui::{
     components::{
+        alert::{Alert, AlertVariant},
         button::{Button as CarbonButton, ButtonSize, ButtonVariant},
+        checkbox::Checkbox,
         dialog::{Dialog, DialogSize},
+        form::FieldSize,
+        list_box::ListItem,
+        select::Select,
     },
     icons::{CarbonIcon, Icon as CarbonGlyph},
-    t3::timeline::{DividerKind, TimelineDivider},
+    t3::{
+        IdentitySize, ProjectFavicon,
+        review::{BranchToolbar, BranchToolbarTexts, WorkspaceMode},
+        timeline::{DividerKind, TimelineDivider},
+    },
+    theme::LayerLevel,
+    tokens::{ColorRole, TypeStyle},
+    typography::TypeStyled as _,
     u0::{
         panels::image_viewer::{ImageViewer, ImageViewerTexts},
         thread::{MessageImage, ThinkingBlock, ThinkingBlockTexts},
@@ -530,6 +541,33 @@ impl Desk {
         self.entry(id).map_or(id, |e| e.name.as_str()).to_owned()
     }
 
+    /// The short provider name shown in thread headers, composer placeholders,
+    /// mode menus, and the model picker ("Claude", "Codex", "Gemini",
+    /// "Antigravity"), leaving the full registry name ("Claude Code") for
+    /// system error/sign-in banners.
+    pub(crate) fn short_name_of(&self, id: &str) -> String {
+        let (base, account) = crate::registry::instance(id);
+        let full = self.name_of(id);
+        if account.is_some() {
+            return full
+                .replace("Claude Code", "Claude")
+                .replace("Google Antigravity", "Antigravity")
+                .replace("Gemini CLI", "Gemini");
+        }
+        match base {
+            "claude-acp" => "Claude".to_owned(),
+            "codex-acp" => "Codex".to_owned(),
+            "antigravity-acp" => "Antigravity".to_owned(),
+            "gemini" => "Gemini".to_owned(),
+            "opencode" => "OpenCode".to_owned(),
+            _ => full
+                .strip_suffix(" Code")
+                .or_else(|| full.strip_suffix(" CLI"))
+                .unwrap_or(&full)
+                .to_owned(),
+        }
+    }
+
     /// The mark of the agent `id`: its logo where the home holds one (an
     /// account of an agent shows its agent's), else `u0ui`'s Simple Icons or
     /// provider mark where known, else its initial.
@@ -572,6 +610,19 @@ impl Desk {
         })
     }
 
+    /// Whether the middle pane is currently rendering the top-down New Thread
+    /// start page (empty draft or unbegun start state with at least one project).
+    pub(super) fn is_new_thread_page(&self) -> bool {
+        if !self.lines.is_empty() {
+            return false;
+        }
+        if self.projects().is_empty() && self.current.is_none() {
+            return false;
+        }
+        self.session()
+            .is_none_or(|s| s.is_draft() && s.items.is_empty())
+    }
+
     pub(crate) fn thread(
         &self,
         faces: &Faces,
@@ -579,33 +630,423 @@ impl Desk {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        if !self.lines.is_empty() {
+        if !self.is_new_thread_page() {
+            if self.projects().is_empty() && self.current.is_none() {
+                return self.no_projects_view(faces, window, cx);
+            }
             return self.thread_list(column, cx).into_any_element();
         }
-        if self.projects().is_empty() && self.current.is_none() {
-            return self.no_projects_view(faces, window, cx);
+        self.new_thread_page(faces, column, window, cx)
+    }
+
+    /// Top-down `NewThread.dc.html` page: optional prompt-link info alert,
+    /// project monogram + 28px light hero heading, 32px `.nt-where` run-on
+    /// toolbar + background checkbox, undocked composer, and `"Pick up where
+    /// you left off"` `ContinueRow`s.
+    fn new_thread_page(
+        &self,
+        faces: &Faces,
+        column: f32,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        use crate::desk::Place;
+        use crate::hub::Host;
+        use crate::session::Begin;
+        use crate::settings::Icon as ProjectIcon;
+
+        let unbegun = self.unbegun();
+        let active = self.session().or(unbegun.as_ref());
+        let project = active
+            .map(Place::project_of)
+            .or_else(|| self.chosen_project());
+        let project_name = project.as_ref().map_or_else(
+            || crate::tr("Scratch").to_string(),
+            |p| self.project_name(p),
+        );
+
+        let prompt_link_alert = self.composer.draft.from_link.then(|| {
+            let body = if let Some(s) = active
+                && let Some(mode) = Self::mode_name(s)
+            {
+                crate::tr_with(
+                    "This draft starts in %{agent}’s %{mode} mode, and nothing runs until you send it.",
+                    &[
+                        ("agent", &self.short_name_of(&s.meta.agent)),
+                        ("mode", &mode),
+                    ],
+                )
+            } else {
+                crate::tr("Review it before sending — nothing runs until you send it.")
+            };
+            let desk = cx.entity();
+            Alert::new("nt-prompt-link")
+                .variant(AlertVariant::Info)
+                .full_width(true)
+                .title(crate::tr("Opened from a prompt link"))
+                .words(body)
+                .on_close(move |_, cx| {
+                    desk.update(cx, |this, cx| {
+                        this.composer.draft.from_link = false;
+                        cx.notify();
+                    });
+                })
+        });
+
+        let mut favicon = ProjectFavicon::new(project_name.clone()).size(IdentitySize::Sm);
+        if let Some(p) = &project
+            && let Some(ProjectIcon::Picture(path)) = self.icon_of(p)
+        {
+            favicon = favicon.src(path);
         }
-        let mut col = div().flex().flex_col().w(px(column)).py(px(28.));
-        let fresh = self.session();
-        col = col
-            .child(self.start(
-                faces,
-                column,
-                fresh.is_some() || self.unbegun().is_some(),
-                cx,
-            ))
-            .children(fresh.and_then(|s| Self::also_row(faces, s, cx)));
-        // The card in the middle of the page, as Claude's.
+        let hero = div()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .mt(px(8.))
+            .child(favicon)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .truncate()
+                    .font_family(faces.ui.clone())
+                    .text_size(px(28.))
+                    .line_height(px(36.))
+                    .font_weight(FontWeight::LIGHT)
+                    .text_color(theme::role(ColorRole::TextPrimary))
+                    .child(crate::tr_with(
+                        "What’s next for %{project}?",
+                        &[("project", &project_name)],
+                    )),
+            );
+
+        // `.nt-where`: Project Select + BranchToolbar + helper/checkbox row.
+        let projects = self.projects();
+        let mut select_items: Vec<ListItem> = projects
+            .iter()
+            .enumerate()
+            .map(|(i, p)| ListItem::labeled(i.to_string(), self.project_on(p)))
+            .collect();
+        select_items.push(ListItem::labeled(
+            "__scratch__",
+            crate::tr("No project (scratch)"),
+        ));
+        if active.is_none_or(|s| s.host == Host::HERE) {
+            select_items.push(ListItem::labeled(
+                "__choose__",
+                crate::tr("Choose a folder…"),
+            ));
+        }
+        let current_project_val: Option<SharedString> = project.as_ref().map(|p| {
+            if self.is_scratch(p) {
+                "__scratch__".into()
+            } else if let Some(idx) = projects.iter().position(|x| x == p) {
+                idx.to_string().into()
+            } else {
+                "__scratch__".into()
+            }
+        });
+        let projects_for_cb = projects.clone();
+        let desk_proj = cx.entity();
+        let project_select = div()
+            .relative()
+            .flex_none()
+            .w(px(184.))
+            .child(
+                Select::new("nt-project")
+                    .size(FieldSize::Md)
+                    .layer(LayerLevel::One)
+                    .items(select_items)
+                    .value(current_project_val)
+                    .placeholder(crate::tr("No project (scratch)"))
+                    .on_value_change(move |val, window, cx| {
+                        let Some(val) = val else { return };
+                        if val.as_ref() == "__scratch__" {
+                            desk_proj.update(cx, |this, cx| this.new_scratch(window, cx));
+                            return;
+                        }
+                        if val.as_ref() == "__choose__" {
+                            desk_proj.update(cx, |this, cx| {
+                                if this.current.is_some() {
+                                    this.choose_folder(cx);
+                                } else {
+                                    Self::add_project(window, cx);
+                                }
+                            });
+                            return;
+                        }
+                        if let Ok(idx) = val.parse::<usize>()
+                            && let Some(p) = projects_for_cb.get(idx).cloned()
+                        {
+                            desk_proj.update(cx, |this, cx| {
+                                if let Some(key) = this.draft_in(&p) {
+                                    this.show(key, window, cx);
+                                } else if let Some(key) = this.current {
+                                    this.work_in(key, &p, cx);
+                                } else {
+                                    this.new_in(p, window, cx);
+                                }
+                            });
+                        }
+                    }),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .right_0()
+                    .top(px(8.))
+                    .bottom(px(8.))
+                    .w(px(1.))
+                    .bg(theme::role(ColorRole::BorderSubtle01)),
+            );
+
+        let cur_host = active.map_or(Host::HERE, |s| s.host);
+        let machine_label = |h: Host, name: &str| -> SharedString {
+            if h == Host::HERE {
+                crate::tr("This Mac")
+            } else {
+                SharedString::from(name.to_owned())
+            }
+        };
+        let envs: Vec<SharedString> = self
+            .machines
+            .iter()
+            .map(|m| machine_label(m.host, &m.name))
+            .collect();
+        let cur_env = self
+            .machine(cur_host)
+            .map_or_else(|| crate::tr("This Mac"), |m| machine_label(m.host, &m.name));
+
+        let has_git = active.is_some_and(|s| s.git_dir().is_some());
+        let wants_wt = active.is_some_and(|s| s.wants_worktree) && has_git;
+        let ws_mode = if wants_wt {
+            WorkspaceMode::Worktree
+        } else {
+            WorkspaceMode::Local
+        };
+        let base_shown = active.map_or_else(
+            || "main".into(),
+            |s| match &s.begin {
+                Some(Begin::Branch(b)) => b.clone(),
+                Some(Begin::Pr(n, title)) => format!("#{n} {title}"),
+                None => s.branch.clone().unwrap_or_else(|| "HEAD".into()),
+            },
+        );
+        let branch_label = if has_git {
+            crate::tr_with("from %{branch}", &[("branch", &base_shown)])
+        } else {
+            crate::tr("Not a git repo")
+        };
+
+        let mut branches: Vec<SharedString> = active
+            .map(|s| s.git.branches.iter().map(SharedString::from).collect())
+            .unwrap_or_default();
+        let prs: Vec<(u64, String)> = active
+            .and_then(|s| self.prs.get(&Place::project_of(s)))
+            .cloned()
+            .unwrap_or_default();
+        for (n, title) in &prs {
+            branches.push(SharedString::from(format!("#{n} {}", ui::fit(title, 34))));
+        }
+
+        let desk_env = cx.entity();
+        let desk_mode = cx.entity();
+        let desk_branch = cx.entity();
+        let desk_add_machine = cx.entity();
+        let active_key = active.map(|s| s.key).filter(|&k| k != 0);
+        let branch_bar = BranchToolbar::new("nt-where-bar")
+            .environments(envs)
+            .environment(cur_env)
+            .mode(ws_mode)
+            .branch(branch_label)
+            .branches(branches)
+            .texts(BranchToolbarTexts {
+                run_on: crate::tr("Run on"),
+                this_computer: crate::tr("This Mac"),
+                add_machine: crate::tr("Add to another machine"),
+                workspace: crate::tr("Workspace"),
+                local: crate::tr("Local"),
+                worktree: crate::tr("New worktree"),
+                main: SharedString::from(base_shown.clone()),
+            })
+            .on_environment(move |chosen, window, cx| {
+                desk_env.update(cx, |this, cx| {
+                    let target = this.machines.iter().find(|m| {
+                        let label = if m.host == Host::HERE {
+                            crate::tr("This Mac")
+                        } else {
+                            SharedString::from(m.name.clone())
+                        };
+                        label == chosen
+                    });
+                    let Some(host) = target.map(|m| m.host) else {
+                        return;
+                    };
+                    if host == cur_host {
+                        return;
+                    }
+                    if let Some(p) = this
+                        .projects()
+                        .into_iter()
+                        .find(|p| p.host == host && !this.is_scratch(p))
+                    {
+                        this.new_in(p, window, cx);
+                    } else {
+                        this.new_scratch_on(host, window, cx);
+                    }
+                });
+            })
+            .on_mode_change(move |mode, _, cx| {
+                desk_mode.update(cx, |this, cx| {
+                    let on = mode == WorkspaceMode::Worktree;
+                    if this.current.is_some() {
+                        this.set_worktree(on, cx);
+                    } else {
+                        this.settings.worktree = on;
+                        this.save_settings();
+                        cx.notify();
+                    }
+                });
+            })
+            .on_branch(move |picked, _, cx| {
+                let prs = prs.clone();
+                desk_branch.update(cx, |this, cx| {
+                    let Some(key) = active_key.or(this.current) else {
+                        return;
+                    };
+                    let Some(s) = this.sessions.at_mut(key) else {
+                        return;
+                    };
+                    if let Some((num, title)) = prs
+                        .iter()
+                        .find(|(n, t)| format!("#{n} {}", ui::fit(t, 34)) == picked.as_ref())
+                    {
+                        s.begin = Some(Begin::Pr(*num, title.clone()));
+                    } else {
+                        s.begin = Some(Begin::Branch(picked.to_string()));
+                    }
+                    if !s.wants_worktree && s.git_dir().is_some() {
+                        s.wants_worktree = true;
+                    }
+                    cx.notify();
+                });
+            })
+            .on_add_machine(move |window, cx| {
+                desk_add_machine.update(cx, |this, cx| {
+                    this.open_tab(crate::pages::Tab::Devices, window, cx);
+                });
+            });
+
+        let helper_text: Option<SharedString> =
+            if wants_wt && !self.composer.draft.also_run.is_empty() {
+                let total = self.composer.draft.also_run.len() + 1;
+                Some(crate::tr_with(
+                    "%{n} worktrees from %{branch}, one per agent",
+                    &[("n", &total), ("branch", &base_shown)],
+                ))
+            } else if wants_wt {
+                Some(crate::tr_with(
+                    "New worktree from %{branch}",
+                    &[("branch", &base_shown)],
+                ))
+            } else {
+                active.and_then(|s| s.branch.as_deref()).map(|branch| {
+                    crate::tr_with("Local checkout on %{branch}", &[("branch", &branch)])
+                })
+            };
+
+        let desk_bg = cx.entity();
+        let where_block = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_stretch()
+                    .w_full()
+                    .min_h(px(32.))
+                    .child(project_select)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .min_h(px(32.))
+                            .flex()
+                            .items_center()
+                            .bg(theme::role(ColorRole::Field01))
+                            .border_b_1()
+                            .border_color(theme::role(ColorRole::BorderStrong01))
+                            .child(branch_bar),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(16.))
+                    .min_h(px(20.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .type_style(TypeStyle::Label01)
+                            .text_color(theme::role(ColorRole::TextSecondary))
+                            .children(helper_text),
+                    )
+                    .child(
+                        div().flex_none().child(
+                            Checkbox::new("nt-start-bg")
+                                .inline(true)
+                                .label(crate::tr("Start in the background"))
+                                .checked(self.composer.draft.in_background)
+                                .on_checked_change(move |on, _, cx| {
+                                    desk_bg.update(cx, |this, cx| {
+                                        this.composer.draft.in_background = on;
+                                        cx.notify();
+                                    });
+                                }),
+                        ),
+                    ),
+            );
+
+        let col_width = column.min(720.);
+        let mut col = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .max_w(px(720.))
+            .pt(px(32.))
+            .px(px(24.))
+            .pb(px(16.))
+            .gap(px(16.))
+            .children(prompt_link_alert)
+            .child(hero)
+            .child(where_block);
+
+        if active.is_some() {
+            col = col.child(
+                div()
+                    .mt(px(8.))
+                    .w_full()
+                    .child(self.composer_inner(faces, col_width, false, window, cx)),
+            );
+        }
+
+        col = col.child(div().mt(px(16.)).child(self.start(cx)));
+
         div()
             .id("thread")
             .flex()
             .flex_col()
             .items_center()
-            .justify_center()
             .flex_1()
             .min_h(px(0.))
-            .child(col)
             .overflow_y_scrollbar()
+            .child(col)
             .into_any_element()
     }
 
@@ -766,128 +1207,6 @@ impl Desk {
             .children(setup)
             .children(handoff)
             .children(subagents)
-    }
-
-    /// The folders a draft works in beside its own (the composer's + adds
-    /// one), each can be taken away.
-    fn also_row(faces: &Faces, s: &Session, cx: &mut Context<Self>) -> Option<Div> {
-        if s.meta.also.is_empty() {
-            return None;
-        }
-        let key = s.key;
-        let mut row = div()
-            .flex()
-            .flex_wrap()
-            .justify_center()
-            .items_center()
-            .gap(px(6.));
-        for (n, folder) in s.meta.also.iter().enumerate() {
-            row = row.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .h(px(24.))
-                    .pl(px(8.))
-                    .pr(px(2.))
-                    .border_1()
-                    .border_color(theme::tag_line())
-                    .child(meta(faces, crate::tr("also")))
-                    .child(
-                        ui::mono(faces, Desk::shown(folder))
-                            .text_size(px(crate::style::CAPTION))
-                            .text_color(theme::text2()),
-                    )
-                    .child(
-                        ui::icon_button(
-                            SharedString::from(format!("also-x-{n}")),
-                            "x",
-                            crate::tr("Not this one"),
-                        )
-                        .size(px(20.))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(s) = this.sessions.at_mut(key)
-                                && n < s.meta.also.len()
-                            {
-                                s.meta.also.remove(n);
-                            }
-                            cx.notify();
-                        })),
-                    ),
-            );
-        }
-        Some(row)
-    }
-
-    /// What a new worktree begins from: where the folder is, unless
-    /// another local branch is chosen, or an open pull request, whose own
-    /// branch it then works on.
-    fn base_chip(&self, faces: &Faces, s: &Session, cx: &mut Context<Self>) -> Popover {
-        use crate::session::Begin;
-        let shown = match &s.begin {
-            Some(Begin::Branch(b)) => b.clone(),
-            Some(Begin::Pr(n, title)) => format!("#{n} {title}"),
-            None => s.branch.clone().unwrap_or_else(|| "HEAD".into()),
-        };
-        let chip = ui::opener("base")
-            .h(px(26.))
-            .px(px(8.))
-            .child(icon("branch"))
-            .child(meta(faces, crate::tr("from")))
-            .child(
-                ui::one_line(ui::mono(faces, shown).text_size(px(crate::style::CAPTION)))
-                    .max_w(px(240.))
-                    .text_color(theme::text2()),
-            )
-            .child(ui::icon("chevron-down", 11.).text_color(theme::faint()));
-        let key = s.key;
-        self.menu(
-            crate::desk::Popup::Base,
-            chip,
-            move |d, menu, desk, _| d.base_menu(key, menu, desk),
-            cx,
-        )
-    }
-
-    /// The local branches a new worktree can begin from, then the open
-    /// pull requests (asked for as it opens).
-    fn base_menu(&self, key: u64, mut menu: PopupMenu, desk: &Entity<Self>) -> PopupMenu {
-        use crate::session::Begin;
-        let Some(s) = self.sessions.at(key) else {
-            return menu;
-        };
-        let pick = |label: String, on: bool, begin: Begin| {
-            Self::menu_item(desk, label, move |this, _, cx| {
-                if let Some(s) = this.sessions.at_mut(key) {
-                    s.begin = Some(begin.clone());
-                }
-                cx.notify();
-            })
-            .checked(on)
-        };
-        for b in &s.git.branches {
-            let on = match &s.begin {
-                Some(Begin::Branch(f)) => f == b,
-                Some(Begin::Pr(..)) => false,
-                None => Some(b) == s.branch.as_ref(),
-            };
-            menu = menu.item(pick(b.clone(), on, Begin::Branch(b.clone())));
-        }
-        let prs = (self.prs.get(&crate::desk::Place::project_of(s))).filter(|p| !p.is_empty());
-        if let Some(prs) = prs {
-            menu = menu
-                .separator()
-                .label(crate::tr("Pull requests: on its own branch"));
-            for (number, title) in prs {
-                let on = matches!(&s.begin, Some(Begin::Pr(p, _)) if p == number);
-                menu = menu.item(pick(
-                    format!("#{number} {}", ui::fit(title, 34)),
-                    on,
-                    Begin::Pr(*number, title.clone()),
-                ));
-            }
-        }
-        menu.min_w(px(288.))
     }
 
     fn item(

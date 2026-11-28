@@ -181,11 +181,6 @@ pub fn border() -> Hsla {
     })
 }
 
-/// Chip / tile border (`border-subtle-02`).
-pub fn tag_line() -> Hsla {
-    role(ColorRole::BorderSubtle02)
-}
-
 /// Control boundary / field bottom rule (`border-strong-01`, or `border-inverse` with high contrast).
 pub fn border2() -> Hsla {
     role(if contrast() {

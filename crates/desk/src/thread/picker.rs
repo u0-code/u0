@@ -11,11 +11,16 @@ use agent_client_protocol::v1::schema::{
 };
 use gpui::component::{Selectable as _, kbd::Kbd, popover::Popover};
 use gpui::{Anchor, App, Context, Entity, SharedString, Window, div, prelude::*, px};
+use u0ui::components::badge::{Badge, BadgeSize, BadgeVariant};
+use u0ui::components::button::{Button as CarbonButton, ButtonSize, ButtonVariant};
+use u0ui::components::overlay::floating_shadow;
 use u0ui::icons::CarbonIcon;
 use u0ui::t3::composer::{
     ComposerControl, EffortGlyph, EffortLevel, ModelPicker, ModelPickerTexts, PickerChoice,
     PickerMark, PickerModel, PickerOption, PickerProvider, PickerSwitch,
 };
+use u0ui::tokens::{ColorRole, TypeStyle};
+use u0ui::typography::TypeStyled as _;
 
 use super::{composer::over_box, select_choices};
 use crate::{
@@ -67,8 +72,8 @@ impl Desk {
     /// The model chip in the composer's footer (u0ui's `ComposerControl`):
     /// the agent's mark and its model, opening the picker.
     pub(crate) fn model_chip(&self, faces: &Faces, s: &Session, cx: &mut Context<Self>) -> Popover {
-        let base =
-            Self::option_name(s, &Category::Model).unwrap_or_else(|| self.name_of(&s.meta.agent));
+        let base = Self::option_name(s, &Category::Model)
+            .unwrap_or_else(|| self.short_name_of(&s.meta.agent));
         let model = if !self.composer.draft.also_run.is_empty() && s.is_draft() {
             format!("{base} +{}", self.composer.draft.also_run.len())
         } else {
@@ -80,7 +85,12 @@ impl Desk {
             .child(ui::fit(&model, 28));
         let search = gpui::Focusable::focus_handle(self.menu_search.read(cx), cx);
         let (desk, drawn, faces) = (cx.entity(), cx.entity(), faces.clone());
-        over_box(Popover::new("model-picker"), Anchor::BottomLeft)
+        let anchor = if self.is_new_thread_page() {
+            Anchor::TopLeft
+        } else {
+            Anchor::BottomLeft
+        };
+        over_box(Popover::new("model-picker"), anchor)
             .boundary(self.column)
             .p(px(0.))
             .open(open)
@@ -262,9 +272,10 @@ impl Desk {
         ];
         for slot in self.slots_on(host) {
             let id = slot.entry.id.as_str();
-            let name = self.name_of(id);
-            let said = |english: &str| crate::tr_with(english, &[("name", &name)]);
-            let mut tab = PickerProvider::new(id.to_owned(), name.clone()).mark(mark(id));
+            let name = self.short_name_of(id);
+            let full_name = self.name_of(id);
+            let said = |english: &str| crate::tr_with(english, &[("name", &full_name)]);
+            let mut tab = PickerProvider::new(id.to_owned(), name).mark(mark(id));
             // The tab's note says what it is doing or what went wrong; the
             // notice over its models, what it needs of you.
             tab = match &slot.stage {
@@ -275,7 +286,7 @@ impl Desk {
                     tab.notice_short(crate::tr("Failed"))
                         .tooltip(crate::tr_with(
                             "%{name}: Failed to start. %{why}",
-                            &[("name", &name), ("why", why)],
+                            &[("name", &full_name), ("why", why)],
                         ))
                 }
                 _ => tab,
@@ -346,7 +357,13 @@ impl Desk {
         let texts = ModelPickerTexts {
             needs_setup: crate::tr("Needs sign-in"),
             settings: crate::tr("Agent settings"),
-            search: Rc::new(|_| crate::tr("Search models…")),
+            search: Rc::new(|agent| {
+                if agent.is_empty() {
+                    crate::tr("Search models")
+                } else {
+                    crate::tr_with("Search %{agent} models", &[("agent", &agent.to_string())])
+                }
+            }),
             speed: crate::tr("Speed"),
             empty: crate::tr(empty),
             add_favourite: crate::tr("Add to favourites"),
@@ -466,9 +483,11 @@ impl Desk {
                 }
             });
         let usable = self.slots_on(host).filter(|x| x.usable()).count();
-        if draft && usable > 1 {
+        let has_also = draft && !self.composer.draft.also_run.is_empty();
+        if draft && usable > 1 && !has_also {
             let all_on = self.composer.draft.also_run.len() + 1 >= usable;
             let agent = s.meta.agent.clone();
+            let desk_fanout = desk.clone();
             picker = picker.fanout(
                 crate::tr_with("Send to all %{n} agents", &[("n", &usable)]),
                 Some(crate::tr(
@@ -476,7 +495,7 @@ impl Desk {
                 )),
                 all_on,
                 move |_, cx| {
-                    desk.update(cx, |this, cx| {
+                    desk_fanout.update(cx, |this, cx| {
                         if this.composer.draft.also_run.is_empty() {
                             if !this.worktree_each() {
                                 return cx.notify();
@@ -492,10 +511,63 @@ impl Desk {
                 },
             );
         }
-        if let Some(mode) = self.mode_button(faces, s, cx) {
+        if !has_also && let Some(mode) = self.mode_button(faces, s, cx) {
             picker = picker.mode(mode);
         }
-        picker.into_any_element()
+        if !has_also {
+            return picker.into_any_element();
+        }
+        let mut also_footer = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.))
+            .min_h(px(40.))
+            .px(px(16.))
+            .py(px(6.))
+            .border_t_1()
+            .border_color(crate::theme::role(ColorRole::BorderSubtle01))
+            .child(
+                div()
+                    .type_style(TypeStyle::BodyCompact01)
+                    .text_color(crate::theme::role(ColorRole::TextSecondary))
+                    .child(crate::tr("Also run on")),
+            );
+        for (n, (a, m)) in self.composer.draft.also_run.iter().enumerate() {
+            let label = self.also_label(s, a, m.as_deref());
+            let (a, m) = (a.clone(), m.clone());
+            let desk_rm = desk.clone();
+            also_footer = also_footer.child(
+                Badge::new(label)
+                    .id(SharedString::from(format!("also-badge-{n}")))
+                    .size(BadgeSize::Md)
+                    .variant(BadgeVariant::Blue)
+                    .on_dismiss(move |_, _, cx| {
+                        desk_rm.update(cx, |this, cx| this.toggle_also_run(&a, m.clone(), cx));
+                    }),
+            );
+        }
+        let desk_add = desk;
+        also_footer = also_footer.child(
+            CarbonButton::new("also-add-model", crate::tr("Add model"))
+                .variant(ButtonVariant::Ghost)
+                .size(ButtonSize::Sm)
+                .icon(CarbonIcon::Add)
+                .on_click(move |_, window, cx| {
+                    desk_add.update(cx, |this, cx| {
+                        let fh = gpui::Focusable::focus_handle(this.menu_search.read(cx), cx);
+                        window.focus(&fh, cx);
+                    });
+                }),
+        );
+        div()
+            .flex()
+            .flex_col()
+            .bg(crate::theme::role(ColorRole::Layer01))
+            .shadow(floating_shadow())
+            .child(picker)
+            .child(also_footer)
+            .into_any_element()
     }
 
     /// A handler of the picker's given what it hands back, run on the desk.
@@ -549,7 +621,7 @@ impl Desk {
 
     /// Friendly label for an `(agent, model)` target in `"Also run on"`.
     pub(crate) fn also_label(&self, s: &Session, agent: &str, model: Option<&str>) -> String {
-        let agent_name = self.name_of(agent);
+        let agent_name = self.short_name_of(agent);
         let Some(value) = model else {
             return agent_name;
         };
@@ -718,14 +790,23 @@ fn speed(options: &[SessionConfigOption]) -> Option<Speed> {
         .iter()
         .find(|o| o.category == Some(Category::Speed))?;
     let (_, choices) = select_choices(&o.kind)?;
-    let [(standard, _, _), (fast, _, on)] = choices.as_slice() else {
+    let [(first, _, first_on), (second, _, second_on)] = choices.as_slice() else {
         return None;
+    };
+    let first_is_fast = second.eq_ignore_ascii_case("off")
+        || second.eq_ignore_ascii_case("standard")
+        || first.eq_ignore_ascii_case("on")
+        || first.eq_ignore_ascii_case("fast");
+    let (on, other) = if first_is_fast {
+        (*first_on, if *first_on { second } else { first })
+    } else {
+        (*second_on, if *second_on { first } else { second })
     };
     Some(Speed {
         config: o.id.0.to_string(),
         name: o.name.clone(),
-        on: *on,
-        other: if *on { standard } else { fast }.clone(),
+        on,
+        other: other.clone(),
     })
 }
 

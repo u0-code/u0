@@ -1,152 +1,142 @@
-//! A session not begun, or none on screen: no greeting, as Claude has
-//! none, only a card of the next steps that apply. A folder to work in
-//! when there is no project; an agent to sign in to, or one to add; a new
-//! session where none is open; the sessions that wait on you, and the
-//! three last touched to pick up.
+//! A session not begun, or none on screen: `"Pick up where you left off"`
+//! rendered as full-width `u0ui::u0::thread::ContinueRow` items inside the
+//! top-down New Thread flow (`NewThread.dc.html`), plus any onboarding action
+//! when no agents are enabled yet or an agent needs sign-in.
 
-use gpui::component::list::ListItem;
 use gpui::{Context, Div, SharedString, div, prelude::*, px};
-
-use crate::{
-    desk::Desk,
-    fonts::Faces,
-    hub::Auth,
-    session::{Session, State},
-    theme, ui,
+use u0ui::{
+    components::alert::{Alert, AlertAction, AlertVariant},
+    tokens::{ColorRole, TypeStyle},
+    typography::TypeStyled as _,
+    u0::thread::{ContinueRow, ContinueRowTexts, ContinueStatus},
 };
 
-/// How many sessions to pick up are offered.
+use crate::{
+    desk::{Desk, Place, lists},
+    hub::Auth,
+    session::{Session, State},
+    theme, when,
+};
+
+/// How many idle/recent sessions to pick up are offered after waiting ones.
 const RECENT: usize = 3;
 
+/// Map an agent id to its 1–8 Carbon accent slot (`agent-accent-1..8`).
+pub(crate) fn agent_accent_slot(agent_id: &str) -> usize {
+    let base = crate::registry::instance(agent_id).0;
+    crate::registry::KNOWN
+        .iter()
+        .position(|k| k.0 == base)
+        .map_or(8, |i| (i % 8) + 1)
+}
+
 impl Desk {
-    /// The next steps, as one bordered card in the middle of the page, at
-    /// most `width` wide, with no heading over it: the project is the
-    /// composer's chip. `fresh`: for a session on screen not begun yet.
-    pub(crate) fn start(
-        &self,
-        faces: &Faces,
-        width: f32,
-        fresh: bool,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let row = |id: SharedString,
-                   icon: &'static str,
-                   says: SharedString,
-                   aside: Option<&'static str>| {
-            ListItem::new(id)
-                .role(gpui::Role::Button)
-                .accessibility_label(says.clone())
-                .h(px(34.))
-                .px(px(12.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .child(ui::icon(icon, 16.).text_color(theme::muted()))
-                        .child(
-                            ui::one_line(ui::text(faces, says).text_size(px(crate::style::BODY)))
-                                .w_auto(),
-                        )
-                        .children(aside.map(|a| {
-                            ui::text(faces, crate::tr(a))
-                                .flex_none()
-                                .text_size(px(crate::style::BODY))
-                                .text_color(theme::faint())
-                        })),
-                )
-        };
-        let mut steps: Vec<ListItem> = Vec::new();
-        if self.projects().is_empty() {
-            steps.push(
-                row(
-                    "step-folder".into(),
-                    "folder",
-                    crate::tr("Choose a folder to work in"),
-                    None,
-                )
-                .on_click(cx.listener(|_, _, window, cx| Self::add_project(window, cx))),
-            );
-        } else if !fresh {
-            let named = self
-                .chosen_project()
-                .map(|p| self.project_name(&p))
-                .unwrap_or_default();
-            steps.push(
-                row(
-                    "step-new".into(),
-                    "plus",
-                    crate::tr_with("New thread in %{project}", &[("project", &named)]),
-                    None,
-                )
-                .on_click(cx.listener(|this, _, window, cx| this.new_default(window, cx))),
+    /// Setup notices (no agents enabled / sign-in needed) and `"Pick up where
+    /// you left off"` `ContinueRow`s below the undocked New Thread composer.
+    pub(crate) fn start(&self, cx: &mut Context<Self>) -> Div {
+        let mut col = div().flex().flex_col().w_full().gap(px(12.));
+
+        if self.slots.is_empty() {
+            let desk = cx.entity();
+            col = col.child(
+                Alert::new("start-no-agents")
+                    .variant(AlertVariant::Info)
+                    .full_width(true)
+                    .title(crate::tr("No agents enabled yet"))
+                    .words(crate::tr(
+                        "Turn on an agent from the ACP registry to start a thread.",
+                    ))
+                    .action(
+                        AlertAction::new(crate::tr("Add an agent from the ACP registry")).on_click(
+                            move |window, cx| {
+                                desk.update(cx, |this, cx| {
+                                    this.open_tab(crate::pages::Tab::Agents, window, cx);
+                                });
+                            },
+                        ),
+                    ),
             );
         }
+
         for slot in self
             .slots
             .iter()
             .filter(|x| matches!(x.auth, Auth::Needed(_)))
         {
             let (host, id) = (slot.host, slot.entry.id.clone());
-            steps.push(
-                row(
-                    SharedString::from(format!("step-sign-in-{}-{id}", host.0)),
-                    "user",
-                    crate::tr_with("Sign in to %{name}", &[("name", &self.name_of(&id))]),
-                    None,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| this.sign_in_agent(host, &id, cx))),
+            let name = self.name_of(&id);
+            let desk = cx.entity();
+            let sign_id = SharedString::from(format!("start-sign-in-{}-{id}", host.0));
+            col = col.child(
+                Alert::new(sign_id)
+                    .variant(AlertVariant::Warning)
+                    .full_width(true)
+                    .title(crate::tr_with(
+                        "%{name} needs you to sign in",
+                        &[("name", &name)],
+                    ))
+                    .action(
+                        AlertAction::new(crate::tr("Sign in")).on_click(move |_, cx| {
+                            desk.update(cx, |this, cx| this.sign_in_agent(host, &id, cx));
+                        }),
+                    ),
             );
         }
-        if self.slots.is_empty() {
-            steps.push(
-                row(
-                    "step-agent".into(),
-                    "plug",
-                    crate::tr("Add an agent from the ACP registry"),
-                    None,
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.open_tab(crate::pages::Tab::Agents, window, cx);
-                })),
-            );
-        }
-        for s in self.to_pick_up() {
-            let key = s.key;
-            let title = ui::fit(&s.meta.title, 40);
-            steps.push(
-                row(
-                    SharedString::from(format!("step-pick-{key}")),
-                    "reply",
-                    match self.server_chip(s.host) {
-                        Some(on) => crate::tr_with(
-                            "Pick up %{title} · %{on}",
-                            &[("title", &title), ("on", &on)],
-                        ),
-                        None => crate::tr_with("Pick up %{title}", &[("title", &title)]),
-                    },
-                    asks(s),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| this.show(key, window, cx))),
-            );
-        }
-        div()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(28.))
-            .when(!steps.is_empty(), |d| {
-                d.child(
+
+        let pick_up = self.to_pick_up();
+        if !pick_up.is_empty() {
+            let now = std::time::SystemTime::now();
+            let texts = ContinueRowTexts {
+                pick_up: crate::tr("Pick up"),
+                needs_you: crate::tr("Needs you"),
+                failed: crate::tr("Failed"),
+            };
+            let mut list = div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .gap(px(4.))
+                .mt(px(4.))
+                .child(
                     div()
-                        .flex()
-                        .flex_col()
-                        .w(px(width.min(420.)))
-                        .p(px(4.))
-                        .border_1()
-                        .border_color(theme::border2())
-                        .children(steps),
+                        .type_style(TypeStyle::Label01)
+                        .text_color(theme::role(ColorRole::TextSecondary))
+                        .child(crate::tr("Pick up where you left off")),
+                );
+            for s in pick_up {
+                let key = s.key;
+                let project = self.project_on(&Place::project_of(s));
+                let agent = self.short_name_of(&s.meta.agent);
+                let ago = when::ago(lists::used(s), now);
+                let time = if ago == "now" {
+                    crate::tr("now")
+                } else {
+                    SharedString::from(ago)
+                };
+                let mut row = ContinueRow::new(
+                    SharedString::from(format!("step-pick-{key}")),
+                    s.shown_title(),
                 )
-            })
+                .project(project)
+                .agent(agent)
+                .accent(agent_accent_slot(&s.meta.agent))
+                .time(time)
+                .texts(texts.clone())
+                .on_pick_up({
+                    let desk = cx.entity();
+                    move |window, cx| {
+                        desk.update(cx, |this, cx| this.show(key, window, cx));
+                    }
+                });
+                if let Some(status) = continue_status(s) {
+                    row = row.status(status);
+                }
+                list = list.child(row);
+            }
+            col = col.child(list);
+        }
+
+        col
     }
 
     /// The sessions that wait on you, then the others most lately touched.
@@ -154,8 +144,9 @@ impl Desk {
         let shown = self.sessions.all.iter().filter(|s| {
             self.listed_now(s) && Some(s.key) != self.current && s.meta.flags.settled.is_none()
         });
-        let (mut needs, mut rest): (Vec<&Session>, Vec<&Session>) =
-            shown.partition(|s| asks(s).is_some());
+        let (mut needs, mut rest): (Vec<&Session>, Vec<&Session>) = shown.partition(|s| {
+            continue_status(s).is_some_and(|st| st != ContinueStatus::Other(crate::tr("Draft")))
+        });
         rest.sort_by_key(|s| std::cmp::Reverse(s.meta.updated));
         rest.truncate(RECENT);
         needs.extend(rest);
@@ -163,15 +154,22 @@ impl Desk {
     }
 }
 
-/// What a session waits on you for, if it does.
-fn asks(s: &Session) -> Option<&'static str> {
-    if s.asks() {
-        Some("asks you")
+/// Status badge on a `ContinueRow`, if the session has something to flag.
+fn continue_status(s: &Session) -> Option<ContinueStatus> {
+    if s.asks() || matches!(s.state, State::SignIn) {
+        Some(ContinueStatus::NeedsYou)
+    } else if matches!(s.state, State::Broken(_))
+        || matches!(
+            lists::status(s),
+            Some(lists::Status::Failed | lists::Status::Limited)
+        )
+    {
+        Some(ContinueStatus::Failed)
+    } else if s.is_draft() {
+        Some(ContinueStatus::Other(crate::tr("Draft")))
+    } else if matches!(s.state, State::Working | State::Opening) {
+        Some(ContinueStatus::Other(crate::tr("Working")))
     } else {
-        match s.state {
-            State::SignIn => Some("needs a sign-in"),
-            State::Broken(_) => Some("stopped"),
-            _ => None,
-        }
+        None
     }
 }
