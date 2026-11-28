@@ -87,17 +87,26 @@ impl Host {
 }
 
 impl Host {
-    /// The host an address of a pull request or an issue is on.
-    pub fn of_url(url: &str) -> Option<Self> {
-        let host = url.split("://").nth(1)?.split('/').next()?;
+    /// The host a hostname (`github.com`, `gitlab.example.com`) names.
+    pub fn of_host(host: &str) -> Option<Self> {
         Some(match host {
             "github.com" => Self::GitHub,
             "bitbucket.org" => Self::Bitbucket,
             "linear.app" => Self::Linear,
             h if h.contains("gitlab") => Self::GitLab,
-            h if h == "dev.azure.com" || h.ends_with(".visualstudio.com") => Self::Azure,
+            h if matches!(h, "dev.azure.com" | "ssh.dev.azure.com")
+                || h.ends_with(".visualstudio.com") =>
+            {
+                Self::Azure
+            }
             _ => return None,
         })
+    }
+
+    /// The host an address of a pull request or an issue is on.
+    pub fn of_url(url: &str) -> Option<Self> {
+        let parsed = url::Url::parse(url).ok()?;
+        Self::of_host(parsed.host_str()?)
     }
 }
 
@@ -116,14 +125,14 @@ pub fn answer(dir: &Path, kind: Kind, ask: Ask, linear: Option<&str>) -> Answer 
     let Some((host, path)) = crate::git::remote(dir) else {
         return no_remote(ask);
     };
-    if host.contains("gitlab") {
-        gitlab::answer(&host, &path, kind, ask)
-    } else if host == "bitbucket.org" {
-        bitbucket::answer(&path, kind, ask)
-    } else if let Some(repo) = azure::Repo::of(&host, &path) {
-        azure::answer(dir, &repo, kind, ask)
-    } else {
-        crate::github::answer(dir, kind, ask)
+    match Host::of_host(&host) {
+        Some(Host::GitLab) => gitlab::answer(&host, &path, kind, ask),
+        Some(Host::Bitbucket) => bitbucket::answer(&path, kind, ask),
+        Some(Host::Azure) => match azure::Repo::of(&host, &path) {
+            Some(repo) => azure::answer(dir, &repo, kind, ask),
+            None => crate::github::answer(dir, kind, ask),
+        },
+        _ => crate::github::answer(dir, kind, ask),
     }
 }
 

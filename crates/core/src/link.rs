@@ -474,10 +474,7 @@ where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
     // A close frame's reason is at most 123 bytes.
-    let mut end = why.len().min(123);
-    while !why.is_char_boundary(end) {
-        end -= 1;
-    }
+    let end = why.floor_char_boundary(123);
     let frame = CloseFrame {
         code,
         reason: why[..end].to_owned().into(),

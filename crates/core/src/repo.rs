@@ -463,16 +463,11 @@ pub fn clone(url: &str, dir: PathBuf, stop: &AtomicBool, say: &dyn Fn(Event)) ->
 /// The HTTPS address of a repository named by its SSH address
 /// (`git@host:owner/repo`, `ssh://git@host:22/owner/repo`).
 fn over_https(url: &str) -> Option<String> {
-    let (host, path) = if let Some(rest) = url.strip_prefix("ssh://") {
-        let (authority, path) = rest.split_once('/')?;
-        let host = authority.rsplit('@').next()?;
-        (host.split(':').next()?, path)
-    } else {
-        let (who, path) = url.split_once(':')?;
-        (who.split_once('@')?.1, path)
-    };
-    (!host.is_empty() && !path.is_empty() && !path.starts_with('/'))
-        .then(|| format!("https://{host}/{path}"))
+    let is_ssh = url::Url::parse(url).map_or(!url.contains("://"), |u| {
+        u.scheme().eq_ignore_ascii_case("ssh")
+    });
+    let (host, path) = is_ssh.then(|| git::parse_remote(url)).flatten()?;
+    Some(format!("https://{host}/{path}"))
 }
 
 /// One entry inside a `.zip` archive, read from its central directory.
@@ -731,123 +726,84 @@ pub fn pretty_print(ext: &str, text: &str) -> String {
 
 /// Parse CSV or TSV text into headers, up to `TABLE_ROWS_MOST` rows, and total row count.
 pub fn parse_delimited(text: &str, sep: char) -> Option<(Vec<String>, Vec<Vec<String>>, usize)> {
-    let mut records: Vec<Vec<String>> = Vec::new();
-    let mut row: Vec<String> = Vec::new();
-    let mut field = String::new();
-    let mut in_quotes = false;
-    let mut chars = text.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if in_quotes {
-            if ch == '"' {
-                if chars.peek() == Some(&'"') {
-                    chars.next();
-                    field.push('"');
-                } else {
-                    in_quotes = false;
-                }
-            } else {
-                field.push(ch);
-            }
-        } else if ch == '"' && field.is_empty() {
-            in_quotes = true;
-        } else if ch == sep {
-            row.push(std::mem::take(&mut field));
-        } else if ch == '\r' {
-            if chars.peek() == Some(&'\n') {
-                chars.next();
-            }
-            row.push(std::mem::take(&mut field));
-            if row.iter().any(|c| !c.is_empty()) || row.len() > 1 {
-                records.push(std::mem::take(&mut row));
-            } else {
-                row.clear();
-            }
-        } else if ch == '\n' {
-            row.push(std::mem::take(&mut field));
-            if row.iter().any(|c| !c.is_empty()) || row.len() > 1 {
-                records.push(std::mem::take(&mut row));
-            } else {
-                row.clear();
-            }
-        } else {
-            field.push(ch);
-        }
-    }
-    if !field.is_empty() || !row.is_empty() {
-        row.push(field);
-        if row.iter().any(|c| !c.is_empty()) || row.len() > 1 {
-            records.push(row);
-        }
-    }
-    let headers = records.first()?.clone();
+    let mut reader = csv::ReaderBuilder::new()
+        .delimiter(sep as u8)
+        .has_headers(false)
+        .flexible(true)
+        .from_reader(text.as_bytes());
+    let mut records = reader
+        .records()
+        .filter_map(Result::ok)
+        .map(|r| r.iter().map(str::to_owned).collect::<Vec<String>>())
+        .filter(|r| r.iter().any(|c| !c.is_empty()) || r.len() > 1);
+    let headers = records.next()?;
     if headers.is_empty() {
         return None;
     }
-    let total_rows = records.len().saturating_sub(1);
     let cols = headers.len();
-    let rows = records
-        .into_iter()
-        .skip(1)
-        .take(TABLE_ROWS_MOST)
-        .map(|mut r| {
-            r.resize(cols, String::new());
-            r
-        })
-        .collect();
+    let mut rows = Vec::with_capacity(TABLE_ROWS_MOST);
+    let mut total_rows = 0;
+    for mut row in records {
+        total_rows += 1;
+        if rows.len() < TABLE_ROWS_MOST {
+            row.resize(cols, String::new());
+            rows.push(row);
+        }
+    }
     Some((headers, rows, total_rows))
 }
 
 /// Read the central directory of a `.zip` archive without extracting it.
 pub fn zip_entries(bytes: &[u8]) -> Option<Vec<ZipEntry>> {
-    if bytes.len() < 22 {
-        return None;
-    }
-    let min = bytes.len().saturating_sub(65_557);
-    let eocd = (min..=bytes.len() - 22)
-        .rev()
-        .find(|&i| bytes.get(i..i + 4) == Some(&[0x50, 0x4b, 0x05, 0x06]))?;
-    let total = u16::from_le_bytes(bytes.get(eocd + 10..eocd + 12)?.try_into().ok()?) as usize;
-    let mut pos = u32::from_le_bytes(bytes.get(eocd + 16..eocd + 20)?.try_into().ok()?) as usize;
-    let mut entries = Vec::with_capacity(total.min(5000));
-    for _ in 0..total.min(5000) {
-        if bytes.get(pos..pos + 4) != Some(&[0x50, 0x4b, 0x01, 0x02]) {
-            break;
-        }
-        let size = u64::from(u32::from_le_bytes(
-            bytes.get(pos + 24..pos + 28)?.try_into().ok()?,
-        ));
-        let name_len = u16::from_le_bytes(bytes.get(pos + 28..pos + 30)?.try_into().ok()?) as usize;
-        let extra_len =
-            u16::from_le_bytes(bytes.get(pos + 30..pos + 32)?.try_into().ok()?) as usize;
-        let comment_len =
-            u16::from_le_bytes(bytes.get(pos + 32..pos + 34)?.try_into().ok()?) as usize;
-        let name_bytes = bytes.get(pos + 46..pos + 46 + name_len)?;
-        let path = String::from_utf8_lossy(name_bytes).into_owned();
-        let is_dir = path.ends_with('/');
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).ok()?;
+    let count = archive.len().min(5000);
+    let mut entries = Vec::with_capacity(count);
+    for i in 0..count {
+        let entry = archive.by_index_raw(i).ok()?;
         entries.push(ZipEntry {
-            path,
-            bytes: size,
-            is_dir,
+            path: entry.name().ok()?.into_owned(),
+            bytes: entry.size(),
+            is_dir: entry.is_dir(),
         });
-        pos = pos.checked_add(46 + name_len + extra_len + comment_len)?;
     }
     Some(entries)
+}
+
+/// Extract a `.zip` archive at `archive` safely into `dest`, skipping any
+/// entry that escapes `dest` and masking Unix permissions to `0o777`.
+pub(crate) fn unzip(archive: &Path, dest: &Path) -> Result<(), String> {
+    let file = std::fs::File::open(archive).map_err(|e| e.to_string())?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
+        let Some(rel) = entry.enclosed_name() else {
+            continue;
+        };
+        let out = dest.join(rel);
+        if entry.is_dir() {
+            std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+            continue;
+        }
+        if let Some(parent) = out.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let mut target = std::fs::File::create(&out).map_err(|e| e.to_string())?;
+        std::io::copy(&mut entry, &mut target).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        if let Some(mode) = entry.unix_mode() {
+            use std::os::unix::fs::PermissionsExt as _;
+            let _ = std::fs::set_permissions(&out, std::fs::Permissions::from_mode(mode & 0o777));
+        }
+    }
+    Ok(())
 }
 
 /// Extract the `.zip` archive `archive` into `dest`.
 pub fn extract_archive(archive: &Path, dest: &Path) -> Event {
     let result = std::fs::create_dir_all(dest)
         .map_err(|e| e.to_string())
-        .and_then(|()| {
-            crate::registry::run(
-                std::process::Command::new("unzip")
-                    .args(["-q", "-o"])
-                    .arg(archive)
-                    .arg("-d")
-                    .arg(dest),
-            )
-            .map(|_| format!("Extracted to {}", dest.display()))
-        })
+        .and_then(|()| unzip(archive, dest))
+        .map(|()| format!("Extracted to {}", dest.display()))
         .map_err(|why| ("Couldn't extract the archive".into(), why));
     Event::Notice(result)
 }

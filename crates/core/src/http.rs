@@ -191,6 +191,11 @@ pub fn outward(url: &str, headers: &[(&str, &str)], most: u64) -> Result<Vec<u8>
 /// What `method` at `url` answers, sent `headers` and `body`: whether it
 /// succeeded (a status under 400), and what it said, or why nothing was
 /// heard.
+fn is_https(url: &str) -> bool {
+    url.get(..8)
+        .is_some_and(|s| s.eq_ignore_ascii_case("https://"))
+}
+
 pub fn call(
     method: &str,
     url: &str,
@@ -206,7 +211,7 @@ pub fn call(
         .map_err(|e| e.to_string())?;
     let request = AGENT
         .configure_request(request)
-        .https_only(url.starts_with("https://"))
+        .https_only(is_https(url))
         .build();
     let mut answer = AGENT.run(request).map_err(|e| e.to_string())?;
     let ok = answer.status().as_u16() < 400;
@@ -237,7 +242,7 @@ pub fn download(url: &str, to: &Path, say: Say, stop: &AtomicBool) -> Result<(),
         .get(url)
         .config()
         .timeout_global(Some(LONG))
-        .https_only(url.starts_with("https://"))
+        .https_only(is_https(url))
         .build()
         .call()
         .map_err(|e| format!("the download failed: {e}"))?;

@@ -256,83 +256,52 @@ pub fn found(text: &str) -> Vec<String> {
 }
 
 /// The `src` of each `<img>` in `html`: all of a tag that is read.
-fn sources(html: &str) -> impl Iterator<Item = String> + '_ {
-    html.match_indices('<').filter_map(|(at, _)| {
-        let tag = &html[at + 1..];
-        let rest = tag
-            .get(..3)
-            .filter(|name| name.eq_ignore_ascii_case("img"))
-            .map(|_| &tag[3..])?;
-        if !rest.starts_with(|c: char| c.is_whitespace() || c == '/') {
-            return None;
-        }
-        attribute(&rest[..rest.find('>').unwrap_or(rest.len())], "src")
-    })
-}
-
-/// The value of the attribute `name` among a tag's `attrs`, its character
-/// references read.
-fn attribute(attrs: &str, name: &str) -> Option<String> {
-    let mut rest = attrs;
+fn sources(html: &str) -> Vec<String> {
+    let mut reader = quick_xml::Reader::from_str(html);
+    reader.config_mut().check_end_names = false;
+    let mut found = Vec::new();
     loop {
-        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '/');
-        if rest.is_empty() {
-            return None;
-        }
-        let end = rest
-            .find(|c: char| c.is_whitespace() || c == '=' || c == '/')
-            .unwrap_or(rest.len());
-        let key = &rest[..end];
-        rest = rest[end..].trim_start();
-        let mut value = "";
-        if let Some(after) = rest.strip_prefix('=') {
-            let after = after.trim_start();
-            (value, rest) = match after.chars().next() {
-                Some(quote @ ('"' | '\'')) => {
-                    let inner = &after[1..];
-                    let close = inner.find(quote).unwrap_or(inner.len());
-                    (&inner[..close], inner.get(close + 1..).unwrap_or(""))
+        match reader.read_event() {
+            Ok(quick_xml::events::Event::Start(e) | quick_xml::events::Event::Empty(e))
+                if e.name().as_ref().eq_ignore_ascii_case("img") =>
+            {
+                for attr in e.html_attributes().flatten() {
+                    if attr.key.as_ref().eq_ignore_ascii_case("src") {
+                        found.push(unescape(&attr.value));
+                        break;
+                    }
                 }
-                _ => after.split_at(after.find(char::is_whitespace).unwrap_or(after.len())),
-            };
-        }
-        if key.eq_ignore_ascii_case(name) {
-            return Some(unescape(value));
+            }
+            Ok(quick_xml::events::Event::Eof) | Err(_) => break,
+            Ok(_) => {}
         }
     }
+    found
 }
 
-/// `value` with its character references read: `&amp;`, `&quot;`,
-/// `&apos;`, `&lt;`, `&gt;` and numbered ones (`&#38;`, `&#x26;`); any
-/// other `&` is kept as it is.
+/// `value` with its XML character references read via `quick-xml`; unknown
+/// or bare `&` are kept as-is so unescaped query strings still pass through.
 fn unescape(value: &str) -> String {
+    if let Ok(s) = quick_xml::escape::unescape(value) {
+        return s.into_owned();
+    }
     let mut out = String::with_capacity(value.len());
     let mut rest = value;
     while let Some(at) = rest.find('&') {
         out.push_str(&rest[..at]);
         rest = &rest[at..];
-        let read = rest.find(';').and_then(|end| {
-            let name = &rest[1..end];
-            let c = match name {
-                "amp" => '&',
-                "quot" => '"',
-                "apos" => '\'',
-                "lt" => '<',
-                "gt" => '>',
-                _ => {
-                    let n = name.strip_prefix('#')?;
-                    let n = match n.strip_prefix(['x', 'X']) {
-                        Some(hex) => u32::from_str_radix(hex, 16).ok()?,
-                        None => n.parse().ok()?,
-                    };
-                    char::from_u32(n)?
-                }
-            };
-            Some((c, end + 1))
+        let decoded = rest.find(';').and_then(|end| {
+            quick_xml::escape::unescape(&rest[..=end])
+                .ok()
+                .map(|s| (s, end + 1))
         });
-        let (c, len) = read.unwrap_or(('&', 1));
-        out.push(c);
-        rest = &rest[len..];
+        if let Some((s, len)) = decoded {
+            out.push_str(&s);
+            rest = &rest[len..];
+        } else {
+            out.push('&');
+            rest = &rest[1..];
+        }
     }
     out + rest
 }
@@ -477,13 +446,14 @@ mod tests {
 
     #[test]
     fn an_img_tag_is_read_for_its_src_alone_its_references_read() {
+        let src = |attrs: &str| sources(&format!("<img {attrs}>")).into_iter().next();
         assert_eq!(
-            attribute(r#" alt="a src=x" data-src="no" src = "yes" "#, "src").as_deref(),
+            src(r#" alt="a src=x" data-src="no" src = "yes" "#).as_deref(),
             Some("yes")
         );
-        assert_eq!(attribute(" alt=a/", "src"), None);
+        assert_eq!(src(" alt=a/"), None);
         assert_eq!(
-            attribute(" src=https://e.com/a.png width=3", "src").as_deref(),
+            src(" src=https://e.com/a.png width=3").as_deref(),
             Some("https://e.com/a.png")
         );
         assert_eq!(unescape("a&amp;b&#38;c&#x26;d&lt;&q;&"), "a&b&c&d<&q;&");

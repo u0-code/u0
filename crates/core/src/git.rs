@@ -896,7 +896,10 @@ pub fn push(dir: &Path) -> Result<String, String> {
 /// Open a pull request for the branch `dir` is on with `gh`, with `title`
 /// and `body`; its address.
 pub fn pull_request(dir: &Path, title: &str, body: &str) -> Result<String, String> {
-    let host = remote(dir).map(|r| r.0).unwrap_or_default();
+    let remote = remote(dir);
+    let kind = remote
+        .as_ref()
+        .and_then(|(h, _)| crate::forge::Host::of_host(h));
     let last_url = |out: &str| {
         out.lines()
             .rev()
@@ -908,7 +911,7 @@ pub fn pull_request(dir: &Path, title: &str, body: &str) -> Result<String, Strin
     // GitHub through gh; GitLab through glab where it is installed; any
     // other host (Bitbucket, GitLab without glab) by its page for a new
     // one, opened in the browser.
-    if host.contains("gitlab") && which::which("glab").is_ok() {
+    if kind == Some(crate::forge::Host::GitLab) && which::which("glab").is_ok() {
         let args = [
             "mr",
             "create",
@@ -920,31 +923,42 @@ pub fn pull_request(dir: &Path, title: &str, body: &str) -> Result<String, Strin
         ];
         return yours(dir, "glab", &args).map(|o| last_url(&o));
     }
-    if host.contains("github") || remote(dir).is_none() {
+    if kind == Some(crate::forge::Host::GitHub)
+        || remote.as_ref().is_some_and(|(h, _)| h.contains("github"))
+        || remote.is_none()
+    {
         let args = ["pr", "create", "--title", title, "--body", body];
         return yours(dir, "gh", &args).map(|o| last_url(&o));
     }
-    let (host, path) = remote(dir).ok_or("the repository has no remote")?;
+    let (host, path) = remote.ok_or("the repository has no remote")?;
     let branch = branch(dir).ok_or("the folder is on no branch")?;
-    Ok(if host.contains("bitbucket") {
+    Ok(if kind == Some(crate::forge::Host::Bitbucket) {
         format!("https://{host}/{path}/pull-requests/new?source={branch}")
     } else {
         format!("https://{host}/{path}/-/merge_requests/new?merge_request[source_branch]={branch}")
     })
 }
 
+/// The host and repository path parsed from a git remote URL (either
+/// standard `scheme://…/owner/repo` via `url::Url` or SCP `git@host:path`).
+pub(crate) fn parse_remote(url: &str) -> Option<(String, String)> {
+    if let Ok(parsed) = url::Url::parse(url) {
+        let host = parsed.host_str()?.to_owned();
+        let path = parsed.path().strip_prefix('/')?.to_owned();
+        return (!host.is_empty() && !path.is_empty()).then_some((host, path));
+    }
+    let (_, rest) = url.split_once('@')?;
+    let (host, path) = rest.split_once(':')?;
+    (!host.is_empty() && !path.is_empty() && !path.starts_with('/'))
+        .then(|| (host.to_owned(), path.to_owned()))
+}
+
 /// The host and `owner/name` of `origin`, from its address in either form
 /// (`https://host/owner/name.git`, `git@host:owner/name.git`).
 pub fn remote(dir: &Path) -> Option<(String, String)> {
     let url = git(dir, &["remote", "get-url", "origin"], None).ok()?;
-    let rest = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))
-        .or_else(|| url.strip_prefix("ssh://"))
-        .unwrap_or_else(|| url.split_once('@').map_or(url.as_str(), |(_, r)| r));
-    let rest = rest.split_once('@').map_or(rest, |(_, r)| r);
-    let (host, path) = rest.split_once(['/', ':'])?;
-    Some((host.to_owned(), path.trim_end_matches(".git").to_owned()))
+    let (host, path) = parse_remote(&url)?;
+    Some((host, path.trim_end_matches(".git").to_owned()))
 }
 
 /// The branch the repository's work goes into: `origin`'s HEAD, else

@@ -711,11 +711,7 @@ pub fn install(entry: &Entry, home: &Path, say: Say, stop: &AtomicBool) -> Resul
         .extension()
         .is_some_and(|e| e == "zip")
     {
-        run(Command::new("unzip")
-            .args(["-q", "-o"])
-            .arg(&archive)
-            .arg("-d")
-            .arg(&staging))?;
+        crate::repo::unzip(&archive, &staging)?;
     } else if [".tar.gz", ".tgz", ".tar.bz2", ".tar.xz", ".tar"]
         .iter()
         .any(|s| lower.ends_with(s))
