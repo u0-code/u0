@@ -93,11 +93,12 @@ pub enum Tab {
     Worktrees,
     Threads,
     Diffs,
+    Simulators,
 }
 
 impl Tab {
     /// Each tab, in canonical index order.
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::General,
         Self::Devices,
         Self::Appearance,
@@ -109,6 +110,7 @@ impl Tab {
         Self::Projects,
         Self::SourceControl,
         Self::Worktrees,
+        Self::Simulators,
         Self::Agents,
         Self::NewThreads,
         Self::Writing,
@@ -148,7 +150,12 @@ impl Tab {
         ),
         (
             "Code",
-            &[Self::Projects, Self::SourceControl, Self::Worktrees],
+            &[
+                Self::Projects,
+                Self::SourceControl,
+                Self::Worktrees,
+                Self::Simulators,
+            ],
         ),
         ("Access", &[Self::Devices]),
         ("Upkeep", &[Self::Diagnostics]),
@@ -181,6 +188,7 @@ impl Tab {
             Self::Worktrees => "Worktrees",
             Self::Threads => "Threads",
             Self::Diffs => "Diffs & pull requests",
+            Self::Simulators => "Simulators & devices",
         })
     }
 
@@ -208,6 +216,7 @@ impl Tab {
             Self::Worktrees => CarbonIcon::Fork,
             Self::Threads => CarbonIcon::ListBulleted,
             Self::Diffs => CarbonIcon::PullRequest,
+            Self::Simulators => CarbonIcon::Mobile,
             Self::About => CarbonIcon::Information,
         }
     }
@@ -236,6 +245,7 @@ impl Tab {
             Self::Worktrees => "fork",
             Self::Threads => "list",
             Self::Diffs => "pull-request",
+            Self::Simulators => "mobile",
         }
     }
 

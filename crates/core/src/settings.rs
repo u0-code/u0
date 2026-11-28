@@ -453,16 +453,17 @@ pub struct Settings {
     /// Enable guided pull request review tours written by the Writer.
     #[serde(default = "yes")]
     pub review_guides: bool,
-    /// Show the Simulators & devices surface in the right column.
+    /// The Devices tab is offered in the right column.
     #[serde(default = "yes")]
     pub use_devices: bool,
-    /// Whether agents may drive simulators and devices through MCP.
+    /// Whether agents may use the devices here through u0's tools.
     #[serde(default)]
     pub agent_devices: DeviceAccess,
-    /// Allow booting local simulators when a thread asks for one.
+    /// An agent may start a device here.
     #[serde(default = "yes")]
     pub local_simulators: bool,
-    /// Maximum simulators running at once on this machine.
+    /// How many devices may run here at once before an agent may start
+    /// another.
     #[serde(default = "two_u32")]
     pub max_simulators: u32,
     /// How aggressively background polling runs while the window is hidden.
@@ -835,13 +836,13 @@ pub enum CommitStyle {
     Plain,
 }
 
-/// Whether agents may drive simulators and devices over MCP.
+/// Whether agents may use the devices here through u0's tools: each
+/// thing that acts asked of you in its thread, or none at all.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DeviceAccess {
     #[default]
     Ask,
-    Allowed,
     Off,
 }
 

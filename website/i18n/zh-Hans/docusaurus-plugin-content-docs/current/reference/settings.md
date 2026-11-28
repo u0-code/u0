@@ -225,10 +225,10 @@ u0 把设置保存在其主目录（`~/.u0`，或 `U0_HOME`）中的 `settings.j
 | `dev_server` | `"show"`、`"open"`、`"ignore"` | `"show"` | 开发服务器启动时的处理方式。 |
 | `forward_port` | 数字 | `41873` | 转发远程开发服务器端口时的起始本地端口。**浏览器 › 开发服务器 › 转发的起始端口**。 |
 | `snapshots` | `{shortcut, include_text, never_capture, sound, flash, animations}` | 见默认值 | 桌面窗口快照捕获与反馈设置。 |
-| `use_devices` | bool | `true` | 在右侧栏显示模拟器与设备面板。 |
-| `agent_devices` | `"ask"`、`"allowed"`、`"off"` | `"ask"` | 智能体是否可通过 MCP 操控模拟器与设备。 |
-| `local_simulators` | bool | `true` | 线程请求时允许启动本机模拟器。 |
-| `max_simulators` | 数字 | `2` | 本机同时运行的模拟器上限。 |
+| `use_devices` | bool | `true` | 在右栏提供设备标签页。**模拟器与设备 › 使用设备**。 |
+| `agent_devices` | `"ask"`、`"off"` | `"ask"` | 智能体能否通过 u0 的工具使用设备：每次操作都在线程中询问，或完全不能。**模拟器与设备 › 智能体可以使用设备**。 |
+| `local_simulators` | bool | `true` | 智能体可以启动设备。**模拟器与设备 › 智能体启动设备**。 |
+| `max_simulators` | 数字 | `2` | 运行的设备达到这个数时，智能体不能再启动。**模拟器与设备 › 同时运行的设备**。 |
 | `machine_id` | `"color_and_name"`、`"name_only"`、`"off"` | `"color_and_name"` | 标题栏如何标识其他机器。 |
 | `hidden_servers` | 字符串列表 | `[]` | 在当前窗口侧边栏中暂时隐藏的已配对服务器名称。 |
 | `pr_sharing` | bool | `false` | 向只读配对的 Mac 共享拉取请求状态。 |

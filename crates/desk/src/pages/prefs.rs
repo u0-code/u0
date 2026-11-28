@@ -379,6 +379,7 @@ impl Desk {
             Tab::Worktrees => Some(self.worktrees_tab(query, faces, cx)),
             Tab::Threads => Some(self.threads_tab(query, faces, cx)),
             Tab::Diffs => Some(self.diffs_tab(query, faces, cx)),
+            Tab::Simulators => Some(self.simulators_tab(query, faces, cx)),
             Tab::Appearance => Some(self.appearance_tab(query, faces, cx)),
             Tab::Keybindings => Some(self.keybindings_tab(query, faces, cx)),
             Tab::Voice => Some(self.voice_tab(query, faces, cx)),

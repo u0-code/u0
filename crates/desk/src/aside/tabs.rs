@@ -253,6 +253,7 @@ impl Desk {
         self.session().is_some_and(|s| match letter {
             'P' => s.git_dir().is_some(),
             'S' => s.meta.id.is_some() && s.beside.is_none(),
+            'V' => self.settings_on(s.host).use_devices,
             _ => true,
         })
     }
@@ -279,6 +280,8 @@ impl Desk {
         let active_id = format!("tab-{}", column.on);
         let add_items: Vec<MenuItem> = OFFERS
             .iter()
+            // Devices is offered only where the settings use devices.
+            .filter(|(_, _, letter)| *letter != 'V' || self.offered('V'))
             .map(|(name, icon, letter)| {
                 let desk = desk.clone();
                 let letter = *letter;

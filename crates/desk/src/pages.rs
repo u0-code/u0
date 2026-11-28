@@ -19,6 +19,7 @@ mod prefs;
 mod projects;
 mod scope;
 mod settings;
+mod simulators;
 mod srow;
 mod tasks;
 mod telemetry;

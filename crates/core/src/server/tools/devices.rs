@@ -10,7 +10,10 @@ use rmcp::{
 use serde::{Deserialize, Serialize};
 
 use super::{Tools, off, said};
-use crate::devices::{self, Act, Device};
+use crate::{
+    devices::{self, Act, Device},
+    settings::{DeviceAccess, Settings},
+};
 
 #[derive(Serialize, Deserialize, schemars::JsonSchema)]
 struct Named {
@@ -28,11 +31,40 @@ struct UseDevice {
     act: Act,
 }
 
-/// The device here whose id is `id`.
-async fn found(id: String) -> Result<Device, String> {
+/// The device here whose id is `id`, and how many run here now.
+async fn found(id: String) -> Result<(Device, usize), String> {
     let (found, _) = off(devices::list).await?;
-    (found.into_iter().find(|d| d.id == id))
-        .ok_or_else(|| format!("No device here is {id}: list_devices says which are"))
+    let running = found.iter().filter(|d| d.running).count();
+    let device = (found.into_iter().find(|d| d.id == id))
+        .ok_or_else(|| format!("No device here is {id}: list_devices says which are"))?;
+    Ok((device, running))
+}
+
+/// Why an agent may not start a device here, as the settings say
+/// (Settings › Simulators & devices): starting is off, or as many run as
+/// it lets.
+fn may_start(settings: &Settings, running: usize) -> Result<(), String> {
+    if !settings.local_simulators {
+        return Err("Agents may not start devices here: Settings › Simulators & devices".into());
+    }
+    let most = usize::try_from(settings.max_simulators).unwrap_or(usize::MAX);
+    if running >= most {
+        return Err(format!(
+            "{running} devices run here, as many as Settings › Simulators & devices lets agents start: stop one first"
+        ));
+    }
+    Ok(())
+}
+
+impl Tools {
+    /// The settings here, unless they say agents may not use devices.
+    fn devices_allowed(&self) -> Result<Settings, String> {
+        let settings = Settings::load(&self.shared.home).0;
+        if settings.agent_devices == DeviceAccess::Off {
+            return Err("Agents may not use devices here: Settings › Simulators & devices".into());
+        }
+        Ok(settings)
+    }
 }
 
 #[tool_router(router = device_router, vis = "pub(super)")]
@@ -42,6 +74,7 @@ impl Tools {
     /// is missing to have any.
     #[tool]
     async fn list_devices(&self) -> Result<String, String> {
+        self.devices_allowed()?;
         let (found, missing) = off(devices::list).await?;
         said(&serde_json::json!({"found": found, "missing": missing}))
     }
@@ -52,7 +85,8 @@ impl Tools {
         &self,
         Parameters(ask): Parameters<Named>,
     ) -> Result<ContentBlock, String> {
-        let device = found(ask.device).await?;
+        self.devices_allowed()?;
+        let (device, _) = found(ask.device).await?;
         let picture = off(move || devices::screen(&device)).await??;
         let kind = if picture.starts_with(b"\x89PNG") {
             "image/png"
@@ -69,11 +103,36 @@ impl Tools {
     /// Android one's Back or Recents), or set its appearance dark or light.
     #[tool]
     async fn use_device(&self, Parameters(ask): Parameters<UseDevice>) -> Result<String, String> {
-        let device = found(ask.device.clone()).await?;
+        let settings = self.devices_allowed()?;
+        let (device, running) = found(ask.device.clone()).await?;
+        if ask.act == Act::Start && !device.running {
+            may_start(&settings, running)?;
+        }
         let title = format!("Use the device {}", device.name);
         self.allowed("use_device", title, &ask).await?;
         let act = ask.act;
         off(move || devices::act(&device, &act)).await??;
         Ok("Done.".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_agent_starts_a_device_only_where_starting_is_on_and_fewer_than_the_most_run() {
+        let mut settings = Settings {
+            max_simulators: 2,
+            ..Settings::default()
+        };
+        assert!(may_start(&settings, 1).is_ok());
+        assert!(
+            may_start(&settings, 2)
+                .unwrap_err()
+                .contains("stop one first")
+        );
+        settings.local_simulators = false;
+        assert!(may_start(&settings, 0).is_err());
     }
 }

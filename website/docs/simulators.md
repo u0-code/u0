@@ -39,3 +39,15 @@ Agents use the same devices through [u0's tools](tools-for-agents.md):
 another, `scroll` toward a side, `rotate`, type, keys, dark or light),
 which asks you first. Points are in the pixels of the picture
 `device_screen` gives.
+
+## Settings
+
+**Settings › Simulators & devices** is set for each machine:
+
+- **Use devices** (`use_devices`): whether the Devices tab is offered.
+- **Agents can use devices** (`agent_devices`): **Ask each thread**, or
+  **Off**, where the three tools refuse.
+- **Agents start devices** (`local_simulators`): off, `use_device`
+  refuses to start one.
+- **Devices running at once** (`max_simulators`, 1 to 4, 2 by default):
+  an agent may not start a device while that many run; you still can.

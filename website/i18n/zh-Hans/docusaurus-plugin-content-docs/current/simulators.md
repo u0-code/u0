@@ -27,3 +27,12 @@ description: 设备标签页操控 iOS 模拟器和 Android 模拟器，供你�
 ## 给智能体用 {#for-agents}
 
 智能体通过 [u0 的工具](tools-for-agents.md)使用同样的设备：`list_devices`、`device_screen`（屏幕的截图）和 `use_device`（启动、停止、轻点、长按 `press`、从一点 `swipe` 到另一点、朝某一侧 `scroll`、`rotate`、输入、按键、深色或浅色），后者会先询问你。坐标以 `device_screen` 给出的图片像素为单位。
+
+## 设置 {#settings}
+
+**设置 › 模拟器与设备** 按机器设置：
+
+- **使用设备**（`use_devices`）：是否提供设备标签页。
+- **智能体可以使用设备**（`agent_devices`）：**每个线程都询问**，或 **关闭**，此时这三个工具都会拒绝。
+- **智能体启动设备**（`local_simulators`）：关闭时，`use_device` 拒绝启动设备。
+- **同时运行的设备**（`max_simulators`，1 到 4，默认 2）：运行的设备达到这个数时，智能体不能再启动；你仍然可以。
