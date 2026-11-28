@@ -5,19 +5,16 @@
 //! letter; a tab closes from its close button, ⌘W or the menu; the last one
 //! closed opens again with ⇧⌘T.
 
-use gpui::component::{kbd::Kbd, list::ListItem};
-use gpui::{Context, Div, Keystroke, SharedString, div, prelude::*, px};
+use gpui::{Context, Keystroke};
 use u0ui::{
     components::{DropdownMenu, DropdownMenuKind, DropdownMenuSize, MenuItem},
-    icons::{CarbonIcon, Icon},
+    icons::CarbonIcon,
     t3::shell::{RightPanelTabs, SurfaceKind, SurfaceTab},
 };
 
 use crate::{
     desk::{Desk, Popup},
-    fonts::Faces,
     session::Session,
-    ui,
 };
 
 /// What a tab of the column shows.
@@ -178,14 +175,16 @@ impl Desk {
         cx.notify();
     }
 
-    /// Close the tab shown in the right column (⌘W), returning whether one
-    /// was open to close.
+    /// Close the tab shown in the right column (⌘W), returning whether a
+    /// closable tab was open to close.
     pub fn close_shown(&mut self, cx: &mut Context<Self>) -> bool {
         if self.panes.right
-            && let Some(on) = self
-                .column()
-                .and_then(|c| (!c.tabs.is_empty()).then_some(c.on))
+            && let Some(s) = self.session()
+            && let Some(c) = self.column()
+            && let Some(surface) = c.shown()
+            && self.tab_meta(s, surface, cx).2
         {
+            let on = c.on;
             self.close_tabs(|n| n == on, cx);
             return true;
         }
@@ -425,57 +424,6 @@ impl Desk {
             Surface::Side(_) => (crate::tr("Side chat").into(), SurfaceKind::Chat, true),
             Surface::Output(id) => (Self::output_tab_name(s, id), SurfaceKind::Terminal, true),
         }
-    }
-
-    /// The key that opens what `letter` stands for while the Open… menu is
-    /// open.
-    fn letter_key(letter: char) -> Kbd {
-        Kbd::new(Keystroke {
-            modifiers: gpui::Modifiers::default(),
-            key: letter.to_ascii_lowercase().to_string(),
-            key_char: None,
-        })
-    }
-
-    /// What can be opened in the column, each with its letter: the
-    /// column's page when every tab is closed.
-    pub(super) fn surface_list(&self, faces: &Faces, cx: &mut Context<Self>) -> Div {
-        let mut list = div().flex().flex_col();
-        for (name, icon, letter) in self.surface_offers() {
-            let on = self.offered(letter);
-            list = list.child(
-                ListItem::new(SharedString::from(format!("offer-{letter}")))
-                    .disabled(!on)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .child(Icon::carbon(icon).size_length(px(16.)))
-                            .child(
-                                ui::text(faces, crate::tr(name))
-                                    .flex_1()
-                                    .text_size(px(crate::style::LABEL)),
-                            )
-                            .child(Self::letter_key(letter)),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| this.offer(letter, cx))),
-            );
-        }
-        list
-    }
-
-    /// The column with every tab closed: what can be opened in it.
-    pub(super) fn no_tabs(&self, faces: &Faces, cx: &mut Context<Self>) -> Div {
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .items_center()
-            .justify_center()
-            .gap(px(12.))
-            .child(ui::text(faces, crate::tr("Open a surface")).text_size(px(crate::style::BODY)))
-            .child(self.surface_list(faces, cx).w(px(240.)))
     }
 
     /// Whether the column shows your terminals now, so the drawer does not.

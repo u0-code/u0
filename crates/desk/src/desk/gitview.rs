@@ -4,12 +4,18 @@
 //! never under another session at work), the branch's pull request and its
 //! checks. And a commit message the writer writes, when asked to.
 
-use std::{fmt::Write as _, path::PathBuf};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, HashSet},
+    fmt::Write as _,
+    path::PathBuf,
+    time::SystemTime,
+};
 
 use gpui::{AppContext as _, Context, Entity, Window};
 
 use gpui::component::{
-    diff::{DiffLinePosition, DiffState},
+    diff::DiffState,
     input::{InputEvent, InputState, TextareaState},
 };
 
@@ -19,14 +25,8 @@ use crate::{git::Scope, proto::Call, session::State};
 /// The changes in the column beside: which it shows; the commit message
 /// being written and whether its form is open; what you say of a file's
 /// lines (the line being commented on, the line to write it in, and those
-/// said, waiting to go to the agent); whether test files are left out.
-/// gpui-kit's view of them and the tree of their files, with what the view
-/// holds (session, scope, how many files, how much patch) and whether the
-/// tree shows; the words found in them, each line found, and the one on.
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "each is a fact of its own about the review, not a state among several"
-)]
+/// said, waiting to go to the agent, with when each was written); gpui-kit's
+/// side-by-side view and fold state.
 pub struct Review {
     pub scope: Scope,
     pub message: Entity<TextareaState>,
@@ -34,17 +34,19 @@ pub struct Review {
     pub commenting: Option<(PathBuf, usize)>,
     pub comment: Entity<InputState>,
     pub comments: Vec<(PathBuf, usize, String)>,
+    /// Timestamp recorded when each draft comment was written.
+    pub comment_times: BTreeMap<(PathBuf, usize), SystemTime>,
     pub diff: Entity<DiffState>,
     pub shown: Option<(u64, Scope, usize, usize)>,
-    pub tree_open: bool,
-    pub find: Entity<InputState>,
-    pub finding: bool,
-    pub hits: Vec<(DiffLinePosition, std::ops::Range<usize>)>,
-    pub hit: usize,
+    /// File fold overrides keyed by relative path for `folded_scope`.
+    pub folded_scope: Option<(u64, Scope)>,
+    pub folded_files: BTreeMap<String, bool>,
     /// A file to bring into view once the view holds it.
     pub reveal: Option<String>,
     /// The file currently selected in `ReviewCommit`'s `DiffFileTree`.
     pub selected_file: Option<String>,
+    /// Sessions whose usage has already been requested when `Details` opened.
+    pub used_asked: RefCell<HashSet<u64>>,
 }
 
 impl Review {
@@ -65,14 +67,6 @@ impl Review {
             },
         )
         .detach();
-        let find =
-            cx.new(|cx| InputState::new(window, cx).placeholder(crate::tr("Find in the diff")));
-        cx.subscribe_in(&find, window, |this, _, e: &InputEvent, _, cx| match e {
-            InputEvent::Change => this.find_in_diff(cx),
-            InputEvent::PressEnter { .. } => this.step_hit(1, cx),
-            _ => {}
-        })
-        .detach();
         Self {
             scope: Scope::All,
             message: cx.new(|cx| TextareaState::new(window, cx)),
@@ -80,15 +74,14 @@ impl Review {
             commenting: None,
             comment,
             comments: Vec::new(),
+            comment_times: BTreeMap::new(),
             diff: cx.new(|cx| DiffState::new([], cx)),
             shown: None,
-            tree_open: false,
-            find,
-            finding: false,
-            hits: Vec::new(),
-            hit: 0,
+            folded_scope: None,
+            folded_files: BTreeMap::new(),
             reveal: None,
             selected_file: None,
+            used_asked: RefCell::new(HashSet::new()),
         }
     }
 }
@@ -281,12 +274,6 @@ impl Desk {
         }
     }
 
-    /// Check out `branch` where the session on screen works: not while a
-    /// session at work shares that checkout.
-    pub fn switch_branch(&mut self, branch: String, cx: &mut Context<Self>) {
-        self.branch_action(crate::repo::GitAction::Switch(branch), cx);
-    }
-
     /// Make the branch `name` where the session works, and check it out.
     pub fn new_branch(&mut self, name: &str, cx: &mut Context<Self>) {
         let name = name.trim().replace(' ', "-");
@@ -396,12 +383,15 @@ impl Desk {
         cx.notify();
     }
 
-    /// The comment written, kept with its line.
+    /// The comment written, kept with its line and timestamp.
     pub(crate) fn add_comment(&mut self, text: &str, cx: &mut Context<Self>) {
         if let Some((path, line)) = self.review.commenting.take() {
             self.review
                 .comments
                 .retain(|c| !(c.0 == path && c.1 == line));
+            self.review
+                .comment_times
+                .insert((path.clone(), line), SystemTime::now());
             self.review
                 .comments
                 .push((path, line, text.trim().to_owned()));
@@ -409,10 +399,34 @@ impl Desk {
         cx.notify();
     }
 
+    /// Save the active draft comment from the input field, if non-empty.
+    pub(crate) fn save_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.review.comment.read(cx).value().trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        self.review
+            .comment
+            .update(cx, |i, cx| i.set_value("", window, cx));
+        self.add_comment(&text, cx);
+    }
+
+    /// Cancel drafting the current inline comment.
+    pub(crate) fn cancel_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.review.commenting = None;
+        self.review
+            .comment
+            .update(cx, |i, cx| i.set_value("", window, cx));
+        cx.notify();
+    }
+
     pub fn drop_comment(&mut self, path: &std::path::Path, line: usize, cx: &mut Context<Self>) {
         self.review
             .comments
             .retain(|c| !(c.0 == path && c.1 == line));
+        self.review
+            .comment_times
+            .remove(&(path.to_path_buf(), line));
         cx.notify();
     }
 
@@ -422,6 +436,7 @@ impl Desk {
         let Some(folder) = self.session().map(|s| s.meta.folder.clone()) else {
             return;
         };
+        self.review.comment_times.clear();
         let mut text = String::new();
         for (path, line, said) in std::mem::take(&mut self.review.comments) {
             let path = path

@@ -4,10 +4,10 @@
 //! and the `Pull request` tab with `.pr-box` merge readiness, `Watch` switch,
 //! `ChecksList`, and conflict resolution card.
 
-use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
+use std::{cell::RefCell, collections::BTreeSet, rc::Rc, time::SystemTime};
 
 use gpui::component::{menu::PopupMenu, popover::Popover};
-use gpui::{Context, Div, Entity, SharedString, div, prelude::*, px};
+use gpui::{Context, Div, Entity, FontWeight, SharedString, div, prelude::*, px};
 use u0ui::{
     components::{
         Badge, BadgeSize, BadgeVariant, Button, ButtonSize, ButtonVariant, FieldSize, Select,
@@ -25,29 +25,21 @@ use u0ui::{
 };
 
 use super::diff::{file_status_of, files_of};
-
-/// The repository picker's width (`.rp-menu`): the 400px column less 12px
-/// each side.
-const REPO_MENU: f32 = 376.;
 use crate::{
     desk::{Desk, Popup},
     fonts::Faces,
     git::{Method, Scope},
     repo::GitAction,
     session::Session,
-    theme, ui,
+    theme, ui, when,
 };
 
 impl Desk {
-    /// `.rp-bar` (`RightColumnStates`) with a repository or branch picker
-    /// on the left, `.rp-scope` (`Main`) without one: the inline Carbon
-    /// `Select` (`Changes`), then `Split view`.
+    /// `.rp-bar` (`RightColumnStates`) with a repository picker on the left
+    /// for multi-repo threads, `.rp-scope` (`Main`) without one: the inline
+    /// Carbon `Select` (`Changes`), then `Split view` (`ReviewCommit`).
     pub(super) fn diff_bar(&self, faces: &Faces, s: &Session, cx: &mut Context<Self>) -> Div {
-        let chip = if s.git.repos.is_empty() {
-            (s.branch.as_deref()).map(|branch| self.branch_chip(faces, s, branch, cx))
-        } else {
-            Some(self.repo_chip(faces, s, cx))
-        };
+        let chip = (!s.git.repos.is_empty()).then(|| self.repo_chip(faces, s, cx));
         let mut bar = div()
             .flex()
             .flex_none()
@@ -56,8 +48,6 @@ impl Desk {
             .pl(px(if chip.is_some() { 12. } else { 16. }))
             .pr(px(8.))
             .py(px(8.))
-            .border_b_1()
-            .border_color(theme::role(ColorRole::BorderSubtle01))
             .children(chip);
 
         if s.git_dir().is_some() {
@@ -74,10 +64,9 @@ impl Desk {
                 .size(ButtonSize::Sm)
                 .icon(CarbonIcon::Grid)
                 .icon_only(true)
-                .selected(self.settings.side_by_side)
+                .selected(self.panes.whole)
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.settings.side_by_side = !this.settings.side_by_side;
-                    this.save_settings();
+                    this.panes.whole = !this.panes.whole;
                     cx.notify();
                 })),
         )
@@ -208,8 +197,9 @@ impl Desk {
             "%{project} \u{00b7} %{n} repositories \u{00b7} each turn checkpointed in all %{n}",
             &[("project", &project), ("n", &total)],
         );
+        let pop_w = (self.right_width() - 24.).max(252.);
         let mut list = div()
-            .w(px(REPO_MENU))
+            .w(px(pop_w))
             .flex()
             .flex_col()
             .bg(theme::role(ColorRole::Layer02))
@@ -234,13 +224,27 @@ impl Desk {
             );
             let rel = r
                 .strip_prefix(&s.meta.folder)
-                .unwrap_or(r)
-                .display()
-                .to_string();
+                .ok()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(|p| p.display().to_string());
+            let linked = s
+                .meta
+                .worktree
+                .as_ref()
+                .is_some_and(|w| w.repos.iter().any(|wt| &wt.path == r));
             let summary = s.git.summaries.iter().find(|sum| &sum.path == r);
-            let sub = match summary.and_then(|sum| sum.branch.as_deref()) {
-                Some(b) => format!("{rel} \u{00b7} {b}"),
-                None => rel,
+            let branch_label = summary.and_then(|sum| sum.branch.as_deref()).map(|b| {
+                if linked {
+                    crate::tr_with("%{name}, linked", &[("name", &b)]).to_string()
+                } else {
+                    b.to_owned()
+                }
+            });
+            let sub = match (rel, branch_label) {
+                (Some(rel), Some(b)) => format!("{rel} \u{00b7} {b}"),
+                (None, Some(b)) => b,
+                (Some(rel), None) => rel,
+                (None, None) => leaf.clone(),
             };
             let state_text = match summary {
                 Some(sum) if sum.files > 0 => {
@@ -823,7 +827,22 @@ impl Desk {
                     }),
             );
 
+        let blocked_reasons: Vec<String> = [
+            (pr.failed == 1).then(|| crate::tr("1 check failed").to_string()),
+            (pr.failed > 1)
+                .then(|| crate::tr_with("%{n} checks failed", &[("n", &pr.failed)]).to_string()),
+            (decision == Some(ReviewDecision::Changes))
+                .then(|| crate::tr("changes requested").to_string()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let blocked_red = open && (!blocked_reasons.is_empty() || pr.conflicts);
+        let blocked_heading = (!blocked_reasons.is_empty())
+            .then(|| crate::tr_with("Blocked: %{why}", &[("why", &blocked_reasons.join(", "))]));
+
         let merge_box = div()
+            .relative()
             .flex()
             .flex_col()
             .gap(px(12.))
@@ -831,6 +850,36 @@ impl Desk {
             .bg(theme::role(ColorRole::Layer02))
             .border_1()
             .border_color(theme::role(ColorRole::BorderSubtle01))
+            .when(blocked_red, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(3.))
+                        .bg(theme::role(ColorRole::SupportError)),
+                )
+            })
+            .when_some(blocked_heading, |d, heading| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            Icon::carbon(CarbonIcon::ErrorFilled)
+                                .size_length(px(16.))
+                                .color(theme::role(ColorRole::SupportError)),
+                        )
+                        .child(
+                            ui::text(faces, heading)
+                                .type_style(TypeStyle::HeadingCompact01)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme::role(ColorRole::TextPrimary)),
+                        ),
+                )
+            })
             .when(any_cond, |d| d.child(conds))
             .when(has_fix_or_update, |d| d.child(acts_top))
             .child(acts_bottom);
@@ -838,6 +887,15 @@ impl Desk {
         let watch_row = (pr.state == "open").then(|| {
             let (watching, number) = (s.meta.watch == Some(pr.number), pr.number);
             let agent_name = self.name_of(&s.meta.agent);
+            let last_checked = when::clock(SystemTime::now(), self.settings.twelve);
+            let watch_desc = format!(
+                "{} {}",
+                crate::tr_with(
+                    "Checked every two minutes; when its checks finish or a review arrives, %{name} is told in this thread.",
+                    &[("name", &agent_name)],
+                ),
+                crate::tr_with("Last checked %{when}.", &[("when", &last_checked)]),
+            );
             let d_watch = desk.clone();
             div()
                 .flex()
@@ -856,15 +914,9 @@ impl Desk {
                                 .text_color(theme::role(ColorRole::TextPrimary)),
                         )
                         .child(
-                            ui::text(
-                                faces,
-                                crate::tr_with(
-                                    "Checked every two minutes; when its checks finish or a review arrives, %{name} is told in this thread.",
-                                    &[("name", &agent_name)],
-                                ),
-                            )
-                            .type_style(TypeStyle::Label01)
-                            .text_color(theme::role(ColorRole::TextSecondary)),
+                            ui::text(faces, watch_desc)
+                                .type_style(TypeStyle::Label01)
+                                .text_color(theme::role(ColorRole::TextSecondary)),
                         ),
                 )
                 .child(
@@ -915,10 +967,20 @@ impl Desk {
                 })
         });
 
+        let conflict_files: Option<String> = {
+            let list: Vec<String> = files_of(s, &Scope::All)
+                .unwrap_or_default()
+                .iter()
+                .filter(|f| f.patch.contains("<<<<<<<") || f.patch.contains("======="))
+                .map(|f| f.path.clone())
+                .collect();
+            (!list.is_empty()).then(|| list.join(", "))
+        };
         let conflict_box = (open && pr.conflicts).then(|| {
             let d_conf = desk.clone();
             let base_str = base.to_owned();
             div()
+                .relative()
                 .flex()
                 .flex_col()
                 .gap(px(12.))
@@ -927,18 +989,19 @@ impl Desk {
                 .border_1()
                 .border_color(theme::role(ColorRole::BorderSubtle01))
                 .child(
-                    ui::text(
-                        faces,
-                        crate::tr_with("Once %{base} moves on and it conflicts:", &[("base", &base_str)]),
-                    )
-                    .type_style(TypeStyle::Label01)
-                    .text_color(theme::role(ColorRole::TextSecondary)),
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(3.))
+                        .bg(theme::role(ColorRole::SupportError)),
                 )
                 .child(cond_row(
                     CarbonIcon::ErrorFilled,
                     ColorRole::SupportError,
                     crate::tr_with("Conflicts with %{base}", &[("base", &base_str)]),
-                    None,
+                    conflict_files,
                 ))
                 .child(
                     div().flex().gap(px(8.)).child(
@@ -957,6 +1020,43 @@ impl Desk {
                     ),
                 )
         });
+
+        let opened_by = self
+            .forge
+            .detail
+            .as_ref()
+            .and_then(|res| res.as_ref().ok())
+            .filter(|d| d.item.number == pr.number)
+            .map(|d| &d.item)
+            .or_else(|| {
+                self.forge
+                    .rows
+                    .items()
+                    .iter()
+                    .find(|i| i.number == pr.number)
+            })
+            .map_or_else(
+                || crate::tr("Opened"),
+                |item| {
+                    let author = if item.viewer_authored || item.author.is_empty() {
+                        crate::tr("you").to_string()
+                    } else {
+                        item.author.clone()
+                    };
+                    let clock = when::parse(&item.updated).map_or_else(
+                        || item.updated.clone(),
+                        |t| when::clock(t, self.settings.twelve),
+                    );
+                    if clock.is_empty() {
+                        crate::tr("Opened")
+                    } else {
+                        crate::tr_with(
+                            "Opened by %{author} at %{time}",
+                            &[("author", &author), ("time", &clock)],
+                        )
+                    }
+                },
+            );
 
         Some(
             div()
@@ -978,7 +1078,7 @@ impl Desk {
                             // `.pr-title`: 20/28 at 600.
                             ui::text(faces, pr.title.clone())
                                 .type_style(TypeStyle::Heading03)
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme::role(ColorRole::TextPrimary)),
                         )
                         .child(
@@ -993,7 +1093,7 @@ impl Desk {
                                         .size(BadgeSize::Sm),
                                 )
                                 .child(
-                                    ui::text(faces, crate::tr("Opened"))
+                                    ui::text(faces, opened_by)
                                         .type_style(TypeStyle::Label01)
                                         .text_color(theme::role(ColorRole::TextSecondary)),
                                 )

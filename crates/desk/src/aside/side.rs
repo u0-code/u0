@@ -8,7 +8,6 @@ use agent_client_protocol::v1::schema::SessionConfigOptionCategory;
 use gpui::component::scroll::ScrollableElement as _;
 use gpui::{Context, Div, SharedString, div, prelude::*, px};
 use u0ui::{
-    components::{Button, ButtonSize, ButtonVariant},
     t3::timeline::{AssistantMessage, UserMessage},
     tokens::{ColorRole, TypeStyle},
     typography::TypeStyled as _,
@@ -39,6 +38,11 @@ impl Desk {
         let who = model
             .as_ref()
             .map_or_else(|| agent.clone(), |m| format!("{agent} · {m}"));
+        let header_who = match &model {
+            Some(m) if m.starts_with(&agent) => m.clone(),
+            Some(m) => format!("{agent} {m}"),
+            None => agent.clone(),
+        };
         let up = s.beside;
         // What it was branched with is the session's own: shown there.
         let from = up
@@ -50,8 +54,8 @@ impl Desk {
                 .type_style(TypeStyle::Label01)
                 .text_color(theme::role(ColorRole::TextSecondary))
                 .child(crate::tr_with(
-                    "Side chat · %{name} · doesn't interrupt the thread",
-                    &[("name", &who)],
+                    "Side chat · %{name} · doesn’t interrupt the thread",
+                    &[("name", &header_who)],
                 )),
         );
         let clock = |n: usize| s.time_of(n).map(|t| when::clock(t, self.settings.twelve));
@@ -62,18 +66,28 @@ impl Desk {
                         .author(crate::tr("You"))
                         .when_some(clock(n), UserMessage::time),
                 ),
-                Item::Agent(text) => said.child(
-                    AssistantMessage::new(SharedString::from(format!("side-{key}-{n}")))
-                        .mark(ui::mark(faces, &self.mark_of(&s.meta.agent), 16.))
-                        .model(who.clone())
-                        .when_some(clock(n), AssistantMessage::time)
-                        .child(markdown::render(
-                            faces,
-                            &format!("side-{key}-{n}"),
-                            text,
-                            cx,
-                        )),
-                ),
+                Item::Agent(text) => {
+                    let secs = s.items[n + 1..]
+                        .iter()
+                        .take_while(|x| !matches!(x, Item::You(_) | Item::Told(_)))
+                        .find_map(|x| match x {
+                            Item::Ended { secs, .. } => Some(*secs),
+                            _ => None,
+                        });
+                    said.child(
+                        AssistantMessage::new(SharedString::from(format!("side-{key}-{n}")))
+                            .mark(ui::mark(faces, &self.mark_of(&s.meta.agent), 16.))
+                            .model(who.clone())
+                            .when_some(secs, AssistantMessage::elapsed)
+                            .when_some(clock(n), AssistantMessage::time)
+                            .child(markdown::render(
+                                faces,
+                                &format!("side-{key}-{n}"),
+                                text,
+                                cx,
+                            )),
+                    )
+                }
                 _ => said,
             };
         }
@@ -84,7 +98,6 @@ impl Desk {
             ));
         }
         let working = matches!(s.state, State::Working | State::Opening);
-        let answered = s.items[from..].iter().any(|i| matches!(i, Item::Agent(_)));
         let asks = cx.entity();
         let line = ComposerCompact::new(SharedString::from(format!("side-line-{key}")), agent)
             .stacked(true)
@@ -105,7 +118,6 @@ impl Desk {
             .on_send(move |text, _, cx| {
                 asks.update(cx, |this, cx| this.ask_side(key, &text, cx));
             });
-        let (back, main) = (cx.entity(), cx.entity());
         div()
             .flex()
             .flex_col()
@@ -132,34 +144,7 @@ impl Desk {
                     .pt(px(4.))
                     .pb(px(16.))
                     .when(working, |d| d.child(fine(faces, crate::tr("Answering…"))))
-                    .child(line)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_end()
-                            .gap(px(4.))
-                            .when(answered, |d| {
-                                d.child(
-                                    Button::new("side-back", crate::tr("Add to chat"))
-                                        .variant(ButtonVariant::Ghost)
-                                        .size(ButtonSize::Sm)
-                                        .on_click(move |_, window, cx| {
-                                            back.update(cx, |this, cx| {
-                                                this.answer_back(key, window, cx);
-                                            });
-                                        }),
-                                )
-                            })
-                            .child(
-                                Button::new("side-main", crate::tr("Open in main view"))
-                                    .variant(ButtonVariant::Ghost)
-                                    .size(ButtonSize::Sm)
-                                    .on_click(move |_, window, cx| {
-                                        main.update(cx, |this, cx| this.show(key, window, cx));
-                                    }),
-                            ),
-                    ),
+                    .child(line),
             )
     }
 

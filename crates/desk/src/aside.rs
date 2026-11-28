@@ -29,9 +29,6 @@ use agent_client_protocol::v1::schema::{
 };
 use gpui::component::InteractiveElementExt as _;
 use gpui::component::{
-    Sizable as _,
-    input::Input,
-    list::ListItem,
     menu::PopupMenu,
     popover::Popover,
     resizable::{HandleEdge, resize_handle},
@@ -39,18 +36,22 @@ use gpui::component::{
 };
 use gpui::{Context, Div, Entity, SharedString, div, prelude::*, px};
 use u0ui::{
-    components::{Button, ButtonSize, ButtonVariant, Empty, EmptyDescription, EmptyHeader},
+    components::{
+        Button, ButtonSize, ButtonVariant, DropdownMenu, DropdownMenuKind, DropdownMenuSize, Empty,
+        EmptyDescription, EmptyHeader, MenuItem,
+    },
     icons::{CarbonIcon, Icon},
     t3::{
         review::{
-            ContextMeter, IssueState, PullRequestState, ThreadDetailsSection, thread::meter_percent,
+            ChecksGlyph, ChecksStatus, ContextMeter, IssueState, IssueStateGlyph, PullRequestState,
+            PullRequestStateGlyph, ThreadDetailsSection, thread::meter_percent,
         },
         timeline::{SubagentRow, SubagentStatus, SubagentTexts},
     },
     tokens::{ColorRole, TypeStyle},
     typography::TypeStyled as _,
     u0::{
-        panels::{LinkedItem, LinkedItemsSection, LinkedItemsTexts},
+        foundations::truncate::{Truncate, TruncateMode},
         thread::{PlanChecklist, PlanChecklistTexts, PlanItem, PlanStatus},
     },
 };
@@ -58,10 +59,10 @@ use u0ui::{
 use crate::{
     desk::{Desk, Page, TOPBAR, draggable},
     fonts::Faces,
+    proto::Call,
     session::{Item, Session, State},
     settings::Detail,
-    theme, thread,
-    ui::{self, Weight},
+    theme, thread, ui,
     usage::Use,
     when,
 };
@@ -105,25 +106,23 @@ fn top() -> Div {
 
 /// Which pane of the split the column is for (`SplitSideChat`): a 38px
 /// band on `background`, its dot in `border-interactive`, "Inspecting" in
-/// 12px `text-secondary` and the title semibold in `text-primary`; the
-/// caller adds the layout controls at its end.
-fn inspecting(faces: &Faces, title: &str) -> Div {
-    let said = crate::tr_with("Inspecting %{title}", &[("title", &title)]).to_string();
-    let bold = said.find(title).map(|at| {
-        (
-            at..at + title.len(),
-            gpui::HighlightStyle {
-                color: Some(theme::role(ColorRole::TextPrimary)),
-                font_weight: Some(gpui::FontWeight::SEMIBOLD),
-                ..Default::default()
-            },
-        )
-    });
+/// 12px `text-secondary` and a `DropdownMenu` over open split panes.
+fn inspecting(faces: &Faces, s: &Session, other: Option<&Session>, cx: &Context<Desk>) -> Div {
+    let desk = cx.entity();
+    let mut items = vec![MenuItem::item(s.shown_title().to_owned()).icon(CarbonIcon::Checkmark)];
+    if let Some(o) = other {
+        let d_swap = desk.clone();
+        items.push(
+            MenuItem::item(o.shown_title().to_owned()).on_select(move |window, cx| {
+                d_swap.update(cx, |this, cx| this.focus_split_other(window, cx));
+            }),
+        );
+    }
     div()
         .flex()
         .flex_none()
         .items_center()
-        .gap(px(6.))
+        .gap(px(8.))
         .h(px(TOPBAR))
         .pl(px(16.))
         .pr(px(8.))
@@ -138,14 +137,19 @@ fn inspecting(faces: &Faces, title: &str) -> Div {
                 .bg(theme::role(ColorRole::BorderInteractive)),
         )
         .child(
-            div()
-                .font_family(faces.ui.clone())
-                .flex_1()
-                .min_w(px(0.))
-                .truncate()
+            ui::text(faces, crate::tr("Inspecting"))
+                .flex_none()
                 .type_style(TypeStyle::Label01)
-                .text_color(theme::role(ColorRole::TextSecondary))
-                .child(gpui::StyledText::new(said).with_highlights(bold)),
+                .text_color(theme::role(ColorRole::TextSecondary)),
+        )
+        .child(
+            div().flex_1().min_w(px(0.)).child(
+                DropdownMenu::new("inspecting-pane")
+                    .kind(DropdownMenuKind::Ghost)
+                    .size(DropdownMenuSize::Sm)
+                    .label(s.shown_title().to_owned())
+                    .items(items),
+            ),
         )
 }
 
@@ -229,10 +233,11 @@ impl Desk {
         if self.panes.whole && self.surface() == Some(Surface::Diff) {
             return self.review_workspace(faces, s, cx);
         }
+        let other = self.split.and_then(|sp| self.sessions.at(sp.other));
         let inspecting = self
             .split
             .is_some()
-            .then(|| inspecting(faces, s.shown_title()).child(self.layout_controls(cx)));
+            .then(|| inspecting(faces, s, other, cx).child(self.layout_controls(cx)));
         let head = div()
             .flex()
             .flex_col()
@@ -249,7 +254,7 @@ impl Desk {
                 .overflow_y_scrollbar()
         };
         let body = match self.surface() {
-            None => self.no_tabs(faces, cx).into_any_element(),
+            None => div().into_any_element(),
             Some(Surface::Details) => scrolled(self.details(faces, s, cx)).into_any_element(),
             Some(Surface::Diff) => self.diff_tab(faces, s, cx).into_any_element(),
             Some(Surface::Files) => self.files_tab(faces, s, cx).into_any_element(),
@@ -265,7 +270,26 @@ impl Desk {
                 }))
                 .into_any_element()
             }
-            Some(Surface::Side(key)) => self.side_chat(faces, key, cx).into_any_element(),
+            Some(Surface::Side(key)) => div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h(px(0.))
+                .child(self.side_chat(faces, key, cx))
+                .child(
+                    div()
+                        .id("side-thread-details")
+                        .flex()
+                        .flex_col()
+                        .flex_none()
+                        .max_h(px(280.))
+                        .border_t_1()
+                        .border_color(theme::role(ColorRole::BorderSubtle01))
+                        .bg(theme::role(ColorRole::Layer01))
+                        .child(self.details(faces, s, cx))
+                        .overflow_y_scrollbar(),
+                )
+                .into_any_element(),
             Some(Surface::Devices) => scrolled(self.sims_tab(faces, cx)).into_any_element(),
             Some(Surface::Preview) => self.preview_tab(cx).into_any_element(),
             Some(Surface::Output(id)) => self.output_tab(faces, s, &id, cx).into_any_element(),
@@ -298,7 +322,7 @@ impl Desk {
     }
 
     /// The Details tab (`RightColumnStates` Column 2): collapsible Carbon
-    /// `ThreadDetailsSection`s + `LinkedItemsSection` + `"Choose what shows here"`.
+    /// `ThreadDetailsSection`s + `"Choose what shows here"`.
     fn details(&self, faces: &Faces, s: &Session, cx: &mut Context<Self>) -> Div {
         let shown = |d: Detail| !self.settings.hidden_details.contains(&d);
         div()
@@ -311,17 +335,17 @@ impl Desk {
                 d.child(self.context(faces, s, cx))
             })
             .when(shown(Detail::Checkpoints), |d| {
-                d.children(self.checkpoints_section(faces, s))
+                d.child(self.checkpoints_section(faces, s))
             })
             .when(shown(Detail::Linked), |d| {
-                d.child(Self::linked_items(s, cx))
+                d.child(Self::linked_items(faces, s, cx))
             })
             .when(shown(Detail::Plan), |d| d.child(Self::plan(s)))
             .when(shown(Detail::Background), |d| {
-                d.children(self.background(faces, s, cx))
+                d.child(self.background(faces, s, cx))
             })
             .when(shown(Detail::Servers), |d| {
-                d.children(self.servers(faces, s, cx))
+                d.child(self.servers(faces, s, cx))
             })
             .when(shown(Detail::Terminals), |d| {
                 d.child(Self::commands(faces, s, cx))
@@ -340,9 +364,16 @@ impl Desk {
 
     /// `Checkpoints` section: `Turn N · <prompt>`, `<k> files` / `no change`, `<clock>`,
     /// plus the explanatory caption.
-    fn checkpoints_section(&self, faces: &Faces, s: &Session) -> Option<ThreadDetailsSection> {
+    fn checkpoints_section(&self, faces: &Faces, s: &Session) -> ThreadDetailsSection {
         if s.turns.is_empty() {
-            return None;
+            return ThreadDetailsSection::new(
+                "det-checkpoints",
+                crate::tr(Detail::Checkpoints.head()),
+            )
+            .default_open(false)
+            .child(empty(crate::tr(
+                "Before and after each turn, out of your index and branch. Undo is under each turn in the thread.",
+            )));
         }
         let prompts: Vec<(usize, &str)> = s
             .items
@@ -415,20 +446,39 @@ impl Desk {
             .type_style(TypeStyle::Label01)
             .text_color(theme::role(ColorRole::TextSecondary)),
         );
-        Some(
-            ThreadDetailsSection::new("det-checkpoints", crate::tr(Detail::Checkpoints.head()))
-                .count(s.turns.len())
-                .child(rows),
-        )
+        ThreadDetailsSection::new("det-checkpoints", crate::tr(Detail::Checkpoints.head()))
+            .count(s.turns.len())
+            .child(rows)
     }
 
-    /// Linked pull requests and issues (`u0ui::u0::panels::LinkedItemsSection`).
-    fn linked_items(s: &Session, cx: &mut Context<Self>) -> LinkedItemsSection {
-        let items: Vec<LinkedItem> = s
-            .meta
-            .links
-            .iter()
-            .map(|link| match link.kind {
+    /// Linked pull requests and issues inside a collapsible `ThreadDetailsSection`.
+    fn linked_items(faces: &Faces, s: &Session, cx: &mut Context<Self>) -> ThreadDetailsSection {
+        let desk = cx.entity();
+        let desk_link = desk.clone();
+        let link_btn = Button::new("det-link-btn", crate::tr("Link"))
+            .variant(ButtonVariant::Ghost)
+            .size(ButtonSize::Sm)
+            .icon(CarbonIcon::Add)
+            .on_click(move |_, window, cx| {
+                desk_link.update(cx, |d, cx| {
+                    d.open_page(Page::Forge(crate::github::Kind::Pr), window, cx);
+                });
+            });
+        let count = s.meta.links.len();
+        let mut sec = ThreadDetailsSection::new("det-linked", crate::tr(Detail::Linked.head()))
+            .action(link_btn);
+        if count > 0 {
+            sec = sec.count(count);
+        } else {
+            return sec.default_open(false).child(empty(crate::tr(
+                "No pull requests or issues linked to this thread.",
+            )));
+        }
+
+        let key = s.key;
+        let mut list = div().flex().flex_col();
+        for (ix, link) in s.meta.links.iter().enumerate() {
+            let (id_text, glyph) = match link.kind {
                 crate::github::Kind::Pr => {
                     let state = s
                         .git
@@ -446,41 +496,89 @@ impl Desk {
                                 PullRequestState::Open
                             }
                         });
-                    LinkedItem::pull_request(format!("#{}", link.number), state, link.title.clone())
+                    (
+                        format!("#{}", link.number),
+                        PullRequestStateGlyph::new(state).into_any_element(),
+                    )
                 }
-                crate::github::Kind::Issue => LinkedItem::issue(
+                crate::github::Kind::Issue => (
                     format!("#{}", link.number),
-                    IssueState::Open,
-                    link.title.clone(),
+                    IssueStateGlyph::new(IssueState::Open)
+                        .interactive_progress(true)
+                        .into_any_element(),
                 ),
-            })
-            .collect();
-        let desk_link = cx.entity();
-        let desk_unlink = cx.entity();
-        let (key, links) = (s.key, s.meta.links.clone());
-        let texts = LinkedItemsTexts {
-            title: crate::tr(Detail::Linked.head()),
-            link: crate::tr("Link"),
-            unlink: Rc::new(|id| crate::tr_with("Unlink %{id}", &[("id", &id)])),
-            empty: crate::tr("No pull requests or issues linked to this thread."),
-        };
-        LinkedItemsSection::new("det-linked", items)
-            .texts(texts)
-            .on_link(move |window, cx| {
-                desk_link.update(cx, |d, cx| {
-                    d.open_page(Page::Forge(crate::github::Kind::Pr), window, cx);
+            };
+            let checks = s
+                .git
+                .pr
+                .as_ref()
+                .filter(|p| link.kind == crate::github::Kind::Pr && p.number == link.number)
+                .and_then(|p| {
+                    if p.failed > 0 {
+                        Some(ChecksStatus::Failed)
+                    } else if p.going > 0 {
+                        Some(ChecksStatus::Running)
+                    } else if p.passed > 0 {
+                        Some(ChecksStatus::Passed)
+                    } else {
+                        None
+                    }
                 });
-            })
-            .on_unlink(move |id, _, cx| {
-                let n = id.trim_start_matches('#').parse::<u64>().ok();
-                if let Some(gone) = n.and_then(|num| links.iter().find(|l| l.number == num)) {
-                    let gone = gone.clone();
-                    desk_unlink.update(cx, |d, cx| {
-                        d.link(key, gone);
-                        cx.notify();
-                    });
-                }
-            })
+            let d_unlink = desk.clone();
+            let gone = link.clone();
+            list = list.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .min_h(px(32.))
+                    .pl(px(4.))
+                    .when(ix > 0, |d| {
+                        d.border_t_1()
+                            .border_color(theme::role(ColorRole::BorderSubtle01))
+                    })
+                    .child(glyph)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .items_center()
+                            .gap(px(4.))
+                            .overflow_hidden()
+                            .child(
+                                ui::mono(faces, id_text.clone())
+                                    .flex_none()
+                                    .type_style(TypeStyle::Code01)
+                                    .text_color(theme::role(ColorRole::TextSecondary)),
+                            )
+                            .child(ui::one_line(
+                                ui::text(faces, link.title.clone())
+                                    .type_style(TypeStyle::Body01)
+                                    .text_color(theme::role(ColorRole::TextPrimary)),
+                            )),
+                    )
+                    .children(checks.map(ChecksGlyph::new))
+                    .child(
+                        Button::new(
+                            SharedString::from(format!("det-unlink-{ix}")),
+                            crate::tr_with("Unlink %{id}", &[("id", &id_text)]),
+                        )
+                        .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::Sm)
+                        .icon(CarbonIcon::Unlink)
+                        .icon_only(true)
+                        .on_click(move |_, _, cx| {
+                            let gone = gone.clone();
+                            d_unlink.update(cx, |d, cx| {
+                                d.link(key, gone);
+                                cx.notify();
+                            });
+                        }),
+                    ),
+            );
+        }
+        sec.child(list)
     }
 
     /// Lineage section (`ThreadDetailsSection`), shown with no count while
@@ -514,7 +612,6 @@ impl Desk {
         let mut list = div().flex().flex_col();
         for (word, o) in kin {
             let (key, side) = (o.key, o.beside == Some(s.key));
-            let at = s.key;
             list = list.child(
                 frow()
                     .id(SharedString::from(format!("kin-{key}")))
@@ -524,8 +621,7 @@ impl Desk {
                     .child(fine(faces, word))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if side {
-                            this.columns.entry(at).or_default().open(Surface::Side(key));
-                            cx.notify();
+                            this.open_surface(Surface::Side(key), cx);
                         } else {
                             this.show(key, window, cx);
                         }
@@ -587,7 +683,7 @@ impl Desk {
         faces: &Faces,
         s: &Session,
         cx: &mut Context<Self>,
-    ) -> Option<ThreadDetailsSection> {
+    ) -> ThreadDetailsSection {
         let family = s.parent.unwrap_or(s.key);
         let kids: Vec<&Session> = self
             .sessions
@@ -596,7 +692,12 @@ impl Desk {
             .filter(|c| c.parent == Some(family))
             .collect();
         if kids.is_empty() {
-            return None;
+            return ThreadDetailsSection::new(
+                "det-background",
+                crate::tr(Detail::Background.head()),
+            )
+            .default_open(false)
+            .child(empty(crate::tr("Subagents the thread spawns run here.")));
         }
         let live = |c: &Session| c.sub.working() || c.sub.needs_you;
         let going = kids.iter().filter(|c| live(c)).count();
@@ -688,101 +789,10 @@ impl Desk {
                 }
             }
         }
-        Some(
-            ThreadDetailsSection::new("det-background", crate::tr(Detail::Background.head()))
-                .count(if going > 0 { going } else { total })
-                .default_open(going > 0)
-                .child(list),
-        )
-    }
-
-    /// The branch where the session works; a click lists the others, to
-    /// check one out.
-    pub(super) fn branch_chip(
-        &self,
-        faces: &Faces,
-        s: &Session,
-        branch: &str,
-        cx: &mut Context<Self>,
-    ) -> Popover {
-        use u0ui::u0::foundations::truncate::{Truncate, TruncateMode};
-        let link = theme::role(ColorRole::LinkPrimary);
-        let chip = ui::opener("branch-chip")
-            .h(px(28.))
-            .px(px(8.))
-            .gap(px(6.))
-            .child(
-                div()
-                    .max_w(px(140.))
-                    .min_w(px(0.))
-                    .font_family(faces.mono.clone())
-                    .type_style(TypeStyle::Code01)
-                    .text_color(link)
-                    .child(
-                        Truncate::new("branch-chip-name", branch.to_owned())
-                            .mode(TruncateMode::Middle),
-                    ),
-            )
-            .child(
-                Icon::carbon(CarbonIcon::ChevronDown)
-                    .size_length(px(14.))
-                    .color(link),
-            );
-        let (faces, key, branch) = (faces.clone(), s.key, branch.to_owned());
-        self.popover(
-            crate::desk::Popup::Branch,
-            chip,
-            move |d, _, cx| d.branch_menu(&faces, key, &branch, cx),
-            cx,
-        )
-        .anchor(gpui::Anchor::TopLeft)
-    }
-
-    /// The branches to check out, and a line for a new one.
-    fn branch_menu(&self, faces: &Faces, key: u64, branch: &str, cx: &mut Context<Self>) -> Div {
-        let mut menu = div().flex().flex_col().w(px(228.)).child(
-            ui::text(faces, crate::tr("Check out"))
-                .px(px(8.))
-                .pt(px(6.))
-                .pb(px(2.))
-                .text_size(px(crate::style::CAPTION))
-                .text_color(theme::role(ColorRole::TextSecondary)),
-        );
-        let branches = self.sessions.at(key).map(|s| s.git.branches.as_slice());
-        for (n, b) in branches.unwrap_or_default().iter().enumerate() {
-            let (on, name) = (b == branch, b.clone());
-            let copied = name.clone();
-            menu = menu.child(
-                ListItem::new(SharedString::from(format!("branch-{n}")))
-                    .selected(on)
-                    .child(ui::one_line(
-                        ui::mono(faces, b.clone()).text_size(px(crate::style::CAPTION)),
-                    ))
-                    .suffix(move |_, _| {
-                        let copied = copied.clone();
-                        ui::icon_button(
-                            SharedString::from(format!("branch-copy-{n}")),
-                            "copy",
-                            crate::tr("Copy its name"),
-                        )
-                        .size(px(20.))
-                        .text_color(theme::role(ColorRole::IconSecondary))
-                        .on_click(move |_, _, cx| {
-                            cx.stop_propagation();
-                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied.clone()));
-                        })
-                    })
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.switch_branch(name.clone(), cx)),
-                    ),
-            );
-        }
-        menu.child(
-            div()
-                .mt(px(4.))
-                .mx(px(4.))
-                .child(Input::new(&self.menu_search).xsmall()),
-        )
+        ThreadDetailsSection::new("det-background", crate::tr(Detail::Background.head()))
+            .count(if going > 0 { going } else { total })
+            .default_open(going > 0)
+            .child(list)
     }
 
     fn plan(s: &Session) -> ThreadDetailsSection {
@@ -824,12 +834,7 @@ impl Desk {
     }
 
     /// Dev servers in `Details` (`ThreadDetailsSection`).
-    fn servers(
-        &self,
-        faces: &Faces,
-        s: &Session,
-        cx: &mut Context<Self>,
-    ) -> Option<ThreadDetailsSection> {
+    fn servers(&self, faces: &Faces, s: &Session, cx: &mut Context<Self>) -> ThreadDetailsSection {
         let found: Vec<(u64, String)> = self
             .drawer
             .terminals
@@ -838,46 +843,55 @@ impl Desk {
             .filter_map(|t| crate::desk::runs::address(&t.text()).map(|a| (t.id, a)))
             .collect();
         if found.is_empty() {
-            return None;
+            return ThreadDetailsSection::new("det-servers", crate::tr(Detail::Servers.head()))
+                .default_open(false)
+                .child(empty(crate::tr(
+                    "Dev servers started in this thread's terminals appear here.",
+                )));
         }
         let count = found.len();
         let host = s.host;
+        let desk = cx.entity();
         let mut list = div().flex().flex_col();
         for (n, (id, address)) in found.into_iter().enumerate() {
             let open = address.clone();
+            let (d_open, d_stop) = (desk.clone(), desk.clone());
             list = list.child(
                 frow()
                     .child(ui::dot(theme::role(ColorRole::SupportSuccess)))
                     .child(ui::one_line(fine_mono(faces, address)).flex_1())
                     .child(
-                        ui::button(
+                        Button::new(
                             SharedString::from(format!("serve-open-{n}")),
                             crate::tr("Open"),
-                            Weight::Quiet,
                         )
-                        .h(px(22.))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let to = this.pages_to();
-                            this.open_address(host, open.clone(), to, cx);
-                        })),
+                        .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::Sm)
+                        .on_click(move |_, _, cx| {
+                            let open = open.clone();
+                            d_open.update(cx, |this, cx| {
+                                let to = this.pages_to();
+                                this.open_address(host, open, to, cx);
+                            });
+                        }),
                     )
                     .child(
-                        ui::button(
+                        Button::new(
                             SharedString::from(format!("serve-stop-{n}")),
                             crate::tr("Stop"),
-                            Weight::Quiet,
                         )
-                        .h(px(22.))
-                        .on_click(cx.listener(move |this, _, _, cx| this.close_terminal(id, cx))),
+                        .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::Sm)
+                        .on_click(move |_, _, cx| {
+                            d_stop.update(cx, |this, cx| this.close_terminal(id, cx));
+                        }),
                     ),
             );
         }
-        Some(
-            ThreadDetailsSection::new("det-servers", crate::tr(Detail::Servers.head()))
-                .count(count)
-                .default_open(false)
-                .child(list),
-        )
+        ThreadDetailsSection::new("det-servers", crate::tr(Detail::Servers.head()))
+            .count(count)
+            .default_open(false)
+            .child(list)
     }
 
     fn commands(faces: &Faces, s: &Session, cx: &mut Context<Self>) -> ThreadDetailsSection {
@@ -950,15 +964,17 @@ impl Desk {
                                         .invisible()
                                         .group_hover(group, gpui::Styled::visible)
                                         .child(
-                                            ui::icon_button(
+                                            Button::new(
                                                 SharedString::from(format!(
                                                     "rerun-{}",
                                                     t.call.tool_call_id.0
                                                 )),
-                                                "play",
                                                 crate::tr("Run it in a terminal of yours"),
                                             )
-                                            .size(px(22.))
+                                            .variant(ButtonVariant::Ghost)
+                                            .size(ButtonSize::Sm)
+                                            .icon(CarbonIcon::Play)
+                                            .icon_only(true)
                                             .on_click(
                                                 cx.listener(move |this, _, window, cx| {
                                                     this.open_terminal(Some(&again), window, cx);
@@ -996,6 +1012,17 @@ impl Desk {
     /// `Context` section: `ContextMeter` + `.dt` definition list (`Agent`, `Mode`,
     /// `Folder`, `Worktree`, `Began`, `Used`).
     fn context(&self, faces: &Faces, s: &Session, cx: &mut Context<Self>) -> ThreadDetailsSection {
+        if !self.used.contains_key(&s.key)
+            && let Some(id) = &s.meta.id
+            && self.review.used_asked.borrow_mut().insert(s.key)
+        {
+            self.call(
+                s.host,
+                Call::Used {
+                    records: vec![(s.key, s.meta.agent.clone(), id.clone())],
+                },
+            );
+        }
         let agent_short = self.name_of(&s.meta.agent);
         let model_opt = Self::option_name(s, &SessionConfigOptionCategory::Model);
         let effort_opt = Self::option_name(s, &SessionConfigOptionCategory::ThoughtLevel);
@@ -1016,7 +1043,8 @@ impl Desk {
             agent_desc = format!("{agent_desc} \u{00b7} {m}");
         }
         if let Some(e) = &effort_opt {
-            agent_desc = format!("{agent_desc} \u{00b7} {e}");
+            let eff = crate::tr_with("effort %{level}", &[("level", e)]);
+            agent_desc = format!("{agent_desc} \u{00b7} {eff}");
         }
 
         // `.dt { gap: 6px 12px; padding: 4px 8px 8px }`.
@@ -1083,7 +1111,17 @@ impl Desk {
                     .items_center()
                     .justify_between()
                     .gap(px(8.))
-                    .child(ui::mono(faces, wt_text).type_style(TypeStyle::Code01))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .font_family(faces.mono.clone())
+                            .type_style(TypeStyle::Code01)
+                            .child(
+                                Truncate::new("det-wt-name", wt_text.to_string())
+                                    .mode(TruncateMode::Middle),
+                            ),
+                    )
                     .when(removable, |d| {
                         d.child(
                             Button::new("remove-worktree", crate::tr("Remove"))

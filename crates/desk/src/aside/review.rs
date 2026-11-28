@@ -12,8 +12,8 @@
 
 use std::rc::Rc;
 
-use gpui::component::scroll::ScrollableElement as _;
-use gpui::{Context, Div, FontWeight, SharedString, div, prelude::*, px};
+use gpui::component::{WindowExt as _, scroll::ScrollableElement as _};
+use gpui::{Context, Div, FontWeight, SharedString, StyledText, div, prelude::*, px};
 use u0ui::{
     components::{
         Button, ButtonSize, ButtonVariant, Checkbox, MenuItem, ToggleGroup, ToggleGroupItem,
@@ -268,8 +268,8 @@ impl Desk {
                         CarbonIcon::Undo
                     })
                     .disabled(!can_act)
-                    .on_select(move |_, cx| {
-                        d_undo.update(cx, |this, cx| this.undo(i, cx));
+                    .on_select(move |window, cx| {
+                        d_undo.update(cx, |this, cx| this.ask_undo(i, window, cx));
                     }),
             );
         }
@@ -284,7 +284,7 @@ impl Desk {
         .variant(ButtonVariant::Ghost)
         .items(turn_items);
 
-        let d_close = desk;
+        let d_close = desk.clone();
         let close_btn = Button::new("rc-close", crate::tr("Close review (Esc)"))
             .variant(ButtonVariant::Ghost)
             .size(ButtonSize::Sm)
@@ -297,18 +297,40 @@ impl Desk {
                 });
             });
 
+        let d_back = desk.clone();
+        let back_btn = Button::new("rc-back", crate::tr("Back to thread"))
+            .variant(ButtonVariant::Ghost)
+            .size(ButtonSize::Sm)
+            .icon(CarbonIcon::ArrowLeft)
+            .on_click(move |_, _, cx| {
+                d_back.update(cx, |this, cx| {
+                    this.panes.whole = false;
+                    cx.notify();
+                });
+            });
+        let left = div()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .child(back_btn)
+            .child(crumbs);
+
         let right = div()
             .when_some(need_link, |d, link| d.child(link).child(vsep()))
             .when_some(others, |d, row| d.child(row).child(vsep()))
             .child(history_menu)
             .child(close_btn);
-        self.around_box(ui::title_bar(true), div().child(crumbs), right, cx)
+        self.around_box(ui::title_bar(true), left, right, cx)
     }
 
     /// 36px `.rc-bar`: inline `Select` (`Changes`), file count, `DiffStat` with bar,
     /// `Hide whitespace` `Checkbox`, and `Unified` / `Side by side` `ToggleGroup`.
     fn review_subbar(&self, faces: &Faces, s: &Session, cx: &mut Context<Self>) -> Div {
-        let files = files_of(s, &self.review.scope).unwrap_or_default();
+        let all_files = files_of(s, &self.review.scope).unwrap_or_default();
+        let files: Vec<_> = all_files
+            .iter()
+            .filter(|f| !(self.settings.hide_test_files && is_test(&f.path)))
+            .collect();
         let (added, gone) = files
             .iter()
             .fold((0usize, 0usize), |(a, g), f| (a + f.added, g + f.gone));
@@ -339,6 +361,7 @@ impl Desk {
         };
         let switcher = ToggleGroup::new("rc-diff-mode")
             .size(ToggleSize::Sm)
+            .fit_content(true)
             .value([mode_val])
             .item(ToggleGroupItem::new("unified").child(crate::tr("Unified")))
             .item(ToggleGroupItem::new("split").child(crate::tr("Side by side")))
@@ -380,13 +403,17 @@ impl Desk {
             })
             .child(div().flex_1())
             .child(div().flex_none().child(hide_ws))
-            .child(div().flex_none().w(px(208.)).child(switcher))
+            .child(div().flex_none().child(switcher))
     }
 
-    /// 360px left column: `Files` (`DiffFileTree`), `Commits on <branch>` (`CommitRow`),
+    /// 260px left column: `Files` (`DiffFileTree`), `Commits on <branch>` (`CommitRow`),
     /// and `Stashes` (`StashRow` + warning note).
     fn review_left_rail(&self, faces: &Faces, s: &Session, cx: &mut Context<Self>) -> Div {
-        let files = files_of(s, &self.review.scope).unwrap_or_default();
+        let all_files = files_of(s, &self.review.scope).unwrap_or_default();
+        let files: Vec<_> = all_files
+            .iter()
+            .filter(|f| !(self.settings.hide_test_files && is_test(&f.path)))
+            .collect();
         let viewed_count = files
             .iter()
             .filter(|f| s.git.viewed.contains(&f.path))
@@ -500,9 +527,77 @@ impl Desk {
                             this.git_action(GitAction::StashApply { index, pop: true }, cx);
                         });
                     })
-                    .on_drop(move |_, cx| {
-                        d_drop.update(cx, |this, cx| {
-                            this.git_action(GitAction::StashDrop(index), cx);
+                    .on_drop(move |window, cx| {
+                        let d_drop = d_drop.clone();
+                        let heading = crate::tr_with("Drop stash %{index}?", &[("index", &index)]);
+                        let body = crate::tr("The stashed changes will be removed for good.");
+                        window.open_dialog(cx, move |dialog, _, _| {
+                            let d_confirm = d_drop.clone();
+                            let heading = heading.clone();
+                            let body = body.clone();
+                            dialog
+                                .w(px(420.))
+                                .centered()
+                                .p_0()
+                                .rounded_none()
+                                .border_0()
+                                .bg(theme::role(ColorRole::Layer01))
+                                .close_button(false)
+                                .overlay_closable(true)
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(12.))
+                                        .p(px(16.))
+                                        .child(
+                                            div()
+                                                .type_style(TypeStyle::Heading03)
+                                                .text_color(theme::role(ColorRole::TextPrimary))
+                                                .child(heading),
+                                        )
+                                        .child(
+                                            div()
+                                                .type_style(TypeStyle::Body01)
+                                                .text_color(theme::role(ColorRole::TextSecondary))
+                                                .child(body),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .justify_end()
+                                                .gap(px(8.))
+                                                .pt(px(8.))
+                                                .child(
+                                                    Button::new(
+                                                        "stash-drop-cancel",
+                                                        crate::tr("Cancel"),
+                                                    )
+                                                    .variant(ButtonVariant::Secondary)
+                                                    .size(ButtonSize::Sm)
+                                                    .on_click(|_, window, cx| {
+                                                        window.close_dialog(cx);
+                                                    }),
+                                                )
+                                                .child(
+                                                    Button::new(
+                                                        "stash-drop-ok",
+                                                        crate::tr("Drop stash"),
+                                                    )
+                                                    .variant(ButtonVariant::Destructive)
+                                                    .size(ButtonSize::Sm)
+                                                    .on_click(move |_, window, cx| {
+                                                        window.close_dialog(cx);
+                                                        d_confirm.update(cx, |this, cx| {
+                                                            this.git_action(
+                                                                GitAction::StashDrop(index),
+                                                                cx,
+                                                            );
+                                                        });
+                                                    }),
+                                                ),
+                                        ),
+                                )
                         });
                     }),
                 );
@@ -513,9 +608,21 @@ impl Desk {
                         "Made on %{branch}. Apply and Pop change your %{n} uncommitted files.",
                         &[("branch", &first_stash.branch), ("n", &uncommitted_n)],
                     )
+                    .to_string()
                 } else {
                     crate::tr_with("Made on %{branch}.", &[("branch", &first_stash.branch)])
+                        .to_string()
                 };
+                let branch_hl = note_text.find(&first_stash.branch).map(|at| {
+                    (
+                        at..at + first_stash.branch.len(),
+                        gpui::HighlightStyle {
+                            color: Some(theme::role(ColorRole::TextPrimary)),
+                            font_weight: Some(FontWeight::SEMIBOLD),
+                            ..Default::default()
+                        },
+                    )
+                });
                 rail = rail.child(
                     div()
                         .flex()
@@ -530,11 +637,13 @@ impl Desk {
                                 .flex_none(),
                         )
                         .child(
-                            ui::text(faces, note_text)
+                            div()
+                                .font_family(faces.ui.clone())
                                 .flex_1()
                                 .min_w(px(0.))
                                 .type_style(TypeStyle::Label01)
-                                .text_color(theme::role(ColorRole::TextSecondary)),
+                                .text_color(theme::role(ColorRole::TextSecondary))
+                                .child(StyledText::new(note_text).with_highlights(branch_hl)),
                         ),
                 );
             }
@@ -544,7 +653,7 @@ impl Desk {
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(360.))
+            .w(px(260.))
             .h_full()
             .border_r_1()
             .border_color(theme::role(ColorRole::BorderSubtle01))

@@ -9,22 +9,25 @@ use std::borrow::Cow;
 use std::path::Path;
 
 use gpui::component::{
-    Sizable as _,
     diff::{
         Diff, DiffAnnotation, DiffChangeIndicator, DiffFile, DiffFileStatus as KitStatus,
-        DiffInlineUnit, DiffLinePosition, DiffMode, DiffSide, DiffSpanHighlight, DiffState,
+        DiffInlineUnit, DiffLinePosition, DiffMode, DiffSide, DiffState,
     },
-    input::Input,
     scroll::ScrollableElement as _,
 };
 use gpui::{AnyElement, Context, Div, SharedString, div, prelude::*, px};
 use u0ui::{
-    components::{AvatarColor, Badge, BadgeSize, BadgeVariant, Button, ButtonSize, ButtonVariant},
+    components::{
+        AvatarColor, Badge, BadgeSize, BadgeVariant, Button, ButtonSize, ButtonVariant, FieldSize,
+        Input as CarbonInput,
+    },
     icons::{CarbonIcon, Icon},
     t3::review::{
-        DiffFileHeader, DiffFileHeaderTexts, DiffFileTree, DiffStat, FileStatus, ReviewComment,
-        ReviewThreadCard, ReviewThreadTexts, TreeFile,
+        DiffFileHeader, DiffFileHeaderTexts, DiffFileTree, DiffHunk, DiffLine, DiffView,
+        FileStatus, LineKind, ReviewComment, ReviewThreadCard, ReviewThreadTexts, Segment,
+        TreeFile,
     },
+    theme::LayerLevel,
     tokens::{ColorRole, TypeStyle},
     typography::TypeStyled as _,
 };
@@ -35,7 +38,7 @@ use crate::{
     fonts::Faces,
     git::{self, FileDiff, Scope},
     session::{Item, Session, State},
-    theme, ui,
+    theme, ui, when,
 };
 
 /// How tall a line of an edit stands in the thread, and how many show
@@ -156,21 +159,137 @@ pub(super) fn is_test(path: &str) -> bool {
         || stem.ends_with("Tests")
 }
 
-/// Where `words` (in any case) are in `files`' lines, as gpui-kit's view
-/// reads them: each line's place and the byte span found, to light and step
-/// through.
-fn found(files: &[DiffFile], words: &str) -> Vec<(DiffLinePosition, std::ops::Range<usize>)> {
-    let needle = words.to_lowercase();
-    let mut hits = Vec::new();
-    for (at, text) in files.iter().flat_map(DiffFile::source_lines) {
-        let lower = text.to_lowercase();
-        if lower.len() == text.len() {
-            for (from, _) in lower.match_indices(&needle) {
-                hits.push((at.clone(), from..from + needle.len()));
+/// Parse `@@ -a[,b] +c[,d] @@` start line numbers `(old_start, new_start)`.
+fn parse_hunk_starts(header: &str) -> (u32, u32) {
+    let inner = header
+        .strip_prefix("@@ ")
+        .and_then(|s| s.split(" @@").next())
+        .unwrap_or_default();
+    let mut parts = inner.split_whitespace();
+    let old_start = parts
+        .next()
+        .and_then(|p| p.strip_prefix('-'))
+        .and_then(|p| p.split(',').next())
+        .and_then(|n| n.parse::<u32>().ok())
+        .unwrap_or(1);
+    let new_start = parts
+        .next()
+        .and_then(|p| p.strip_prefix('+'))
+        .and_then(|p| p.split(',').next())
+        .and_then(|n| n.parse::<u32>().ok())
+        .unwrap_or(1);
+    (old_start, new_start)
+}
+
+/// Split `old` and `new` into common prefix, changed middle (`Segment::Word`),
+/// and common suffix when `highlight_words` is active.
+fn word_segments(old: &str, new: &str) -> (Vec<Segment>, Vec<Segment>) {
+    let prefix = old
+        .char_indices()
+        .zip(new.chars())
+        .take_while(|((_, a), b)| a == b)
+        .map(|((i, a), _)| i + a.len_utf8())
+        .last()
+        .unwrap_or(0);
+    let old_tail = &old[prefix..];
+    let new_tail = &new[prefix..];
+    let suffix = old_tail
+        .chars()
+        .rev()
+        .zip(new_tail.chars().rev())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum::<usize>();
+    let old_mid_end = old.len().saturating_sub(suffix);
+    let new_mid_end = new.len().saturating_sub(suffix);
+    let build = |s: &str, mid_end: usize| {
+        let mut out = Vec::new();
+        if prefix > 0 {
+            out.push(Segment::Text(s[..prefix].to_owned().into()));
+        }
+        if mid_end > prefix {
+            out.push(Segment::Word(s[prefix..mid_end].to_owned().into()));
+        }
+        if mid_end < s.len() {
+            out.push(Segment::Text(s[mid_end..].to_owned().into()));
+        }
+        out
+    };
+    (build(old, old_mid_end), build(new, new_mid_end))
+}
+
+/// Parse a unified diff `patch` into `u0ui` [`DiffHunk`]s.
+pub(crate) fn parse_hunks(patch: &str, highlight_words: bool) -> Vec<DiffHunk> {
+    let mut hunks: Vec<DiffHunk> = Vec::new();
+    let mut old_ln = 1u32;
+    let mut new_ln = 1u32;
+    for raw in patch.lines() {
+        if raw.starts_with("@@ ") {
+            (old_ln, new_ln) = parse_hunk_starts(raw);
+            hunks.push(DiffHunk::new(raw.to_owned(), []));
+            continue;
+        }
+        let Some(hunk) = hunks.last_mut() else {
+            continue;
+        };
+        if let Some(code) = raw.strip_prefix('+') {
+            hunk.lines.push(DiffLine::added(new_ln, code.to_owned()));
+            new_ln += 1;
+        } else if let Some(code) = raw.strip_prefix('-') {
+            hunk.lines.push(DiffLine::removed(old_ln, code.to_owned()));
+            old_ln += 1;
+        } else if let Some(code) = raw.strip_prefix(' ') {
+            hunk.lines
+                .push(DiffLine::context(old_ln, new_ln, code.to_owned()));
+            old_ln += 1;
+            new_ln += 1;
+        }
+    }
+    if highlight_words {
+        for hunk in &mut hunks {
+            let mut i = 0;
+            while i < hunk.lines.len() {
+                if hunk.lines[i].kind != LineKind::Removed {
+                    i += 1;
+                    continue;
+                }
+                let del_start = i;
+                while i < hunk.lines.len() && hunk.lines[i].kind == LineKind::Removed {
+                    i += 1;
+                }
+                let del_end = i;
+                let add_start = i;
+                while i < hunk.lines.len() && hunk.lines[i].kind == LineKind::Added {
+                    i += 1;
+                }
+                let add_end = i;
+                if del_end - del_start == add_end - add_start && del_end > del_start {
+                    for k in 0..(del_end - del_start) {
+                        let old_s = match hunk.lines[del_start + k].code.first() {
+                            Some(Segment::Text(t)) => t.to_string(),
+                            _ => continue,
+                        };
+                        let new_s = match hunk.lines[add_start + k].code.first() {
+                            Some(Segment::Text(t)) => t.to_string(),
+                            _ => continue,
+                        };
+                        let (old_segs, new_segs) = word_segments(&old_s, &new_s);
+                        hunk.lines[del_start + k].code = old_segs;
+                        hunk.lines[add_start + k].code = new_segs;
+                    }
+                }
             }
         }
     }
-    hits
+    hunks
+}
+
+/// Extract the old path from a `rename from <path>` patch line, if present.
+pub(crate) fn renamed_from(patch: &str) -> Option<String> {
+    patch
+        .lines()
+        .find_map(|l| l.strip_prefix("rename from "))
+        .map(str::to_owned)
 }
 
 /// Build `TreeFile` entries for a diff file tree, honoring `hide_tests`.
@@ -239,38 +358,41 @@ impl Desk {
     /// Give the column's diff view the files the scope picks now, when they
     /// are not what it holds: drawn each frame, so set only on a change.
     pub(crate) fn sync_diff(&mut self, cx: &mut Context<Self>) {
-        let Some(s) = self.session() else { return };
-        let files = files_of(s, &self.review.scope).unwrap_or_default();
-        let shown: Vec<&FileDiff> = files
-            .iter()
-            .filter(|f| !(self.settings.hide_test_files && is_test(&f.path)))
-            .collect();
-        let held = (
-            s.key,
-            self.review.scope.clone(),
-            shown.len(),
-            shown.iter().map(|f| f.patch.len()).sum::<usize>(),
-        );
-        let mode = if self.settings.side_by_side {
-            DiffMode::Split
-        } else {
-            DiffMode::Unified
-        };
-        let state = self.review.diff.clone();
-        if self.review.shown.as_ref() != Some(&held) {
-            let parsed = parsed(&shown);
+        let Some((key, held, parsed, large)) = self.session().map(|s| {
+            let files = files_of(s, &self.review.scope).unwrap_or_default();
+            let shown: Vec<&FileDiff> = files
+                .iter()
+                .filter(|f| !(self.settings.hide_test_files && is_test(&f.path)))
+                .collect();
+            let held = (
+                s.key,
+                self.review.scope.clone(),
+                shown.len(),
+                shown.iter().map(|f| f.patch.len()).sum::<usize>(),
+            );
+            let parsed = (self.review.shown.as_ref() != Some(&held)).then(|| parsed(&shown));
             let folded = self.settings.diff_folded;
             let large: Vec<SharedString> = (shown.iter())
                 .filter(|_| !folded && self.settings.collapse_large_diffs)
                 .filter(|f| f.added + f.gone > LARGE)
                 .map(|f| f.path.clone().into())
                 .collect();
-            let words = self.review.find.read(cx).value().to_string();
-            self.review.hits = if words.trim().is_empty() {
-                Vec::new()
-            } else {
-                found(&parsed, &words)
-            };
+            (s.key, held, parsed, large)
+        }) else {
+            return;
+        };
+        if self.review.folded_scope.as_ref() != Some(&(key, self.review.scope.clone())) {
+            self.review.folded_files.clear();
+            self.review.folded_scope = Some((key, self.review.scope.clone()));
+        }
+        let mode = if self.settings.side_by_side {
+            DiffMode::Split
+        } else {
+            DiffMode::Unified
+        };
+        let state = self.review.diff.clone();
+        if let Some(parsed) = parsed {
+            let folded = self.settings.diff_folded;
             state.update(cx, |st, cx| {
                 st.set_files(parsed, cx);
                 st.set_all_files_collapsed(folded, cx);
@@ -279,6 +401,9 @@ impl Desk {
             self.review.shown = Some(held);
         }
         let reveal = self.review.reveal.take();
+        if let Some(ref path) = reveal {
+            self.review.folded_files.insert(path.clone(), false);
+        }
         let unit = inline_unit(&self.settings);
         state.update(cx, |st, cx| {
             st.set_mode(mode, cx);
@@ -314,34 +439,17 @@ impl Desk {
         true
     }
 
-    /// Recompute diff search matches over the parsed files already held.
-    pub(crate) fn find_in_diff(&mut self, cx: &mut Context<Self>) {
-        let words = self.review.find.read(cx).value().to_string();
-        self.review.hits = if words.trim().is_empty() {
-            Vec::new()
-        } else {
-            found(self.review.diff.read(cx).files(), &words)
-        };
-        self.review.hit = 0;
-        cx.notify();
-    }
-
-    /// Bring the `by`th next found line into view, its file opened.
-    pub(crate) fn step_hit(&mut self, by: isize, cx: &mut Context<Self>) {
-        let n = self.review.hits.len();
-        if n == 0 {
-            return;
-        }
-        let at = (self.review.hit.cast_signed() + by)
-            .rem_euclid(n.cast_signed())
-            .cast_unsigned();
-        self.review.hit = at;
-        let (place, _) = self.review.hits[at].clone();
-        self.review.diff.update(cx, |st, cx| {
-            st.set_file_collapsed(place.path(), false, cx);
-            st.scroll_to_line(place, cx);
-        });
-        cx.notify();
+    /// Whether `f` is currently folded in the diff view.
+    fn is_file_folded(&self, s: &Session, f: &FileDiff) -> bool {
+        self.review
+            .folded_files
+            .get(&f.path)
+            .copied()
+            .unwrap_or_else(|| {
+                self.settings.diff_folded
+                    || (self.settings.collapse_large_diffs && f.added + f.gone > LARGE)
+                    || s.git.viewed.contains(&f.path)
+            })
     }
 
     /// The Diff tab.
@@ -352,9 +460,6 @@ impl Desk {
             Scope::Branch | Scope::Commit(_) | Scope::Uncommitted
         ) && files.is_none();
         let files = files.unwrap_or_default();
-        let (added, gone) = files
-            .iter()
-            .fold((0, 0), |(a, g), f| (a + f.added, g + f.gone));
         let tests = files.iter().filter(|f| is_test(&f.path)).count();
         let shown = files.len()
             - if self.settings.hide_test_files {
@@ -364,163 +469,19 @@ impl Desk {
             };
         let head = self.diff_bar(faces, s, cx);
 
-        let tool = |id: &'static str, icon: &'static str, tip: &'static str, on: bool| {
-            ui::icon_button(id, icon, crate::tr(tip))
-                .size(px(26.))
-                .when(on, |b| b.text_color(theme::role(ColorRole::TextPrimary)))
-        };
-        let folded = self
-            .review
-            .diff
-            .read(cx)
-            .files()
-            .iter()
-            .all(|f| self.review.diff.read(cx).is_file_collapsed(f.path()));
-        let key = s.key;
-        let tools = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(2.))
-            .h(px(32.))
-            .px(px(8.))
-            .border_b_1()
-            .border_color(theme::role(ColorRole::BorderSubtle01))
-            .child(
-                tool("diff-tree", "list", "File tree", self.review.tree_open).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.review.tree_open = !this.review.tree_open;
-                        cx.notify();
-                    }),
-                ),
-            )
-            .child(
-                tool(
-                    "diff-fold",
-                    if folded {
-                        "chevron-down"
-                    } else {
-                        "chevron-right"
-                    },
-                    if folded {
-                        "Expand all files"
-                    } else {
-                        "Collapse all files"
-                    },
-                    false,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.review
-                        .diff
-                        .update(cx, |st, cx| st.set_all_files_collapsed(!folded, cx));
-                })),
-            )
-            .child(
-                tool(
-                    "diff-wrap",
-                    "arrow-right",
-                    "Wrap long lines",
-                    self.settings.diff_wrap,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.settings.diff_wrap = !this.settings.diff_wrap;
-                    this.save_settings();
-                    cx.notify();
-                })),
-            )
-            .child(
-                tool(
-                    "diff-spacing",
-                    "minus",
-                    "Leave out changes only in spacing",
-                    self.settings.no_spacing,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.settings.no_spacing = !this.settings.no_spacing;
-                    this.save_settings();
-                    this.refresh_diffs(key);
-                    cx.notify();
-                })),
-            )
-            .when(tests > 0, |d| {
-                d.child(
-                    tool(
-                        "diff-tests",
-                        "file",
-                        "Hide test files",
-                        self.settings.hide_test_files,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.settings.hide_test_files = !this.settings.hide_test_files;
-                        this.save_settings();
-                        cx.notify();
-                    })),
-                )
-            })
-            .child(
-                tool(
-                    "diff-find",
-                    "search",
-                    "Find in the diff",
-                    self.review.finding,
-                )
-                .on_click(cx.listener(|this, _, window, cx| this.toggle_diff_find(window, cx))),
-            )
-            .child(div().flex_1())
-            .when(!files.is_empty(), |d| {
-                d.child(div().pr(px(4.)).child(DiffStat::new(added, gone)))
-            })
-            .child(
-                tool("diff-refresh", "retry", "Read the changes again", false).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        this.refresh_diffs(key);
-                        this.refresh_git(key);
-                        cx.notify();
-                    }),
-                ),
-            );
-        let find = self.review.finding.then(|| {
-            let n = self.review.hits.len();
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(6.))
-                .px(px(10.))
-                .py(px(6.))
-                .border_b_1()
-                .border_color(theme::role(ColorRole::BorderSubtle01))
-                .child(div().flex_1().child(Input::new(&self.review.find).small()))
-                .child(fine(
-                    faces,
-                    match n {
-                        0 => crate::tr("none"),
-                        n => crate::tr_with(
-                            "%{hit} of %{n}",
-                            &[("hit", &(self.review.hit + 1)), ("n", &n)],
-                        ),
-                    },
-                ))
-                .child(
-                    ui::icon_button("hit-up", "arrow-up", crate::tr("The one before"))
-                        .size(px(22.))
-                        .on_click(cx.listener(|this, _, _, cx| this.step_hit(-1, cx))),
-                )
-                .child(
-                    ui::icon_button("hit-down", "arrow-down", crate::tr("The next"))
-                        .size(px(22.))
-                        .on_click(cx.listener(|this, _, _, cx| this.step_hit(1, cx))),
-                )
-        });
         let body = if reading {
             div()
                 .flex_1()
                 .px(px(16.))
+                .border_t_1()
+                .border_color(theme::role(ColorRole::BorderSubtle01))
                 .child(empty(crate::tr("Reading git…")))
         } else if shown == 0 {
             div()
                 .flex_1()
                 .px(px(16.))
+                .border_t_1()
+                .border_color(theme::role(ColorRole::BorderSubtle01))
                 .child(empty(if s.git_dir().is_some() {
                     crate::tr("Nothing changed here.")
                 } else {
@@ -528,17 +489,12 @@ impl Desk {
                 }))
         } else {
             div()
-                .flex()
                 .flex_1()
+                .min_w(px(0.))
                 .min_h(px(0.))
-                .when(self.review.tree_open, |d| d.child(self.diff_tree(s, cx)))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .h_full()
-                        .child(self.diff_view(s, cx)),
-                )
+                .border_t_1()
+                .border_color(theme::role(ColorRole::BorderSubtle01))
+                .child(self.diff_view(s, cx))
         };
         div()
             .flex()
@@ -546,8 +502,6 @@ impl Desk {
             .flex_1()
             .min_h(px(0.))
             .child(head)
-            .child(tools)
-            .children(find)
             .children(self.pending_strip(faces, s, cx))
             .child(body)
             .children(self.diff_foot(faces, s, cx))
@@ -645,6 +599,7 @@ impl Desk {
                 let path_str = path.to_string();
                 desk.update(cx, |this, cx| {
                     this.review.selected_file = Some(path_str.clone());
+                    this.review.folded_files.insert(path_str.clone(), false);
                     cx.notify();
                 });
                 diff_state.update(cx, |st, cx| {
@@ -654,25 +609,234 @@ impl Desk {
             })
     }
 
-    /// The tree of the files shown: a click brings one into view.
-    fn diff_tree(&self, s: &Session, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id("diff-tree-scroll")
-            .flex_none()
-            .w(px(180.))
-            .h_full()
-            .border_r_1()
-            .border_color(theme::role(ColorRole::BorderSubtle01))
-            .child(self.diff_file_tree("diff-file-tree", s, cx))
-            .overflow_y_scrollbar()
+    /// Render a draft comment input box or a saved `ReviewThreadCard`.
+    fn comment_card(
+        &self,
+        path: &Path,
+        line: usize,
+        said: &str,
+        at: std::time::SystemTime,
+        cx: &Context<Self>,
+    ) -> ReviewThreadCard {
+        let desk = cx.entity();
+        let (d_edit, d_del) = (desk.clone(), desk);
+        let edit_path = path.to_path_buf();
+        let del_path = path.to_path_buf();
+        let clock = when::clock(at, self.settings.twelve);
+        let you = ReviewComment::new(crate::tr("You"), clock, said.to_owned())
+            .note(crate::tr_with("on line %{n}", &[("n", &line)]))
+            .icon(CarbonIcon::User)
+            .color(AvatarColor::Gray);
+        ReviewThreadCard::new(SharedString::from(format!(
+            "comment-{}-{line}",
+            path.display()
+        )))
+        .draft(true)
+        .in_diff(true)
+        .comments([you])
+        .texts(ReviewThreadTexts {
+            pending: crate::tr("Pending"),
+            not_sent: crate::tr("Not sent yet"),
+            edit: crate::tr("Edit"),
+            delete: crate::tr("Delete"),
+            ..ReviewThreadTexts::default()
+        })
+        .on_edit(move |window, cx| {
+            let p = edit_path.clone();
+            d_edit.update(cx, |d, cx| d.begin_comment(p, line, window, cx));
+        })
+        .on_delete(move |_, cx| {
+            let p = del_path.clone();
+            d_del.update(cx, |d, cx| d.drop_comment(&p, line, cx));
+        })
     }
 
-    /// gpui-kit's view of the files, with Carbon `.t3-rthread--pending` inline
-    /// review comment cards and `Viewed` / stage file header controls.
-    pub(super) fn diff_view(&self, s: &Session, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Render the `Field02` draft input card with Save & Cancel.
+    fn draft_comment_box(&self, id: SharedString, cx: &Context<Self>) -> Div {
+        let desk_save = cx.entity();
+        let desk_cancel = cx.entity();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .p(px(12.))
+            .bg(theme::role(ColorRole::Layer02))
+            .border_1()
+            .border_color(theme::role(ColorRole::BorderSubtle01))
+            .child(
+                CarbonInput::new(id, &self.review.comment)
+                    .placeholder(crate::tr("What of this line?"))
+                    .size(FieldSize::Sm)
+                    .layer(LayerLevel::Two),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .child(
+                        Button::new("draft-comment-cancel", crate::tr("Cancel"))
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Sm)
+                            .on_click(move |_, window, cx| {
+                                desk_cancel.update(cx, |d, cx| d.cancel_comment(window, cx));
+                            }),
+                    )
+                    .child(
+                        Button::new("draft-comment-save", crate::tr("Save"))
+                            .variant(ButtonVariant::Primary)
+                            .size(ButtonSize::Sm)
+                            .on_click(move |_, window, cx| {
+                                desk_save.update(cx, |d, cx| d.save_comment(window, cx));
+                            }),
+                    ),
+            )
+    }
+
+    /// The diff view: Carbon `DiffFileHeader` + `DiffView` (unified, in the
+    /// narrow column and `ReviewCommit`'s Unified mode), or `gpui-kit`'s
+    /// side-by-side split view when `ReviewCommit` selects Side by side.
+    pub(super) fn diff_view(&self, s: &Session, cx: &mut Context<Self>) -> AnyElement {
+        if self.panes.whole && self.settings.side_by_side {
+            return self.split_diff_view(s, cx).into_any_element();
+        }
+        let whole = self.panes.whole;
+        let files = files_of(s, &self.review.scope).unwrap_or_default();
+        let shown: Vec<&FileDiff> = files
+            .iter()
+            .filter(|f| !(self.settings.hide_test_files && is_test(&f.path)))
+            .collect();
+        let key = s.key;
+        let desk = cx.entity();
+        let mut list = div()
+            .id("diff-unified-scroll")
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(theme::role(ColorRole::Background))
+            .overflow_y_scrollbar();
+
+        for (fix, f) in shown.into_iter().enumerate() {
+            let path = f.path.clone();
+            let path_buf = std::path::PathBuf::from(&path);
+            let folded = self.is_file_folded(s, f);
+            let file_comments: Vec<(usize, &str, std::time::SystemTime)> = self
+                .review
+                .comments
+                .iter()
+                .filter(|c| c.0 == path_buf)
+                .map(|c| {
+                    let at = self
+                        .review
+                        .comment_times
+                        .get(&(c.0.clone(), c.1))
+                        .copied()
+                        .unwrap_or_else(std::time::SystemTime::now);
+                    (c.1, c.2.as_str(), at)
+                })
+                .collect();
+            let (d_toggle, d_viewed) = (desk.clone(), desk.clone());
+            let t_path = path.clone();
+            let v_path = path.clone();
+            let mut header = DiffFileHeader::new(
+                SharedString::from(format!("dfh-{fix}-{path}")),
+                path.clone(),
+            )
+            .bar(whole)
+            .status(file_status_of(f))
+            .stat(f.added, f.gone)
+            .collapsed(folded)
+            .comments(file_comments.len())
+            .viewed(s.git.viewed.contains(&path))
+            .texts(DiffFileHeaderTexts {
+                collapse: crate::tr("Collapse file"),
+                expand: crate::tr("Expand file"),
+                copy: crate::tr("Copy path"),
+                copied: crate::tr("Copied!"),
+                viewed: crate::tr("Viewed"),
+            })
+            .on_toggle(move |_, cx| {
+                let p = t_path.clone();
+                d_toggle.update(cx, |d, cx| {
+                    d.review.folded_files.insert(p, !folded);
+                    cx.notify();
+                });
+            })
+            .on_viewed(move |next, _, cx| {
+                let p = v_path.clone();
+                d_viewed.update(cx, |d, cx| {
+                    if let Some(s) = d.sessions.at_mut(key) {
+                        if next {
+                            s.git.viewed.insert(p.clone());
+                        } else {
+                            s.git.viewed.remove(&p);
+                        }
+                    }
+                    d.review.folded_files.insert(p, next);
+                    cx.notify();
+                });
+            });
+            if let Some(old) = renamed_from(&f.patch) {
+                header = header.renamed_from(old);
+            }
+            list = list.child(header);
+            if folded {
+                continue;
+            }
+            let hunks = parse_hunks(&f.patch, self.settings.highlight_words);
+            let line_numbers: Vec<Vec<usize>> = hunks
+                .iter()
+                .map(|h| {
+                    h.lines
+                        .iter()
+                        .map(|l| l.new.or(l.old).unwrap_or(0) as usize)
+                        .collect()
+                })
+                .collect();
+            let mut view = DiffView::new(SharedString::from(format!("dfv-{fix}-{path}")))
+                .comment_label(crate::tr("Comment on this line"));
+            for (hi, lines) in line_numbers.iter().enumerate() {
+                for (li, &line_no) in lines.iter().enumerate() {
+                    if self.review.commenting.as_ref() == Some(&(path_buf.clone(), line_no)) {
+                        view = view.annotation(
+                            hi,
+                            li,
+                            self.draft_comment_box(
+                                SharedString::from(format!("draft-{fix}-{hi}-{li}")),
+                                cx,
+                            ),
+                        );
+                    } else if let Some((_, said, at)) =
+                        file_comments.iter().find(|(ln, _, _)| *ln == line_no)
+                    {
+                        view = view.annotation(
+                            hi,
+                            li,
+                            self.comment_card(&path_buf, line_no, said, *at, cx),
+                        );
+                    }
+                }
+            }
+            let d_comment = desk.clone();
+            let c_path = path_buf;
+            view = view.hunks(hunks).on_comment(move |hi, li, window, cx| {
+                if let Some(&line_no) = line_numbers.get(hi).and_then(|v| v.get(li)) {
+                    let p = c_path.clone();
+                    d_comment.update(cx, |d, cx| d.begin_comment(p, line_no, window, cx));
+                }
+            });
+            list = list.child(view);
+        }
+
+        list.into_any_element()
+    }
+
+    /// `gpui-kit`'s side-by-side split view for `ReviewCommit`'s `Side by side` mode.
+    fn split_diff_view(&self, s: &Session, cx: &mut Context<Self>) -> impl IntoElement {
         let desk = cx.entity();
         let commenting = self.review.commenting.clone();
         let comments = self.review.comments.clone();
+        let comment_times = self.review.comment_times.clone();
         let mut notes: Vec<DiffAnnotation> = comments
             .iter()
             .map(|(path, line, _)| {
@@ -690,12 +854,8 @@ impl Desk {
                 DiffLinePosition::new(path, DiffSide::Modified, *line),
             ));
         }
-        let lit = self
-            .review
-            .hits
-            .iter()
-            .map(|(place, span)| DiffSpanHighlight::new(place.clone(), span.clone()));
         let input = self.review.comment.clone();
+        let twelve = self.settings.twelve;
         let (viewed_set, whole) = (s.git.viewed.clone(), self.panes.whole);
         let said_paths: Vec<String> = (self.review.comments.iter())
             .map(|c| c.0.display().to_string())
@@ -705,8 +865,7 @@ impl Desk {
         Diff::new(&self.review.diff)
             .size_full()
             .soft_wrap(self.settings.diff_wrap)
-            .change_indicator(DiffChangeIndicator::Bars)
-            .span_highlights(lit)
+            .change_indicator(DiffChangeIndicator::None)
             .annotations(notes)
             .render_annotation({
                 let desk = desk.clone();
@@ -715,8 +874,6 @@ impl Desk {
                         return div().into_any_element();
                     };
                     let (path, line) = (std::path::PathBuf::from(at.path().as_ref()), at.line());
-                    // `.rc-thread-wrap` (12 24 16 116) in the window; `12 16 16`
-                    // on `background` in the column (`Main`).
                     let wrap = div()
                         .pt(px(12.))
                         .pb(px(16.))
@@ -724,17 +881,67 @@ impl Desk {
                         .pr(px(if whole { 24. } else { 16. }))
                         .bg(theme::role(ColorRole::Background));
                     if *note.id() == gpui::ElementId::from("saying") {
-                        return wrap.child(Input::new(&input).small()).into_any_element();
+                        let (d_save, d_cancel) = (desk.clone(), desk.clone());
+                        return wrap
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(8.))
+                                    .p(px(12.))
+                                    .bg(theme::role(ColorRole::Layer02))
+                                    .border_1()
+                                    .border_color(theme::role(ColorRole::BorderSubtle01))
+                                    .child(
+                                        CarbonInput::new("split-draft-comment", &input)
+                                            .placeholder(crate::tr("What of this line?"))
+                                            .size(FieldSize::Sm)
+                                            .layer(LayerLevel::Two),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .justify_end()
+                                            .gap(px(8.))
+                                            .child(
+                                                Button::new(
+                                                    "split-draft-cancel",
+                                                    crate::tr("Cancel"),
+                                                )
+                                                .variant(ButtonVariant::Ghost)
+                                                .size(ButtonSize::Sm)
+                                                .on_click(move |_, window, cx| {
+                                                    d_cancel.update(cx, |d, cx| {
+                                                        d.cancel_comment(window, cx);
+                                                    });
+                                                }),
+                                            )
+                                            .child(
+                                                Button::new("split-draft-save", crate::tr("Save"))
+                                                    .variant(ButtonVariant::Primary)
+                                                    .size(ButtonSize::Sm)
+                                                    .on_click(move |_, window, cx| {
+                                                        d_save.update(cx, |d, cx| {
+                                                            d.save_comment(window, cx);
+                                                        });
+                                                    }),
+                                            ),
+                                    ),
+                            )
+                            .into_any_element();
                     }
                     let said = comments
                         .iter()
                         .find(|c| c.0 == path && c.1 == line)
                         .map(|c| c.2.clone())
                         .unwrap_or_default();
+                    let at = comment_times
+                        .get(&(path.clone(), line))
+                        .copied()
+                        .unwrap_or_else(std::time::SystemTime::now);
                     let (d_edit, d_del) = (desk.clone(), desk.clone());
                     let edit_path = path.clone();
-                    // A comment keeps no time: the head says who and where.
-                    let you = ReviewComment::new(crate::tr("You"), "", said)
+                    let you = ReviewComment::new(crate::tr("You"), when::clock(at, twelve), said)
                         .note(crate::tr_with("on line %{n}", &[("n", &line)]))
                         .icon(CarbonIcon::User)
                         .color(AvatarColor::Gray);
@@ -783,8 +990,6 @@ impl Desk {
                     let folded = diff_state.read(cx).is_file_collapsed(file.path());
                     let (desk, diff_state) = (desk.clone(), diff_state.clone());
                     let vpath = path.clone();
-                    // The column hides the stat's bar (`.t3-dfh .t3-diffstat-bar`);
-                    // a file viewed folds.
                     DiffFileHeader::new(SharedString::from(format!("head-{path}")), path.clone())
                         .bare(true)
                         .bar(whole)
@@ -801,7 +1006,6 @@ impl Desk {
                             DiffFileHeader::renamed_from,
                         )
                         .texts(DiffFileHeaderTexts {
-                            // Bare: the toggle is gpui-kit's, so its names are unused.
                             copy: crate::tr("Copy path"),
                             copied: crate::tr("Copied!"),
                             viewed: crate::tr("Viewed"),
@@ -889,7 +1093,7 @@ impl Desk {
                 None,
                 if self.settings_on(s.host).settle_merged {
                     crate::tr(
-                        "The thread settles on its own. Its worktree stays until you archive it.",
+                        "The thread settles on its own (Threads › Auto-settle merged threads). Its worktree stays until you archive it.",
                     )
                 } else {
                     crate::tr("Its worktree stays until you archive it.")
@@ -919,7 +1123,7 @@ impl Desk {
                         .type_style(TypeStyle::Body01)
                         .text_color(theme::role(ColorRole::TextPrimary)),
                 );
-            let (d_priv, d_pub, d_close) = (desk.clone(), desk.clone(), desk.clone());
+            let (d_priv, d_pub) = (desk.clone(), desk.clone());
             let acts = div()
                 .flex()
                 .flex_wrap()
@@ -944,40 +1148,36 @@ impl Desk {
                             });
                         }),
                 );
-            let close = Button::new("pub-close", crate::tr("Close"))
-                .variant(ButtonVariant::Ghost)
-                .size(ButtonSize::Sm)
-                .icon(CarbonIcon::Close)
-                .icon_only(true)
-                .on_click(move |_, _, cx| {
-                    d_close.update(cx, |this, cx| {
-                        this.set_prefs(&place, cx, |p| p.closed.publish = true);
-                    });
-                });
-            cards.push(
-                ft_card(
-                    faces,
-                    crate::tr_with(
-                        "No remote yet \u{00b7} %{project}",
-                        &[("project", &project)],
-                    ),
-                    line,
-                    Some(acts),
-                    crate::tr(
-                        "A new GitHub repository under your gh login, pushed. Offered where gh is installed.",
-                    ),
-                )
-                .relative()
-                .child(div().absolute().top(px(4.)).right(px(4.)).child(close)),
-            );
+            cards.push(ft_card(
+                faces,
+                crate::tr_with(
+                    "No remote yet \u{00b7} %{project}",
+                    &[("project", &project)],
+                ),
+                line,
+                Some(acts),
+                crate::tr(
+                    "A new GitHub repository under your gh login, pushed. Offered where gh is installed.",
+                ),
+            ));
         } else if has_repo && s.git.pr.is_none() && (!clean || ahead > 0) {
             let branch = s.branch.as_deref().unwrap_or("HEAD");
+            let files_word = if file_count == 1 {
+                crate::tr("1 file")
+            } else {
+                crate::tr_with("%{n} files", &[("n", &file_count)])
+            };
+            let ahead_word = if ahead == 1 {
+                crate::tr("1 commit ahead")
+            } else {
+                crate::tr_with("%{n} commits ahead", &[("n", &ahead)])
+            };
             let summary = crate::tr_with(
-                "%{branch} \u{00b7} %{files} files, %{ahead} commits ahead",
+                "%{branch} \u{00b7} %{files}, %{ahead}",
                 &[
                     ("branch", &branch),
-                    ("files", &file_count),
-                    ("ahead", &ahead),
+                    ("files", &files_word),
+                    ("ahead", &ahead_word),
                 ],
             );
             let line = div()
@@ -995,40 +1195,42 @@ impl Desk {
                         .text_color(theme::role(ColorRole::TextPrimary)),
                 );
             let (d_commit, d_pr, key) = (desk.clone(), desk.clone(), s.key);
-            let acts = div()
-                .flex()
-                .flex_wrap()
-                .gap(px(8.))
-                .child(
-                    Button::new("commit", crate::tr("Commit…"))
-                        .variant(ButtonVariant::Tertiary)
-                        .size(ButtonSize::Sm)
-                        .disabled(clean || !idle)
-                        .on_click(move |_, window, cx| {
-                            d_commit.update(cx, |this, cx| this.toggle_commit(window, cx));
-                        }),
-                )
-                // A pull request needs a remote to push to.
-                .when(origin, |acts| {
-                    acts.child(
-                        Button::new("create-pr-ft", crate::tr("Create PR"))
-                            .variant(ButtonVariant::Primary)
+            let acts = (!self.review.committing).then(|| {
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .child(
+                        Button::new("commit", crate::tr("Commit…"))
+                            .variant(ButtonVariant::Tertiary)
                             .size(ButtonSize::Sm)
-                            .icon(CarbonIcon::PullRequest)
-                            .disabled(!idle)
-                            .on_click(move |_, _, cx| {
-                                d_pr.update(cx, |this, cx| this.ask_pr(key, cx));
+                            .disabled(clean || !idle)
+                            .on_click(move |_, window, cx| {
+                                d_commit.update(cx, |this, cx| this.toggle_commit(window, cx));
                             }),
                     )
-                });
+                    // A pull request needs a remote to push to.
+                    .when(origin, |acts| {
+                        acts.child(
+                            Button::new("create-pr-ft", crate::tr("Create PR"))
+                                .variant(ButtonVariant::Primary)
+                                .size(ButtonSize::Sm)
+                                .icon(CarbonIcon::PullRequest)
+                                .disabled(!idle)
+                                .on_click(move |_, _, cx| {
+                                    d_pr.update(cx, |this, cx| this.ask_pr(key, cx));
+                                }),
+                        )
+                    })
+            });
             cards.push(ft_card(
                 faces,
                 crate::tr("On its own branch, no pull request yet"),
                 line,
-                Some(acts),
+                acts,
                 if origin {
                     crate::tr(
-                        "Create PR has the writer write the title and description, then commits, pushes and opens it.",
+                        "Create PR has the writer write the title and description, then commits, pushes and opens it with gh pr create.",
                     )
                 } else {
                     crate::tr("It has no remote: a commit stays here, and a pull request waits for one.")
@@ -1104,28 +1306,13 @@ impl Desk {
                 .flex_col()
                 .flex_none()
                 .gap(px(12.))
-                .p(px(8.))
+                .px(px(8.))
+                .pt(px(8.))
+                .pb(px(16.))
                 .border_t_1()
                 .border_color(theme::role(ColorRole::BorderSubtle01))
                 .children(cards),
         )
-    }
-
-    /// Open or close the line to find words in the diff with.
-    pub fn toggle_diff_find(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
-        self.review.finding = !self.review.finding;
-        if self.review.finding {
-            window.focus(
-                &gpui::Focusable::focus_handle(self.review.find.read(cx), cx),
-                cx,
-            );
-        } else {
-            self.review
-                .find
-                .update(cx, |i, cx| i.set_value("", window, cx));
-            self.find_in_diff(cx);
-        }
-        cx.notify();
     }
 
     /// An edit in the thread, `key` naming its card: gpui-kit's view of it,
@@ -1180,16 +1367,20 @@ mod tests {
     }
 
     #[test]
-    fn words_are_found_on_the_side_and_line_they_are_on() {
-        let patch = "--- a/a.rs\n+++ b/a.rs\n@@ -10,2 +10,2 @@\n keep Foo\n-old foo\n+new FOO\n";
-        let at = |side, line| DiffLinePosition::new("a.rs", side, line);
+    fn hunks_and_word_segments_parse_from_unified_patch() {
+        let patch = "--- a/a.rs\n+++ b/a.rs\n@@ -10,2 +10,2 @@\n keep Foo\n-old foo\n+new foo\n";
+        let hunks = parse_hunks(patch, true);
+        assert_eq!(hunks.len(), 1);
+        assert_eq!(hunks[0].lines.len(), 3);
+        assert_eq!(hunks[0].lines[0].old, Some(10));
+        assert_eq!(hunks[0].lines[1].kind, LineKind::Removed);
         assert_eq!(
-            found(&DiffFile::parse(patch).unwrap(), "foo"),
-            [
-                (at(DiffSide::Modified, 10), 5..8),
-                (at(DiffSide::Original, 11), 4..7),
-                (at(DiffSide::Modified, 11), 4..7),
-            ]
+            hunks[0].lines[1].code,
+            vec![Segment::Word("old".into()), Segment::Text(" foo".into()),]
+        );
+        assert_eq!(
+            hunks[0].lines[2].code,
+            vec![Segment::Word("new".into()), Segment::Text(" foo".into()),]
         );
     }
 
@@ -1202,8 +1393,13 @@ mod tests {
         assert_eq!(read.len(), 1);
         assert_eq!(read[0].path().as_ref(), "src/a.rs");
         assert_eq!((read[0].additions(), read[0].deletions()), (1, 1));
-        let at = DiffLinePosition::new("src/a.rs", DiffSide::Modified, 11);
-        assert!(found(&read, "2").contains(&(at, 4..5)));
+        let hunks = parse_hunks(&file.patch, false);
+        assert_eq!(hunks.len(), 1);
+        assert!(hunks[0].lines.iter().any(|l| {
+            l.kind == LineKind::Added
+                && l.new == Some(11)
+                && l.code == vec![Segment::Text("    2".into())]
+        }));
     }
 
     #[test]
