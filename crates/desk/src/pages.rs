@@ -26,6 +26,7 @@ mod theme_library;
 mod updates;
 mod usage;
 mod voice;
+mod worktrees;
 mod writing;
 
 pub(crate) use diagnostics::process_tree;
@@ -55,6 +56,8 @@ pub struct Pages {
     pub prefix: Entity<InputState>,
     /// The first port of this Mac a dev server on another is brought to.
     pub forward_port: Entity<InputState>,
+    /// The untracked files copied into a new worktree, as you write them.
+    pub copy_untracked: Entity<InputState>,
     /// Your snooze presets as you write them, commas between.
     pub snoozes: Entity<InputState>,
     /// Settings › Keybindings: what is looked for among the actions, which
@@ -200,6 +203,22 @@ impl Pages {
             }
         })
         .detach();
+        let copy_untracked = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(".env")
+                .default_value(settings.copy_untracked.clone())
+        });
+        cx.subscribe(&copy_untracked, |this, input, e: &InputEvent, cx| {
+            if let InputEvent::Change = e {
+                input
+                    .read(cx)
+                    .value()
+                    .trim()
+                    .clone_into(&mut this.settings.copy_untracked);
+                this.save_settings();
+            }
+        })
+        .detach();
         let snoozes = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(crate::tr("1h, tomorrow"))
@@ -240,6 +259,7 @@ impl Pages {
             settings_search,
             agent_search,
             prefix,
+            copy_untracked,
             snoozes,
             forward_port,
             keys_search,

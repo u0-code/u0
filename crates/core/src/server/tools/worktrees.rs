@@ -9,7 +9,7 @@ use rmcp::{handler::server::wrapper::Parameters, schemars, tool, tool_router};
 use serde::{Deserialize, Serialize};
 
 use super::{Tools, off, said};
-use crate::{git, proto::Event, settings::Settings};
+use crate::{git, settings::Settings};
 
 #[derive(Deserialize, schemars::JsonSchema)]
 struct ListWorktrees {
@@ -52,9 +52,9 @@ impl Tools {
         said(&found)
     }
 
-    /// Make a worktree of a project, on a branch of its own from the
-    /// remote's default branch, as a new thread's is: its path and
-    /// branch. You are asked first.
+    /// Make a worktree of a project, on a branch of its own, as a new
+    /// thread's is (Settings › Worktrees): its path and branch. You are
+    /// asked first.
     #[tool]
     async fn make_worktree(
         &self,
@@ -64,18 +64,9 @@ impl Tools {
         let title = format!("Make a worktree for “{}”", ask.about);
         self.allowed("make_worktree", title, &ask).await?;
         let home = self.shared.home.clone();
-        let made = off(move || {
-            let settings = Settings::load(&home).0;
-            let under = settings.worktree_folders(&home).remove(0);
-            let submodules = settings.of(&project).submodules;
-            let prefix = &settings.branch_prefix;
-            crate::repo::make_worktree(&project, &ask.about, &under, prefix, None, submodules, 0)
-        })
-        .await?;
-        match made {
-            Event::Worktree { result, .. } => said(&result?.0),
-            _ => Err("No worktree was made".into()),
-        }
+        let made =
+            off(move || crate::repo::new_worktree(&project, &ask.about, None, &home)).await?;
+        said(&made?)
     }
 
     /// Take away a worktree u0 made, where no thread of u0's works

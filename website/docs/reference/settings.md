@@ -107,9 +107,9 @@ Each entry of `prefs`:
 | `tidy_after` | days or `null` | `null` | Days an archived thread's worktree is left before it is removed. A worktree with uncommitted changes stays, and its branch always does. `null`: kept. |
 | `merge` | `"squash"`, `"merge"`, `"rebase"` | `"squash"` | How a pull request is merged from the right column. **Source control & issues**. |
 | `uncredit` | bool | `false` | Take agents' `Co-authored-by` lines and credit footers out of a squashed commit's message. **Source control & issues**. |
-| `worktree_from` | `"origin_default"`, `"local_main"`, `"current_branch"` | `"origin_default"` | What a new worktree checks out from by default. |
+| `worktree_from` | `"origin_default"`, `"local_main"`, `"current_branch"` | `"origin_default"` | What a new worktree starts from where its thread names no branch: the remote's default branch, fetched first; your own branch of that name; or `HEAD`. **Worktrees › New worktrees start from**. |
 | `branch_template` | string | `"{type}/{thread}"` | Branch naming template for new worktrees. |
-| `copy_untracked` | string | `".env, .env.local"` | Comma-separated untracked files copied into new worktrees. |
+| `copy_untracked` | string | `".env, .env.local"` | Untracked files of yours, commas between, copied from your checkout into each new worktree. **Worktrees › Copy untracked files**. |
 | `worktree_cleanup` | `"when_archived"`, `"when_merged"`, `"never"` | `"when_archived"` | When finished worktrees are removed. |
 | `keep_dirty_worktrees` | bool | `true` | Skip worktrees with uncommitted changes during cleanup. |
 | `auto_pull` | bool | `false` | Automatically pull clean default branches on startup and fetch. |

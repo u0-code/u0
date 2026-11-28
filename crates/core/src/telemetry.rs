@@ -706,8 +706,7 @@ mod tests {
             {"Prompt": {"agent": "claude-code", "key": 1, "session": "s-private",
                         "content": [{"type": "text", "text": "the secret plan"}]}},
             {"MakeWorktree": {"dir": "/Users/zorblax/secret-project", "about": "secret branch",
-                              "under": "/Users/zorblax/.u0/worktrees", "prefix": "zorblax/",
-                              "from": null, "submodules": "skip", "key": 1}},
+                              "from": null, "key": 1}},
         ]))
         .expect("the calls read");
         for call in &calls {

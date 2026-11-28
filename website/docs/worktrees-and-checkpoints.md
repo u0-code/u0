@@ -17,10 +17,13 @@ can hold its own choice (**Local** or **New worktree**).
 ### Where it starts
 
 The **from** chip chooses the base: a local branch, or an open pull
-request ("Pull requests: on its own branch"). With none chosen, u0
-fetches `origin` and starts from its default branch; with no remote, or
-if the fetch fails, from `HEAD`. Starting from a pull request checks it
-out with `gh pr checkout`, forks included.
+request ("Pull requests: on its own branch"). With none chosen,
+**Settings › Worktrees › New worktrees start from** (`worktree_from`)
+decides: **The remote's default, fetched** (u0 fetches `origin` and
+starts from its default branch; with no remote, or if the fetch fails,
+from `HEAD`), **Your own default branch** (your local branch of that
+name, as it is), or **Where the folder is** (`HEAD`). Starting from a
+pull request checks it out with `gh pr checkout`, forks included.
 
 ### Branch names
 
@@ -34,8 +37,13 @@ prefix. A branch already pushed is never renamed.
 ### Where worktrees live
 
 In `<home>/worktrees/<repository>/<name>`, or under the folder
-**Settings › New threads › Worktree location** chooses (`worktrees`).
+**Settings › Worktrees › Worktree location** chooses (`worktrees`).
 Those made before stay where they are.
+
+**Copy untracked files** (`copy_untracked`, `.env, .env.local` by
+default) names files of yours, commas between, copied from your checkout
+into each new worktree, since git does not carry them there. One that is
+not in your checkout is left out.
 
 **Submodules** of a new worktree are checked out recursively (default),
 at the top level only, or skipped (for a setup script to do).

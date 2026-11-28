@@ -18,7 +18,7 @@ use crate::{
     proto::Event,
     scripts::{self, Script},
     session::{Begin, Format},
-    settings::Submodules,
+    settings::Settings,
 };
 
 /// A checkpoint, and what changed up to it.
@@ -208,37 +208,53 @@ pub fn scope_diff(
     Event::Diffed { key, scope, result }
 }
 
-/// Make a worktree in `under` for the session `key`, about `about`,
-/// on a branch beginning with `prefix`, its submodules checked out as
-/// `submodules` says; only the files `u0.json` asks for where it names
-/// sparse-checkout patterns.
-pub fn make_worktree(
-    dir: &Path,
-    about: &str,
-    under: &Path,
-    prefix: &str,
-    from: Option<Begin>,
-    submodules: Submodules,
-    key: u64,
-) -> Event {
-    let result = match from {
-        Some(Begin::Pr(number, _)) => git::pr_worktree(dir, number, under),
-        from => {
-            let from = match from {
-                Some(Begin::Branch(b)) => b,
-                _ => git::fresh_base(dir),
-            };
-            sparse(dir, &from).and_then(|patterns| {
-                git::worktree(dir, about, under, prefix, &from, patterns.as_deref())
-            })
-        }
-    };
-    let result = result.map(|wt| {
-        git::submodules(&wt, submodules);
+/// Make a worktree of `dir` for the session `key`, about `about`, as
+/// the settings in `home` hold for that project (`new_worktree`).
+pub fn make_worktree(dir: &Path, about: &str, from: Option<Begin>, home: &Path, key: u64) -> Event {
+    let result = new_worktree(dir, about, from, home).map(|wt| {
         let scripts = scripts::config(&wt.path).scripts;
         (wt, scripts)
     });
     Event::Worktree { key, result }
+}
+
+/// A new worktree of `dir` about `about`, as the settings in `home` hold
+/// for that project: where worktrees go, what their branches begin with,
+/// what they start from where `from` names nothing, how far their
+/// submodules are checked out and which untracked files of yours are
+/// copied in; only the files `u0.json` asks for where it names
+/// sparse-checkout patterns.
+pub fn new_worktree(
+    dir: &Path,
+    about: &str,
+    from: Option<Begin>,
+    home: &Path,
+) -> Result<git::Worktree, String> {
+    let settings = Settings::load(home).0;
+    let under = settings.worktree_folders(home).remove(0);
+    let own = settings.of(dir);
+    let wt = match from {
+        Some(Begin::Pr(number, _)) => git::pr_worktree(dir, number, &under),
+        from => {
+            let from = match from {
+                Some(Begin::Branch(b)) => b,
+                _ => git::base(dir, own.worktree_from),
+            };
+            sparse(dir, &from).and_then(|patterns| {
+                git::worktree(
+                    dir,
+                    about,
+                    &under,
+                    &own.branch_prefix,
+                    &from,
+                    patterns.as_deref(),
+                )
+            })
+        }
+    }?;
+    git::submodules(&wt, own.submodules);
+    git::copy_untracked(&wt, &own.copy_untracked);
+    Ok(wt)
 }
 
 /// The sparse-checkout patterns `u0.json` points to, both read as the

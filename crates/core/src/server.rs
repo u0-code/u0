@@ -797,14 +797,12 @@ impl Server {
             Call::MakeWorktree {
                 dir,
                 about,
-                under,
-                prefix,
                 from,
-                submodules,
                 key,
-            } => self.off(move || {
-                repo::make_worktree(&dir, &about, &under, &prefix, from, submodules, key)
-            }),
+            } => {
+                let home = self.shared.home.clone();
+                self.off(move || repo::make_worktree(&dir, &about, from, &home, key));
+            }
             Call::Checkpoint {
                 dir,
                 name,

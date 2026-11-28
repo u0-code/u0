@@ -97,9 +97,9 @@ u0 把设置保存在其主目录（`~/.u0`，或 `U0_HOME`）中的 `settings.j
 | `tidy_after` | 天数或 `null` | `null` | 已归档线程的工作树保留多少天后被移除。有未提交改动的工作树会保留，其分支始终保留。`null`：一直保留。 |
 | `merge` | `"squash"`、`"merge"`、`"rebase"` | `"squash"` | 从右侧栏合并拉取请求时使用的方式。**源代码管理与问题**。 |
 | `uncredit` | bool | `false` | 从压缩（squash）后的提交信息中去掉智能体的 `Co-authored-by` 行和署名脚注。**源代码管理与问题**。 |
-| `worktree_from` | `"origin_default"`、`"local_main"`、`"current_branch"` | `"origin_default"` | 新工作树默认从何处检出。 |
+| `worktree_from` | `"origin_default"`、`"local_main"`、`"current_branch"` | `"origin_default"` | 线程未指定分支时新工作树的起点：远程默认分支（先获取）、同名的本地分支，或 `HEAD`。**工作树 › 新工作树起始于**。 |
 | `branch_template` | 字符串 | `"{type}/{thread}"` | 新工作树的分支命名模板。 |
-| `copy_untracked` | 字符串 | `".env, .env.local"` | 复制到新工作树中的未跟踪文件列表。 |
+| `copy_untracked` | 字符串 | `".env, .env.local"` | 你的未跟踪文件，用逗号分隔，从你的检出复制到每个新工作树。**工作树 › 复制未跟踪的文件**。 |
 | `worktree_cleanup` | `"when_archived"`、`"when_merged"`、`"never"` | `"when_archived"` | 已完成工作树的清理时机。 |
 | `keep_dirty_worktrees` | bool | `true` | 清理工作树时跳过仍有未提交改动的工作树。 |
 | `auto_pull` | bool | `false` | 启动和获取时自动拉取干净的默认分支。 |

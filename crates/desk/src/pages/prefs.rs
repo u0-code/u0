@@ -4,7 +4,6 @@
 
 use gpui::{AnyElement, App, Context, Div, SharedString, WeakEntity, Window, div, prelude::*, px};
 use u0ui::{
-    components::button::{Button as CarbonButton, ButtonSize, ButtonVariant},
     icons::{CarbonIcon, Icon as CarbonGlyph},
     tokens::ColorRole,
 };
@@ -14,7 +13,7 @@ use crate::{
     desk::Desk,
     fonts::{Faces, Weighted as _},
     hub::Host,
-    settings::{Notify, Quit, Settings, Submodules},
+    settings::{Notify, Quit, Settings},
     theme,
     ui::{self, Weight},
 };
@@ -428,10 +427,11 @@ impl Desk {
                 ))
             }
             Tab::NewThreads => {
-                let mut groups = vec![self.everywhere_group(cx), SGroup::new(
-                    crate::tr("In a repository"),
-                    vec![
-                        self.global_segmented_srow(
+                let mut groups = vec![
+                    self.everywhere_group(cx),
+                    SGroup::new(
+                        crate::tr("In a repository"),
+                        vec![self.global_segmented_srow(
                             "worktree",
                             "A new thread works",
                             "A project can choose otherwise from its menu.",
@@ -441,90 +441,23 @@ impl Desk {
                             |s, v| s.worktree = v,
                             scoped,
                             cx,
-                        ),
-                        {
-                            let def_prefix = defaults.branch_prefix.clone();
-                            let changed = self.settings.branch_prefix != def_prefix;
-                            let desk_reset = cx.entity();
-                            self.srow(
-                                "branch_prefix",
-                                crate::tr("Worktree branches begin with"),
-                                crate::tr(
-                                    "Then the name the writer gives the work, as in u0/retry-s3-uploads.",
-                                ),
-                            )
-                            .disabled(scoped)
-                            .modified(changed, move |window, cx| {
-                                let p = def_prefix.clone();
-                                desk_reset.update(cx, |this, cx| {
-                                    this.settings.branch_prefix.clone_from(&p);
-                                    this.pages
-                                        .prefix
-                                        .update(cx, |i, cx| i.set_value(p, window, cx));
-                                    this.save_settings();
-                                    cx.notify();
-                                });
-                            })
-                            .text_input(&self.pages.prefix, faces, true)
-                        },
-                        self.own_srow(
-                            "branch_kind",
-                            "Or they begin with",
-                            "The kind of work, as the writer sees it: feat/, fix/, docs/.",
-                            [("The prefix", false), ("The kind of work", true)],
-                            |s| s.branch_kind,
-                            |s, v| s.branch_kind = v,
-                            cx,
-                        ),
-                        self.worktree_location_srow(scoped, cx),
-                        self.own_srow(
-                            "submodules",
-                            "Submodules",
-                            "How far a new worktree's submodules are checked out.",
-                            [
-                                ("Recursive", Submodules::Recursive),
-                                ("Top level", Submodules::Top),
-                                ("Skip", Submodules::Skip),
-                            ],
-                            |s| s.submodules,
-                            |s, v| s.submodules = v,
-                            cx,
-                        ),
-                        self.own_srow(
-                            "tidy_after",
-                            "An archived thread's worktree is taken away after",
-                            "Its branch and any uncommitted worktree stay; reopening restores it.",
-                            [
-                                ("A day", Some(1)),
-                                ("7 days", Some(7)),
-                                ("30 days", Some(30)),
-                                ("Never", None),
-                            ],
-                            |s| s.tidy_after,
-                            |s, v| s.tidy_after = v,
-                            cx,
-                        ),
-                    ],
-                )];
+                        )],
+                    ),
+                ];
                 groups.extend(self.per_project_group(cx));
-                let banners = div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.))
-                    .children(self.carbon_settings_banner(tab, cx))
-                    .child(self.scope_banner(faces, cx));
                 Some(carbon_page(
                     "settings-new-threads",
                     tab.title(),
                     crate::tr(
                         "What a new thread begins with, until you change it on the composer.",
                     ),
-                    Some(banners.into_any_element()),
+                    Some(self.scoped_banners(tab, faces, cx).into_any_element()),
                     groups,
                     query,
                     faces,
                 ))
             }
+            Tab::Worktrees => Some(self.worktrees_tab(query, faces, cx)),
             Tab::Appearance => Some(self.appearance_tab(query, faces, cx)),
             Tab::Keybindings => Some(self.keybindings_tab(query, faces, cx)),
             Tab::Voice => Some(self.voice_tab(query, faces, cx)),
@@ -710,88 +643,6 @@ impl Desk {
                 cx.notify();
             });
         })
-    }
-
-    fn worktree_location_srow(&self, scoped: bool, cx: &mut Context<Self>) -> SRow {
-        let folder = &self.worktree_folders(Host::HERE)[0];
-        let missing_err = self
-            .settings
-            .worktrees
-            .as_ref()
-            .filter(|p| !p.exists())
-            .map(|p| {
-                crate::tr_with(
-                    "That folder is not there: %{folder}",
-                    &[("folder", &Desk::shown(p))],
-                )
-            });
-        let row = self
-            .srow(
-                "worktrees",
-                crate::tr("Worktree location"),
-                crate::tr_with(
-                    "New worktrees go in %{folder}. Existing ones stay put.",
-                    &[("folder", &Desk::shown(folder))],
-                ),
-            )
-            .disabled(scoped)
-            .error(missing_err);
-        if self.settings.worktrees.is_none() {
-            let desk_choose = cx.entity();
-            row.button(
-                crate::tr("Choose…"),
-                ButtonVariant::Tertiary,
-                move |_, cx| {
-                    desk_choose.update(cx, |_, cx| {
-                        Desk::ask_folder(
-                            &crate::tr("Make worktrees here"),
-                            |d, f| {
-                                d.settings.worktrees = Some(f);
-                                d.save_settings();
-                            },
-                            cx,
-                        );
-                    });
-                },
-            )
-        } else {
-            let desk_own = cx.entity();
-            let desk_choose = cx.entity();
-            let controls = div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .child(
-                    CarbonButton::new("worktrees-own", crate::tr("u0's own"))
-                        .variant(ButtonVariant::Ghost)
-                        .size(ButtonSize::Sm)
-                        .on_click(move |_, _, cx| {
-                            desk_own.update(cx, |this, cx| {
-                                this.settings.worktrees = None;
-                                this.save_settings();
-                                cx.notify();
-                            });
-                        }),
-                )
-                .child(
-                    CarbonButton::new("worktrees-choose", crate::tr("Choose…"))
-                        .variant(ButtonVariant::Tertiary)
-                        .size(ButtonSize::Sm)
-                        .on_click(move |_, _, cx| {
-                            desk_choose.update(cx, |_, cx| {
-                                Desk::ask_folder(
-                                    &crate::tr("Make worktrees here"),
-                                    |d, f| {
-                                        d.settings.worktrees = Some(f);
-                                        d.save_settings();
-                                    },
-                                    cx,
-                                );
-                            });
-                        }),
-                );
-            row.control(controls)
-        }
     }
 
     /// Pages of items (`Chat`, `Writing`, `About`,

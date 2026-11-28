@@ -247,13 +247,9 @@ impl Desk {
             if worktree {
                 let from = self.sessions.at(key).and_then(|s| s.begin.clone());
                 // In a folder of repositories, a worktree of each.
-                let settings = self.settings_on(host);
                 let call = Call::MakeWorktree {
-                    submodules: settings.of(&folder).submodules,
                     dir: folder,
                     about: text,
-                    under: self.worktree_folders(host).remove(0),
-                    prefix: settings.branch_prefix.clone(),
                     from,
                     key,
                 };

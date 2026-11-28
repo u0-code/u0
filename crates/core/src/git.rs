@@ -220,6 +220,58 @@ pub fn fresh_base(dir: &Path) -> String {
     .unwrap_or_else(|| "HEAD".into())
 }
 
+/// What a new worktree of `dir` starts from where no branch is chosen,
+/// as `how` says: the remote's default branch fetched first
+/// (`fresh_base`), your own branch of that name as it is here, or where
+/// the folder is now.
+pub fn base(dir: &Path, how: crate::settings::WorktreeBase) -> String {
+    use crate::settings::WorktreeBase;
+    match how {
+        WorktreeBase::OriginDefault => fresh_base(dir),
+        WorktreeBase::CurrentBranch => "HEAD".into(),
+        WorktreeBase::LocalMain => root(dir)
+            .and_then(|repo| {
+                let theirs = git(
+                    &repo,
+                    &[
+                        "symbolic-ref",
+                        "--quiet",
+                        "--short",
+                        "refs/remotes/origin/HEAD",
+                    ],
+                    None,
+                )
+                .ok()?;
+                let ours = theirs.trim().strip_prefix("origin/")?.to_owned();
+                has_branch(&repo, &ours).then_some(ours)
+            })
+            .unwrap_or_else(|| "HEAD".into()),
+    }
+}
+
+/// Copy into the worktree `wt` (each of its repositories, for a folder of
+/// them) the files `names` lists, commas between, from the checkout it
+/// was made of: untracked files of yours such as `.env`, which a new
+/// worktree has not. One not there, or there already, is left.
+pub fn copy_untracked(wt: &Worktree, names: &str) {
+    if !wt.repos.is_empty() {
+        return wt.repos.iter().for_each(|w| copy_untracked(w, names));
+    }
+    for name in names.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+        let (from, to) = (wt.repo.join(name), wt.path.join(name));
+        if !from.is_file() || to.symlink_metadata().is_ok() {
+            continue;
+        }
+        let copied = to
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::copy(&from, &to).map(drop));
+        if let Err(e) = copied {
+            tracing::warn!("{name} was not copied into {}: {e}", wt.path.display());
+        }
+    }
+}
+
 /// `text` as a short name, for a branch, a file or an id: its first six
 /// words in lower-case ASCII, joined by `-`, other scripts spelt in Latin
 /// letters (`slug`'s deunicode); "session" where it has none.
@@ -2131,6 +2183,39 @@ mod tests {
         assert_eq!(branch(&a.path).as_deref(), Some("u0/retry-s3-uploads"));
         let _ = remove_worktree(&a);
         let _ = remove_worktree(&b);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_worktree_starts_where_the_settings_say_with_your_untracked_files_copied() {
+        use crate::settings::WorktreeBase;
+        let dir = repo("base");
+        git(&dir, &["checkout", "-q", "-b", "work"], None).unwrap();
+        std::fs::write(dir.join("b.txt"), "on work\n").unwrap();
+        git(&dir, &["add", "b.txt"], None).unwrap();
+        git(&dir, &["commit", "-q", "-m", "work"], None).unwrap();
+        // With no remote, your own main is not known: where the folder is.
+        assert_eq!(base(&dir, WorktreeBase::LocalMain), "HEAD");
+        assert_eq!(base(&dir, WorktreeBase::CurrentBranch), "HEAD");
+        let origin = dir.join(".origin");
+        git(&dir, &["clone", "-q", "--bare", ".", ".origin"], None).unwrap();
+        let at = origin.to_string_lossy();
+        git(&dir, &["remote", "add", "origin", &at], None).unwrap();
+        git(&dir, &["fetch", "-q", "origin"], None).unwrap();
+        git(&dir, &["remote", "set-head", "origin", "main"], None).unwrap();
+        assert_eq!(base(&dir, WorktreeBase::LocalMain), "main");
+        assert_eq!(base(&dir, WorktreeBase::OriginDefault), "origin/main");
+        std::fs::write(dir.join(".env"), "KEY=1\n").unwrap();
+        let home = dir.join(".home");
+        let wt = worktree(&dir, "From main", &home, "u0/", "main", None).unwrap();
+        assert!(!wt.path.join("b.txt").exists());
+        copy_untracked(&wt, ".env, .env.local");
+        assert_eq!(
+            std::fs::read_to_string(wt.path.join(".env")).unwrap(),
+            "KEY=1\n"
+        );
+        assert!(!wt.path.join(".env.local").exists());
+        let _ = remove_worktree(&wt);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -772,19 +772,7 @@ impl Shared {
             let (project, about, home) =
                 (task.project.clone(), task.title.clone(), self.home.clone());
             let made = tokio::task::spawn_blocking(move || {
-                let settings = Settings::load(&home).0;
-                let under = settings.worktree_folders(&home).remove(0);
-                let from = git::fresh_base(&project);
-                let wt = git::worktree(
-                    &project,
-                    &about,
-                    &under,
-                    &settings.branch_prefix,
-                    &from,
-                    None,
-                )?;
-                git::submodules(&wt, settings.of(&project).submodules);
-                Ok::<_, String>(wt)
+                crate::repo::new_worktree(&project, &about, None, &home)
             })
             .await
             .map_err(|e| e.to_string())??;

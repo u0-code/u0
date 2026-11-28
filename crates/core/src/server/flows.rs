@@ -233,19 +233,7 @@ impl Shared {
                 {
                     let (home, about) = (this.home.clone(), format!("{} {}", flow.name, run.id));
                     let made = tokio::task::spawn_blocking(move || {
-                        let settings = crate::settings::Settings::load(&home).0;
-                        let under = settings.worktree_folders(&home).remove(0);
-                        let from = crate::git::fresh_base(&project);
-                        let wt = crate::git::worktree(
-                            &project,
-                            &about,
-                            &under,
-                            &settings.branch_prefix,
-                            &from,
-                            None,
-                        )?;
-                        crate::git::submodules(&wt, settings.of(&project).submodules);
-                        Ok::<_, String>(wt)
+                        crate::repo::new_worktree(&project, &about, None, &home)
                     })
                     .await
                     .map_err(|e| e.to_string())

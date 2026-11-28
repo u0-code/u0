@@ -384,16 +384,13 @@ pub enum Call {
     Refresh {
         projects: Vec<(PathBuf, bool)>,
     },
-    /// Make a worktree of `dir` in `under` for the session `key`, about
-    /// `about`, on a branch beginning with `prefix`, from `from` (where
-    /// `dir` is, if nothing).
+    /// Make a worktree of `dir` for the session `key`, about `about`,
+    /// from `from` (where the server's settings say, if nothing), as the
+    /// server's settings hold for that project.
     MakeWorktree {
         dir: PathBuf,
         about: String,
-        under: PathBuf,
-        prefix: String,
         from: Option<Begin>,
-        submodules: crate::settings::Submodules,
         key: u64,
     },
     /// Take the checkpoint `name` of the turn `turn`; after it (`after`),
@@ -1629,10 +1626,7 @@ mod tests {
             Call::MakeWorktree {
                 dir: dir.clone(),
                 about: "fix it".into(),
-                under: dir.join("w"),
-                prefix: "u0/".into(),
                 from: Some(Begin::Pr(7, "Fix".into())),
-                submodules: crate::settings::Submodules::Top,
                 key: 1,
             },
             Call::Checkpoint {
