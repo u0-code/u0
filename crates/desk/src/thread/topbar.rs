@@ -553,12 +553,24 @@ impl Desk {
     /// a press opens the palette (⌘K).
     fn command_box(&self, cx: &mut Context<Self>) -> gpui::Div {
         let desk = cx.entity();
+        let center_cell = self.palette.box_center.clone();
         div()
+            .relative()
             .flex()
             .w_full()
             // Not the bar's: a press here opens the palette, it does not
             // move the window.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                gpui::canvas(
+                    move |bounds, _, _| {
+                        center_cell.set(Some(f32::from(bounds.center().x)));
+                    },
+                    |_, (), _, _| (),
+                )
+                .absolute()
+                .inset_0(),
+            )
             .child(
                 u0ui::u0::shell::CommandBox::new(
                     "command-box",

@@ -100,7 +100,7 @@ impl Desk {
     /// kept to come back to. Projects are added on the server of the
     /// session on screen, until another is chosen.
     pub(super) fn palette_page(&mut self, sub: Sub, window: &mut Window, cx: &mut Context<Self>) {
-        let typed = self.palette.state.read(cx).query(cx).to_string();
+        let typed = self.palette.input.read(cx).value().to_string();
         self.palette.pages.push((sub, typed));
         if matches!(sub, Sub::Add | Sub::Clone | Sub::Make) && self.palette.pages.len() == 1 {
             self.palette.on = self.session().map_or(crate::hub::Host::HERE, |s| s.host);
@@ -108,18 +108,16 @@ impl Desk {
         if sub == Sub::Clone {
             self.ask_repos(self.palette.on);
         }
-        self.palette
-            .state
-            .update(cx, |s, cx| s.set_query("", window, cx));
+        self.set_palette_query("", window, cx);
+        self.sync_palette_placeholder(window, cx);
         cx.notify();
     }
 
     /// Back from the page on top, to what was typed before it.
     pub(crate) fn palette_pop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((_, typed)) = self.palette.pages.pop() {
-            self.palette
-                .state
-                .update(cx, |s, cx| s.set_query(typed, window, cx));
+            self.set_palette_query(&typed, window, cx);
+            self.sync_palette_placeholder(window, cx);
             cx.notify();
         }
     }
@@ -163,10 +161,9 @@ impl Desk {
         self.palette_page(Sub::Tag, window, cx);
     }
 
-    /// Keys the palette's pages (and `⇧↵` Open beside) take before its line
-    /// does: ⌫ with nothing typed goes back; in Add project, Tab goes into
-    /// the folder chosen and ⌘Return takes the path typed; `⇧Return` opens a
-    /// thread or file beside.
+    /// Keys the palette takes: `↑`/`↓` move the highlight across rows,
+    /// `↵` confirms, `⇧↵` opens beside, `⌫` with nothing typed goes back,
+    /// and in Add project Tab completes folders / ⌘↵ adds typed path.
     pub(crate) fn palette_keys(
         &mut self,
         k: &Keystroke,
@@ -177,57 +174,65 @@ impl Desk {
             return false;
         }
         let m = &k.modifiers;
-        if k.key == "enter"
-            && m.shift
-            && !m.platform
-            && !m.alt
-            && !m.control
-            && let Some(at) = self.palette.state.read(cx).selected_index()
-            && let Some(row) = self
-                .palette_groups(cx)
-                .into_iter()
-                .nth(at.section)
-                .and_then(|(_, rows)| rows.into_iter().nth(at.row))
-        {
-            match row.act {
-                Act::Go(key) => {
-                    self.close_palette(window, cx);
-                    self.open_beside(key, window, cx);
+        let groups = self.palette_groups(cx);
+        let total: usize = groups.iter().map(|(_, r)| r.len()).sum();
+        if !m.modified() {
+            match k.key.as_str() {
+                "up" | "down" if total > 0 => {
+                    let cur = self.palette.selected.min(total - 1);
+                    let next = if k.key == "up" {
+                        (cur + total - 1) % total
+                    } else {
+                        (cur + 1) % total
+                    };
+                    self.palette.selected = next;
+                    // Compute visual child index including non-empty section headings.
+                    let mut visual = 0usize;
+                    let mut rem = next;
+                    for (heading, rows) in &groups {
+                        if !heading.is_empty() {
+                            visual += 1;
+                        }
+                        if rem < rows.len() {
+                            visual += rem;
+                            break;
+                        }
+                        visual += rows.len();
+                        rem -= rows.len();
+                    }
+                    self.palette.scroll.scroll_to_item(visual);
+                    cx.notify();
                     return true;
                 }
-                Act::File(name) => {
-                    self.close_palette(window, cx);
-                    self.open_file(&name, cx);
+                "enter" if total > 0 => {
+                    let sel = self.palette.selected.min(total - 1);
+                    self.run_flat(sel, false, window, cx);
                     return true;
                 }
                 _ => {}
             }
         }
+        if k.key == "enter" && m.shift && !m.platform && !m.alt && !m.control && total > 0 {
+            let sel = self.palette.selected.min(total - 1);
+            self.run_flat(sel, true, window, cx);
+            return true;
+        }
         let Some(&(sub, _)) = self.palette.pages.last() else {
             return false;
         };
-        let typed = self.palette.state.read(cx).query(cx).to_string();
+        let typed = self.palette.input.read(cx).value().to_string();
         match k.key.as_str() {
             "backspace" if typed.is_empty() && !m.modified() => self.palette_pop(window, cx),
             "tab" if sub == Sub::Add && is_path(&typed) && !m.modified() => {
-                let chosen = self.palette.state.read(cx).selected_index();
-                let row = chosen.and_then(|at| {
-                    self.page_groups(sub, &typed)?
-                        .into_iter()
-                        .nth(at.section)?
-                        .1
-                        .into_iter()
-                        .nth(at.row)
-                });
+                let chosen = self.palette.selected;
+                let row = groups.into_iter().flat_map(|(_, rows)| rows).nth(chosen);
                 if let Some(Row {
                     act: Act::Adopt(folder),
                     ..
                 }) = row
                 {
                     let shown = format!("{}/", Desk::shown(&folder.folder));
-                    self.palette
-                        .state
-                        .update(cx, |s, cx| s.set_query(shown, window, cx));
+                    self.set_palette_query(&shown, window, cx);
                 }
             }
             "enter" if sub == Sub::Add && m.platform && is_path(&typed) => {
@@ -468,6 +473,8 @@ impl Desk {
                             Some(m) => format!("{} · {m}", slot.entry.name),
                             None => slot.entry.name.clone(),
                         };
+                        let dim = matches!(slot.stage, crate::hub::Stage::Missing(_))
+                            || matches!(slot.auth, crate::hub::Auth::Needed(_));
                         let detail = match (&slot.stage, &slot.auth) {
                             (crate::hub::Stage::Missing(_), _) => {
                                 crate::tr("Not installed").to_string()
@@ -484,9 +491,12 @@ impl Desk {
                         };
                         Row {
                             lead: Lead::Mark(self.mark_of(&id)),
-                            sub: Some(detail),
-                            end: (current_agent == Some(id.as_str()))
-                                .then(|| (crate::tr("Current").to_string(), crate::theme::faint())),
+                            end: Some((
+                                detail,
+                                u0ui::theme::color(u0ui::tokens::ColorRole::TextSecondary),
+                            )),
+                            active: current_agent == Some(id.as_str()),
+                            dim,
                             ..Row::new("", title, Act::SwitchAgent(id))
                         }
                     })
@@ -655,7 +665,7 @@ impl Desk {
     }
 
     /// Ask `gh` on `on` for the repositories you can clone, once per server.
-    pub(super) fn ask_repos(&mut self, on: crate::hub::Host) {
+    pub(crate) fn ask_repos(&mut self, on: crate::hub::Host) {
         if let std::collections::hash_map::Entry::Vacant(e) = self.palette.repos.entry(on) {
             e.insert(Vec::new());
             self.call(on, crate::proto::Call::Repos);

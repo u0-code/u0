@@ -84,6 +84,30 @@ impl Desk {
         }
     }
 
+    fn tidy_file_error(&self, why: &str, file: &str) -> String {
+        let tidy = self.tidy_why(why);
+        let mut s = tidy.as_str();
+        for suffix in [
+            "; until then nothing is saved.",
+            " Until it is put right nothing is saved.",
+            " Move it away to start afresh; until then threads are not remembered.",
+            ". Move it away to start afresh; until then threads are not remembered.",
+        ] {
+            if let Some(stripped) = s.strip_suffix(suffix) {
+                s = stripped;
+            }
+        }
+        let repeated = format!("{file} does not read (");
+        if let Some(rest) = s
+            .strip_prefix(&repeated)
+            .or_else(|| s.split_once(&repeated).map(|(_, after)| after))
+            && let Some(inner) = rest.strip_suffix(')')
+        {
+            s = inner;
+        }
+        s.to_owned()
+    }
+
     /// Whether the settings shown on `host` are read-only (unreadable file,
     /// broken policy, or offline server).
     pub(crate) fn settings_readonly(&self, host: Host) -> bool {
@@ -111,7 +135,7 @@ impl Desk {
             let again = AlertAction::new(crate::tr("Read them again")).on_click(move |_, cx| {
                 desk.update(cx, Self::read_settings_again);
             });
-            let tidy = self.tidy_why(why);
+            let tidy = self.tidy_file_error(why, "settings.json");
             out.push(
                 div()
                     .px(px(16.))
@@ -182,7 +206,8 @@ impl Desk {
             .items_center()
             .gap(px(8.))
             .min_h(px(36.))
-            .px(px(16.))
+            .pl(px(16.))
+            .pr(px(8.))
             .py(px(6.))
             .bg(color(ColorRole::Layer01))
             .border_b_1()
@@ -230,11 +255,15 @@ impl Desk {
             .machines
             .iter()
             .find_map(|m| m.store_refused.as_deref())?;
-        Some(div().px(px(8.)).pb(px(8.)).child(banner(
+        let tidy = self.tidy_file_error(why, "sessions.json");
+        Some(div().px(px(8.)).pt(px(8.)).pb(px(8.)).child(banner(
             "sidebar-bad-sessions",
             AlertVariant::Warning,
             crate::tr("sessions.json does not read"),
-            self.tidy_why(why),
+            crate::tr_with(
+                "%{why}. Titles, pins and archive are shown from each agent’s own list and are not saved over the file.",
+                &[("why", &tidy)],
+            ),
             None,
             None,
         )))

@@ -194,15 +194,13 @@ fn thread_menu(menu: PopupMenu, f: &Facts, here: bool, desk: &Entity<Desk>, cx: 
         move |window: &mut Window, cx: &mut App| desk.update(cx, |d, cx| g(d, key, window, cx))
     };
     let link_desk = desk.clone();
-    let link_url = link_str.clone();
+    let link_url = f.link.clone();
     let id_desk = desk.clone();
-    let id_val = id_str.clone();
+    let id_val = f.id.clone();
     let rename_desk = desk.clone();
     let pin_keys = crate::keys::written(&crate::keys::keys_of(cx, "pin"));
     let settle_keys = crate::keys::written(&crate::keys::keys_of(cx, "settle"));
     let copy_id_keys = crate::keys::written(&crate::keys::keys_of(cx, "copy_id"));
-    let link_str = f.link.clone();
-    let id_str = f.id.clone();
 
     let mut menu = menu
         .min_w(px(272.))
@@ -275,7 +273,7 @@ fn thread_menu(menu: PopupMenu, f: &Facts, here: bool, desk: &Entity<Desk>, cx: 
             crate::tr("Copy thread link"),
             CarbonIcon::Link,
             String::new(),
-            link_str.is_none(),
+            link_url.is_none(),
             move |_, cx| {
                 if let Some(url) = &link_url {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(url.clone()));
@@ -290,7 +288,7 @@ fn thread_menu(menu: PopupMenu, f: &Facts, here: bool, desk: &Entity<Desk>, cx: 
             crate::tr("Copy the thread's id"),
             CarbonIcon::Copy,
             copy_id_keys,
-            id_str.is_none(),
+            id_val.is_none(),
             move |_, cx| {
                 if let Some(id) = &id_val {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(id.clone()));

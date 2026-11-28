@@ -12,7 +12,7 @@ use gpui::{
 };
 use u0ui::{
     components::{
-        Button, ButtonSize, ButtonVariant, Checkbox, Tabs, TabsTrigger, form::FieldSize,
+        Button, ButtonSize, ButtonVariant, Checkbox, Combobox, Tabs, TabsTrigger, form::FieldSize,
         list_box::ListItem, select::Select,
     },
     icons::{CarbonIcon, Icon, IconSize},
@@ -20,6 +20,7 @@ use u0ui::{
     tokens::{ColorRole, TypeStyle},
     typography::TypeStyled as _,
     u0::{
+        devices::{PairingCard, PairingCardTexts},
         fields,
         primitives::Dropzone,
         settings::{AgentRow, AgentRowTexts, AgentState},
@@ -31,7 +32,7 @@ use crate::{
     fonts::Faces,
     hub::{Auth, Host, Stage},
     pages::Tab,
-    theme,
+    store, theme,
 };
 
 /// State for `Welcome` and `NoProjects`.
@@ -43,6 +44,7 @@ pub struct Onboarding {
     pub clone_into: Entity<InputState>,
     pub new_name: Entity<InputState>,
     pub publish: bool,
+    pub show_pair: bool,
     pub expanded_agents: HashSet<String>,
     pub picked_folders: HashSet<PathBuf>,
     pub show_all_found: bool,
@@ -77,6 +79,7 @@ impl Onboarding {
             clone_into,
             new_name,
             publish: false,
+            show_pair: false,
             expanded_agents,
             picked_folders: HashSet::new(),
             show_all_found: false,
@@ -293,6 +296,40 @@ impl Desk {
                 )
         };
         let desk_pair = cx.entity();
+        let inline_pair = self.onboarding.show_pair.then(|| {
+            let now_secs = store::secs(std::time::SystemTime::now());
+            let live = self.pages.shared.as_ref().and_then(|s| s.offer);
+            let active_offer = self
+                .pages
+                .offered
+                .clone()
+                .filter(|(_, made, g)| live == Some((*made, *g)));
+            let (link_str, expires_in) = match active_offer {
+                Some((l, made, _)) => (l, 600u64.saturating_sub(now_secs.saturating_sub(made))),
+                None => (String::new(), 0),
+            };
+            let texts = PairingCardTexts {
+                title: crate::tr("Pair a phone or another Mac"),
+                body: crate::tr("Follow threads and answer approvals from another Mac or phone."),
+                link: crate::tr("Pairing link"),
+                qr: crate::tr("Pairing QR code"),
+                link_expired: crate::tr("Link expired"),
+                expired: crate::tr("Expired"),
+                expires_in: Rc::new(|t| crate::tr_with("Expires in %{time}", &[("time", &t)])),
+                new_link: crate::tr("New link"),
+            };
+            let desk_renew = cx.entity();
+            PairingCard::new("wl-pair-card")
+                .link(link_str)
+                .expires_in(expires_in)
+                .texts(texts)
+                .on_new_link(move |_, cx| {
+                    desk_renew.update(cx, |this, cx| {
+                        this.new_link();
+                        cx.notify();
+                    });
+                })
+        });
         let devices_card = card_shell(
             crate::tr("Your other devices"),
             crate::tr("Follow threads and answer approvals from another Mac or phone."),
@@ -330,18 +367,29 @@ impl Desk {
                         )),
                 )
                 .child(
-                    Button::new("wl-show-pair", crate::tr("Show pairing link"))
-                        .variant(ButtonVariant::Tertiary)
-                        .size(ButtonSize::Sm)
-                        .icon(CarbonIcon::QrCode)
-                        .on_click(move |_, window, cx| {
-                            desk_pair.update(cx, |d, cx| {
+                    Button::new(
+                        "wl-show-pair",
+                        crate::tr(if self.onboarding.show_pair {
+                            "Hide pairing link"
+                        } else {
+                            "Show pairing link"
+                        }),
+                    )
+                    .variant(ButtonVariant::Tertiary)
+                    .size(ButtonSize::Sm)
+                    .icon(CarbonIcon::QrCode)
+                    .on_click(move |_, _, cx| {
+                        desk_pair.update(cx, |d, cx| {
+                            d.onboarding.show_pair = !d.onboarding.show_pair;
+                            if d.onboarding.show_pair {
                                 d.share(crate::share::Share::Serve(true));
                                 d.new_link();
-                                d.open_tab(Tab::Devices, window, cx);
-                            });
-                        }),
+                            }
+                            cx.notify();
+                        });
+                    }),
                 )
+                .children(inline_pair)
                 .child(
                     div()
                         .flex()
@@ -458,42 +506,51 @@ impl Desk {
                             || self.settings.folders.contains(folder);
                         let path_clone = folder.clone();
                         let desk_chk = cx.entity();
-                        group =
-                            group.child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .pl(px(12.))
-                                    .child(
-                                        Checkbox::new(SharedString::from(format!(
-                                            "wl-fold-{}-{}",
-                                            agent_id,
-                                            folder.display()
-                                        )))
-                                        .label(Desk::shown(folder))
-                                        .checked(checked)
-                                        .on_checked_change(move |v, _, cx| {
-                                            desk_chk.update(cx, |d, cx| {
-                                                if v {
-                                                    d.onboarding
-                                                        .picked_folders
-                                                        .insert(path_clone.clone());
-                                                } else {
-                                                    d.onboarding.picked_folders.remove(&path_clone);
-                                                }
-                                                cx.notify();
-                                            });
-                                        }),
-                                    )
-                                    .child(
-                                        div()
-                                            .font_family(faces.mono.clone())
-                                            .type_style(TypeStyle::Code01)
-                                            .text_color(theme::role(ColorRole::TextSecondary))
-                                            .child(count.to_string()),
-                                    ),
-                            );
+                        group = group.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.))
+                                .pl(px(28.))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .font_family(faces.mono.clone())
+                                        .child(
+                                            Checkbox::new(SharedString::from(format!(
+                                                "wl-fold-{}-{}",
+                                                agent_id,
+                                                folder.display()
+                                            )))
+                                            .label(Desk::shown(folder))
+                                            .checked(checked)
+                                            .on_checked_change(move |v, _, cx| {
+                                                desk_chk.update(cx, |d, cx| {
+                                                    if v {
+                                                        d.onboarding
+                                                            .picked_folders
+                                                            .insert(path_clone.clone());
+                                                    } else {
+                                                        d.onboarding
+                                                            .picked_folders
+                                                            .remove(&path_clone);
+                                                    }
+                                                    cx.notify();
+                                                });
+                                            }),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .font_family(faces.ui.clone())
+                                        .type_style(TypeStyle::Label01)
+                                        .text_color(theme::role(ColorRole::TextSecondary))
+                                        .child(count.to_string()),
+                                ),
+                        );
                     }
                     if !self.onboarding.show_all_found && folders.len() > 2 {
                         let rem_count = folders.len() - 2;
@@ -618,13 +675,16 @@ impl Desk {
                                             .children(self.telemetry_set_by()),
                                     )
                                     .child(
-                                        Button::new("welcome-continue", crate::tr("Continue"))
-                                            .size(ButtonSize::Sm)
-                                            .on_click(move |_, window, cx| {
-                                                desk_done.update(cx, |d, cx| {
-                                                    d.finish_welcome(window, cx);
-                                                });
-                                            }),
+                                        Button::new(
+                                            "welcome-continue",
+                                            crate::tr("Continue to u0"),
+                                        )
+                                        .size(ButtonSize::Sm)
+                                        .on_click(move |_, window, cx| {
+                                            desk_done.update(cx, |d, cx| {
+                                                d.finish_welcome(window, cx);
+                                            });
+                                        }),
                                     ),
                             ),
                     ),
@@ -694,61 +754,7 @@ impl Desk {
                 .flex()
                 .flex_col()
                 .gap(px(24.))
-                .child(machine_row())
-                .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.))
-                    .child(
-                        div()
-                            .type_style(TypeStyle::Label01)
-                            .text_color(theme::role(ColorRole::TextSecondary))
-                            .child(crate::tr("Folder")),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_end()
-                            .gap(px(1.))
-                            .child(div().flex_1().min_w(px(0.)).child(fields::line_input(
-                                &self.onboarding.folder,
-                                false,
-                                fields::field_fill(true),
-                                Some(crate::tr("Choose a folder, or drop one on this window")),
-                                window,
-                                cx,
-                            )))
-                            .child(
-                                Button::new("np-browse", crate::tr("Browse"))
-                                    .variant(ButtonVariant::Secondary)
-                                    .size(ButtonSize::Sm)
-                                    .icon(CarbonIcon::FolderOpen)
-                                    .on_click(move |_, window, cx| {
-                                        desk_browse.update(cx, |_, cx| {
-                                            Desk::add_project(window, cx);
-                                        });
-                                    }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .type_style(TypeStyle::Label01)
-                            .text_color(theme::role(ColorRole::TextHelper))
-                            .child(crate::tr(
-                                "Any folder works; Git repositories also show branches and PRs.",
-                            )),
-                    ),
-            )
-        };
-
-        let clone_panel = {
-            let desk_parent = cx.entity();
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(24.))
-                .child(machine_row())
+                .when(self.machines.len() > 1, |d| d.child(machine_row()))
                 .child(
                     div()
                         .flex()
@@ -758,16 +764,92 @@ impl Desk {
                             div()
                                 .type_style(TypeStyle::Label01)
                                 .text_color(theme::role(ColorRole::TextSecondary))
-                                .child(crate::tr("Repository")),
+                                .child(crate::tr("Folder")),
                         )
-                        .child(fields::line_input(
-                            &self.onboarding.repo_url,
-                            false,
-                            fields::field_fill(true),
-                            Some(crate::tr("owner/name or URL")),
-                            window,
-                            cx,
-                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .items_end()
+                                .gap(px(1.))
+                                .child(div().flex_1().min_w(px(0.)).child(fields::line_input(
+                                    &self.onboarding.folder,
+                                    false,
+                                    fields::field_fill(true),
+                                    Some(crate::tr("Choose a folder, or drop one on this window")),
+                                    window,
+                                    cx,
+                                )))
+                                .child(
+                                    Button::new("np-browse", crate::tr("Browse"))
+                                        .variant(ButtonVariant::Secondary)
+                                        .size(ButtonSize::Sm)
+                                        .icon(CarbonIcon::FolderOpen)
+                                        .on_click(move |_, window, cx| {
+                                            desk_browse.update(cx, |_, cx| {
+                                                Desk::add_project(window, cx);
+                                            });
+                                        }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .type_style(TypeStyle::Label01)
+                                .text_color(theme::role(ColorRole::TextHelper))
+                                .child(crate::tr(
+                                    "Any folder works; Git repositories also show branches and PRs.",
+                                )),
+                        ),
+                )
+        };
+
+        let clone_panel = {
+            let desk_parent = cx.entity();
+            let desk_repo = cx.entity();
+            let mut repo_items: Vec<ListItem> = self
+                .palette
+                .repos
+                .get(&host)
+                .into_iter()
+                .flatten()
+                .map(|r| ListItem::labeled(r.url.clone(), r.name.clone()))
+                .collect();
+            if !url_val.is_empty() && !repo_items.iter().any(|i| i.value.as_ref() == url_val) {
+                repo_items.insert(0, ListItem::labeled(url_val.clone(), url_val.clone()));
+            }
+            let repo_val = if url_val.is_empty() {
+                Vec::new()
+            } else {
+                vec![SharedString::from(url_val.clone())]
+            };
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(24.))
+                .when(self.machines.len() > 1, |d| d.child(machine_row()))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .child(
+                            Combobox::new("np-repo-combo", &self.onboarding.repo_url)
+                                .label(crate::tr("Repository"))
+                                .placeholder(crate::tr("owner/name or URL"))
+                                .size(FieldSize::Sm)
+                                .layer(LayerLevel::Two)
+                                .items(repo_items)
+                                .value(repo_val)
+                                .on_value_change(move |vals, window, cx| {
+                                    if let Some(first) = vals.first().cloned() {
+                                        desk_repo.update(cx, |d, cx| {
+                                            d.onboarding.repo_url.update(cx, |i, cx| {
+                                                i.set_value(first, window, cx);
+                                            });
+                                            cx.notify();
+                                        });
+                                    }
+                                }),
+                        )
                         .child(
                             div()
                                 .type_style(TypeStyle::Label01)
@@ -829,7 +911,7 @@ impl Desk {
                 .flex()
                 .flex_col()
                 .gap(px(24.))
-                .child(machine_row())
+                .when(self.machines.len() > 1, |d| d.child(machine_row()))
                 .child(
                     div()
                         .flex()
@@ -881,6 +963,9 @@ impl Desk {
             .content("new", new_panel)
             .on_value_change(move |v, _, cx| {
                 desk_tabs.update(cx, |d, cx| {
+                    if v.as_ref() == "clone" {
+                        d.ask_repos(d.onboarding.host);
+                    }
                     d.onboarding.tab = v;
                     cx.notify();
                 });
@@ -890,7 +975,7 @@ impl Desk {
         let desk_add = cx.entity();
         let scratch_path = Desk::shown(&self.scratch_dir(host));
         let card = div()
-            .mt(px(28.))
+            .mt(px(32.))
             .pt(px(8.))
             .px(px(24.))
             .pb(px(24.))
@@ -929,13 +1014,21 @@ impl Desk {
                     )
                     .child(
                         div()
+                            .flex()
+                            .items_baseline()
+                            .gap(px(4.))
                             .flex_1()
+                            .min_w(px(0.))
                             .type_style(TypeStyle::Label01)
                             .text_color(theme::role(ColorRole::TextHelper))
-                            .child(crate::tr_with(
-                                "Runs in %{path}",
-                                &[("path", &scratch_path)],
-                            )),
+                            .child(crate::tr("Runs in"))
+                            .child(
+                                div()
+                                    .font_family(faces.mono.clone())
+                                    .type_style(TypeStyle::Code01)
+                                    .truncate()
+                                    .child(scratch_path),
+                            ),
                     )
                     .child(
                         Button::new("np-submit", crate::tr("Add project"))
@@ -1047,7 +1140,7 @@ impl Desk {
                                 SharedString::from(format!("np-adopt-{ix}")),
                                 crate::tr("Add"),
                             )
-                            .variant(ButtonVariant::Tertiary)
+                            .variant(ButtonVariant::Ghost)
                             .size(ButtonSize::Sm)
                             .icon(CarbonIcon::Add)
                             .on_click(move |_, window, cx| {
@@ -1060,29 +1153,38 @@ impl Desk {
             }
             if !self.onboarding.show_all_found && found.len() > 2 {
                 let more = found.len() - 2;
+                let rem_threads: usize = found[2..].iter().map(|(_, n, _)| *n).sum();
                 let desk_more = cx.entity();
                 sec = sec.child(
                     div()
                         .flex()
                         .items_center()
+                        .gap(px(12.))
                         .min_h(px(40.))
                         .border_t_1()
                         .border_color(theme::role(ColorRole::BorderSubtle01))
-                        .ml(px(-16.))
                         .child(
-                            Button::new(
-                                "np-show-more",
-                                crate::tr_with("Show %{n} more folders", &[("n", &more)]),
-                            )
-                            .variant(ButtonVariant::Ghost)
-                            .size(ButtonSize::Sm)
-                            .icon(CarbonIcon::ChevronDown)
-                            .on_click(move |_, _, cx| {
-                                desk_more.update(cx, |d, cx| {
-                                    d.onboarding.show_all_found = true;
-                                    cx.notify();
-                                });
-                            }),
+                            div().ml(px(-12.)).child(
+                                Button::new(
+                                    "np-show-more",
+                                    crate::tr_with("Show %{n} more folders", &[("n", &more)]),
+                                )
+                                .variant(ButtonVariant::Ghost)
+                                .size(ButtonSize::Sm)
+                                .icon(CarbonIcon::ChevronDown)
+                                .on_click(move |_, _, cx| {
+                                    desk_more.update(cx, |d, cx| {
+                                        d.onboarding.show_all_found = true;
+                                        cx.notify();
+                                    });
+                                }),
+                            ),
+                        )
+                        .child(
+                            div()
+                                .type_style(TypeStyle::Label01)
+                                .text_color(theme::role(ColorRole::TextSecondary))
+                                .child(crate::tr_with("%{n} threads", &[("n", &rem_threads)])),
                         ),
                 );
             }
@@ -1096,8 +1198,6 @@ impl Desk {
             .items_center()
             .flex_1()
             .min_h(px(0.))
-            .px(px(32.))
-            .py(px(40.))
             .overflow_y_scrollbar()
             .child(
                 div()
@@ -1105,11 +1205,14 @@ impl Desk {
                     .flex_col()
                     .w_full()
                     .max_w(px(800.))
+                    .px(px(40.))
+                    .pt(px(32.))
+                    .pb(px(40.))
                     .child(
                         div()
                             .text_size(px(28.))
                             .line_height(px(36.))
-                            .font_weight(FontWeight::LIGHT)
+                            .font_weight(FontWeight::NORMAL)
                             .child(crate::tr("What should we work on?")),
                     )
                     .child(

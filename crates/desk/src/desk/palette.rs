@@ -5,19 +5,23 @@
 //! in them, in the same dialog. And the sessions in the sidebar's order,
 //! gone to by number (⌘1 to ⌘9) or one after another.
 
-use std::{collections::HashMap, ops::Range, path::PathBuf, time::SystemTime};
+use std::{cell::Cell, collections::HashMap, ops::Range, path::PathBuf, rc::Rc, time::SystemTime};
 
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, FontWeight, HighlightStyle,
-    InteractiveElement as _, IntoElement as _, Keystroke, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledText, Window, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, AppContext as _, BoxShadow, Context, Entity, Focusable as _, FontWeight,
+    HighlightStyle, InteractiveElement as _, IntoElement as _, Keystroke, MouseButton,
+    ParentElement as _, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    StyledText, Window, div, point, prelude::FluentBuilder as _, px,
 };
 
-use gpui::component::{
-    IndexPath, Sizable as _, WindowExt as _,
-    command::{Command, CommandGroup, CommandItem, CommandState},
-    kbd::Kbd,
+use gpui::component::input::{Input, InputEvent, InputState};
+use u0ui::{
+    components::{Kbd as CarbonKbd, KbdGroup},
+    icons::{CarbonIcon, Icon as CarbonUiIcon, IconSize},
+    theme::color,
+    tokens::{ColorRole, TypeStyle},
+    typography::TypeStyled as _,
+    u0::palette::{FileResultRow, PaletteItem},
 };
 
 use super::{Desk, lists, rank};
@@ -66,9 +70,6 @@ enum Act {
     /// The sessions in `Palette::snoozing`, out of the way until then.
     Snooze(super::Later),
     Tab(crate::pages::Tab),
-    /// The settings opened on what their search finds of these words:
-    /// every setting, and every key binding.
-    FindSetting(String),
     Go(u64),
     /// A project: its latest session not done, else a new one.
     Open(super::Place),
@@ -118,7 +119,10 @@ pub enum Through {
 /// it looks through and the words it found there.
 pub struct Palette {
     pub open: bool,
-    pub state: Entity<CommandState>,
+    pub input: Entity<InputState>,
+    pub selected: usize,
+    pub scroll: ScrollHandle,
+    pub box_center: Rc<Cell<Option<f32>>>,
     pub through: Through,
     pub grep: Vec<(String, String)>,
     /// What was said in the threads that answers what is typed.
@@ -144,9 +148,23 @@ pub struct Palette {
 
 impl Palette {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Desk>) -> Self {
+        let input = cx.new(|cx| InputState::new(window, cx));
+        cx.subscribe_in(&input, window, |this, inp, e: &InputEvent, _, cx| {
+            if matches!(e, InputEvent::Change) {
+                let query = inp.read(cx).value().to_string();
+                this.palette.selected = 0;
+                this.palette.scroll.scroll_to_item(0);
+                this.palette_typed(&query, cx);
+                cx.notify();
+            }
+        })
+        .detach();
         Self {
             open: false,
-            state: cx.new(|cx| CommandState::new(window, cx)),
+            input,
+            selected: 0,
+            scroll: ScrollHandle::new(),
+            box_center: Rc::new(Cell::new(None)),
             through: Through::Everything,
             grep: Vec::new(),
             heard: said::Heard::default(),
@@ -177,7 +195,7 @@ impl Desk {
         }
         // In the palette's New session in…, the nth project.
         if self.palette.open && self.palette.pages.last().is_some_and(|p| p.0 == Sub::NewIn) {
-            return self.run_row(IndexPath::new(n), window, cx);
+            return self.run_flat(n, false, window, cx);
         }
         if let Some(key) = self.ordered().get(n).copied() {
             self.show(key, window, cx);
@@ -321,17 +339,20 @@ enum Lead {
 }
 
 /// A row of the palette: what leads it, its title (the characters in
-/// `bold` set heavier), what is said under it and at its end, its keys,
-/// whether it opens more, and what it does.
+/// `bold` set heavier), optional relative path (for `u0ui`'s `FileResultRow`),
+/// what is said under it and at its end, its keys, and what it does.
 #[derive(Debug, Clone)]
 struct Row {
     lead: Lead,
     title: String,
     bold: Vec<Range<usize>>,
+    file_path: Option<String>,
     sub: Option<String>,
     end: Option<(String, gpui::Hsla)>,
     keys: Vec<Keystroke>,
     act: Act,
+    active: bool,
+    dim: bool,
     /// The words it is found by beside its title.
     words: Vec<String>,
     /// The session it is, found as sessions are.
@@ -344,10 +365,13 @@ impl Row {
             lead: Lead::Icon(icon),
             title: title.into(),
             bold: Vec::new(),
+            file_path: None,
             sub: None,
             end: None,
             keys: Vec::new(),
             act,
+            active: false,
+            dim: false,
             words: Vec::new(),
             session: None,
         }
@@ -422,6 +446,20 @@ fn icon_of(name: &str) -> &'static str {
 }
 
 impl Desk {
+    /// Set the palette query in the Carbon search input.
+    pub(super) fn set_palette_query(
+        &mut self,
+        query: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.palette.selected = 0;
+        self.palette.scroll.scroll_to_item(0);
+        self.palette
+            .input
+            .update(cx, |s, cx| s.set_value(query.to_owned(), window, cx));
+    }
+
     /// Open the palette to look through `through` (⌘K everything, ⌘P
     /// files, ⇧⌘F words); its own key again closes it, another's changes
     /// what it looks through.
@@ -443,38 +481,18 @@ impl Desk {
         self.palette.heard.ask("");
         self.palette.pages.clear();
         self.palette.folders.clear();
-        self.palette
-            .state
-            .update(cx, |s, cx| s.set_query("", window, cx));
+        self.set_palette_query("", window, cx);
+        self.sync_palette_placeholder(window, cx);
         if !self.palette.open {
             self.palette.open = true;
             self.palette.back_to = window.focused(cx);
             self.want_offers();
             self.close_settings(window, cx);
-            let desk = cx.entity();
-            let shown = cx.new(|cx| super::Over::new(desk.clone(), Self::palette_view, cx));
-            window.open_dialog(cx, move |dialog, _, _| {
-                let desk = desk.clone();
-                dialog
-                    .w(WIDTH)
-                    .margin_top(TOP)
-                    .p_0()
-                    .rounded_none()
-                    .bg(theme::role(u0ui::tokens::ColorRole::Layer01))
-                    .border_color(theme::role(u0ui::tokens::ColorRole::BorderSubtle01))
-                    .close_button(false)
-                    .keyboard(false)
-                    .overlay_closable(true)
-                    .on_close(move |_, window, cx| {
-                        desk.update(cx, |d, cx| d.palette_closed(window, cx));
-                    })
-                    .child(shown.clone())
-            });
         }
-        // Once the dialog is drawn, which takes the keys as it opens.
-        let state = self.palette.state.clone();
+        // Focus the search field once the overlay has mounted.
+        let input = self.palette.input.clone();
         window.defer(cx, move |window, cx| {
-            state.update(cx, |s, cx| s.focus(window, cx));
+            gpui::Focusable::focus_handle(input.read(cx), cx).focus(window, cx);
         });
         cx.notify();
     }
@@ -494,14 +512,11 @@ impl Desk {
     }
 
     pub(crate) fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.palette.open {
-            window.close_dialog(cx);
-        }
         self.palette_closed(window, cx);
     }
 
-    /// The palette's dialog has gone, closed here or by a click beside it:
-    /// the keys go back where they were, else to the composer.
+    /// The palette's overlay has gone: return focus where it was, else to the
+    /// composer.
     fn palette_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.palette.open {
             return;
@@ -721,66 +736,80 @@ impl Desk {
         rows
     }
 
-    /// A session as the palette lists it: its project, branch and agent
-    /// under its title; where it stands and when you last used it at the
-    /// end.
+    /// A session as the palette lists it: its project, branch, agent, status
+    /// and age inline under its title (`Palette` board).
     fn found_row(&self, s: &crate::session::Session, now: SystemTime) -> Row {
         let mut under = vec![self.project_on(&super::Place::project_of(s))];
         under.extend(s.branch.clone());
         under.push(self.name_of(&s.meta.agent));
-        let end = if self.current == Some(s.key) {
-            (crate::tr("Current thread").to_string(), theme::faint())
+        if let Some(st) = lists::status(s) {
+            under.push(crate::tr(st.word()).to_string());
         } else {
-            match lists::status(s) {
-                Some(st) => (crate::tr(st.word()).to_string(), st.color()),
-                None => (said_ago(lists::used(s), now), theme::faint()),
-            }
-        };
+            under.push(said_ago(lists::used(s), now));
+        }
+        if let Some(pr) = &s.git.pr {
+            under.push(format!("PR #{}", pr.number));
+        }
+        let end = (self.current == Some(s.key))
+            .then(|| (crate::tr("Current thread").to_string(), theme::faint()));
         Row {
             lead: Lead::Thread(crate::sidebar::list::Glyph::of(s), s.key),
             sub: Some(under.join(" · ")),
-            end: Some(end),
+            end,
             session: Some(s.key),
             ..Row::new("", s.meta.title.clone(), Act::Go(s.key))
         }
     }
 
+    /// Git status label for a file path in the active session's changes.
+    fn file_git_status(&self, path: &str) -> Option<(String, gpui::Hsla)> {
+        let diff = self
+            .session()
+            .and_then(|s| s.total())
+            .and_then(|files| files.iter().find(|f| f.path == path))?;
+        let (word, role) = if diff.patch.contains("--- /dev/null") {
+            ("new", ColorRole::SupportSuccess)
+        } else if diff.patch.contains("+++ /dev/null") {
+            ("deleted", ColorRole::TextError)
+        } else {
+            ("modified", ColorRole::TextSecondary)
+        };
+        Some((crate::tr(word).to_string(), color(role)))
+    }
+
     /// The palette's groups for what is typed, each a heading and its
     /// rows, in order.
     fn palette_groups(&self, cx: &gpui::App) -> Vec<(String, Vec<Row>)> {
-        let typed = self.palette.state.read(cx).query(cx).trim().to_owned();
+        let typed = self.palette.input.read(cx).value().trim().to_owned();
         let now = SystemTime::now();
         match self.palette.through {
             Through::Files => {
                 let folder = self.palette_folder();
-                let name = folder
-                    .as_ref()
-                    .map_or_else(|| crate::tr("Files").to_string(), |f| self.project_on(f));
                 let files = folder.as_ref().and_then(|f| self.files.get(f));
-                let typed = typed.trim_start_matches('@').trim_start_matches("./");
-                let rows = crate::repo::paths(files.into_iter().flatten(), typed)
+                let (query_raw, line_suffix) = split_file_query(&typed);
+                let query = query_raw.trim_start_matches('@').trim_start_matches("./");
+                let rows = crate::repo::paths(files.into_iter().flatten(), query)
                     .into_iter()
                     .take(FILES)
-                    .map(|(f, at)| {
-                        let (folder, file) = f.rsplit_once('/').unwrap_or(("", f.as_str()));
-                        // The letters in its name are drawn bold.
-                        let skip = folder.chars().count() + usize::from(!folder.is_empty());
+                    .map(|(f, _at)| {
+                        let (_dir_part, file) = f.rsplit_once('/').unwrap_or(("", f.as_str()));
+                        let target = match line_suffix {
+                            Some(suffix) => format!("{f}:{suffix}"),
+                            None => f.clone(),
+                        };
                         Row {
-                            bold: at
-                                .into_iter()
-                                .filter_map(|n| n.checked_sub(skip))
-                                .map(|n| n..n + 1)
-                                .collect(),
-                            ..if folder.is_empty() {
-                                // A file at the top has no path but its name.
-                                Row::new("file", file, Act::File(f.clone()))
-                            } else {
-                                Row::new("file", file, Act::File(f.clone())).sub(f.as_str())
-                            }
+                            file_path: Some(f.clone()),
+                            end: self.file_git_status(f),
+                            ..Row::new("file", file, Act::File(target))
                         }
                     })
                     .collect();
-                return vec![(name, rows)];
+                let heading = if folder.is_some() {
+                    String::new()
+                } else {
+                    crate::tr("Files").to_string()
+                };
+                return vec![(heading, rows)];
             }
             Through::Words => {
                 let rows = self
@@ -804,20 +833,20 @@ impl Desk {
             s.parent.is_none()
                 && s.beside.is_none()
                 && !s.is_draft()
-                && !s.meta.flags.archived
+                && self.listed_now(s)
                 && !self.deleting(s.key)
         });
-        // Only actions, after ">".
-        let (only_actions, typed) = match typed.strip_prefix('>') {
+        // Only commands, after ">".
+        let (only_commands, typed) = match typed.strip_prefix('>') {
             Some(rest) => (true, rest.trim().to_owned()),
             None => (false, typed),
         };
         if typed.is_empty() {
             let mut groups = Vec::new();
-            if !only_actions && let Some(this_thread) = self.this_thread_group(cx) {
+            if !only_commands && let Some(this_thread) = self.this_thread_group(cx) {
                 groups.push(this_thread);
             }
-            if !only_actions {
+            if !only_commands {
                 let mut recent: Vec<&crate::session::Session> =
                     sessions.filter(|s| Some(s.key) != self.current).collect();
                 recent.sort_by_key(|s| std::cmp::Reverse(lists::used(s)));
@@ -830,12 +859,12 @@ impl Desk {
                     groups.push((crate::tr("Threads").to_string(), rows));
                 }
             }
-            groups.push((crate::tr("Actions").to_string(), self.actions(cx)));
+            groups.push((crate::tr("Commands").to_string(), self.actions(cx)));
             return groups;
         }
         let query = rank::Query::new(&typed);
-        let mut groups: Vec<(&str, Vec<Row>)> = vec![("Actions", self.actions(cx))];
-        if !only_actions {
+        let mut groups: Vec<(&str, Vec<Row>)> = vec![("Commands", self.actions(cx))];
+        if !only_commands {
             let mut suggested: Vec<Row> = self
                 .projects()
                 .into_iter()
@@ -877,30 +906,13 @@ impl Desk {
                 })
                 .collect();
             groups.push(("Projects", projects));
-            let settings = crate::pages::Tab::ALL
-                .map(|tab| {
-                    Row::new(tab.icon(), tab.title(), Act::Tab(tab)).sub(crate::tr("Settings"))
+            let settings: Vec<Row> = crate::pages::Tab::ALL
+                .map(|tab| Row {
+                    words: vec!["settings".to_owned()],
+                    ..Row::new(tab.icon(), tab.title(), Act::Tab(tab)).sub(crate::tr("Settings"))
                 })
                 .into_iter()
-                .map(|r| Row {
-                    words: vec!["settings".to_owned()],
-                    ..r
-                })
-                // What the settings' own search finds of the words, which
-                // reads every setting and key binding where it is drawn.
-                .chain(std::iter::once(Row {
-                    words: vec![typed.clone(), "settings".to_owned(), "keys".to_owned()],
-                    ..Row::new(
-                        "search",
-                        crate::tr_with(
-                            "Search the settings and keys for “%{typed}”",
-                            &[("typed", &typed)],
-                        ),
-                        Act::FindSetting(typed.clone()),
-                    )
-                }))
                 .collect();
-
             groups.push(("Settings", settings));
             groups.extend(self.github_rows());
         }
@@ -922,12 +934,8 @@ impl Desk {
             )
         });
         let any_session = ranked.iter().any(|(g, _)| *g == "Threads");
-        // The settings' own search answers whatever is typed: it is no
-        // strong match.
         let strong: Vec<bool> = (ranked.iter())
-            .map(|(_, rows)| {
-                (rows.iter()).any(|(r, f)| f.strong && !matches!(r.act, Act::FindSetting(_)))
-            })
+            .map(|(_, rows)| (rows.iter()).any(|(_, f)| f.strong))
             .collect();
         let mut listed: Vec<u64> = Vec::new();
         let mut out: Vec<(String, Vec<Row>)> = ranked
@@ -949,7 +957,7 @@ impl Desk {
         // What was said in the threads not listed, after what was found
         // for sure.
         let said = self.said_rows(&listed, now);
-        if !only_actions && !said.is_empty() {
+        if !only_commands && !said.is_empty() {
             let at = said::place(&strong);
             out.insert(at, (crate::tr("What was said").to_string(), said));
         }
@@ -969,14 +977,17 @@ impl Desk {
             _ => None,
         }) {
             let row = match once(&asked.options) {
-                Some(opt) => Row::new(
-                    "alert",
-                    crate::tr_with("%{option}: the waiting request", &[("option", &opt.name)]),
-                    Act::Approve(s.key, asked.id, opt.clone()),
-                ),
+                Some(opt) => {
+                    let title = if opt.name.eq_ignore_ascii_case("allow once") {
+                        crate::tr("Allow once: the waiting command")
+                    } else {
+                        crate::tr_with("%{option}: the waiting command", &[("option", &opt.name)])
+                    };
+                    Row::new("alert", title, Act::Approve(s.key, asked.id, opt.clone()))
+                }
                 None => Row::new(
                     "alert",
-                    crate::tr("Review the waiting request"),
+                    crate::tr("Review the waiting command"),
                     Act::Reveal(n),
                 ),
             };
@@ -1003,7 +1014,7 @@ impl Desk {
             };
             rows.push(Row {
                 keys: crate::keys::keys_of(cx, "review"),
-                ..Row::new("diff", crate::tr("Review changes"), Act::Key("review")).sub(stat)
+                ..Row::new("code", crate::tr("Review changes"), Act::Key("review")).sub(stat)
             });
         }
         if !self.review.comments.is_empty() {
@@ -1030,7 +1041,7 @@ impl Desk {
                     &[("n", &n), ("name", &agent)],
                 )
             };
-            rows.push(Row::new("reply", label, Act::SendComments).sub(locs));
+            rows.push(Row::new("chat", label, Act::SendComments).sub(locs));
         }
         if let Some(files) = s.total().filter(|f| !f.is_empty()) {
             let commit_label = if files.len() == 1 {
@@ -1087,16 +1098,41 @@ impl Desk {
         vec![("Pull requests", prs), ("Issues", issues)]
     }
 
-    /// Do the row at `at` of the palette, as it lists now.
-    fn run_row(&mut self, at: IndexPath, window: &mut Window, cx: &mut Context<Self>) {
+    /// Do the selected row by flat index across `palette_groups`.
+    pub(super) fn run_flat(
+        &mut self,
+        flat: usize,
+        beside: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(row) = self
             .palette_groups(cx)
             .into_iter()
-            .nth(at.section)
-            .and_then(|(_, rows)| rows.into_iter().nth(at.row))
+            .flat_map(|(_, rows)| rows)
+            .nth(flat)
         else {
             return;
         };
+        if beside {
+            match row.act {
+                Act::Go(key) => {
+                    self.close_palette(window, cx);
+                    self.open_beside(key, window, cx);
+                    return;
+                }
+                Act::File(name) => {
+                    self.close_palette(window, cx);
+                    self.open_file(&name, cx);
+                    return;
+                }
+                _ => {}
+            }
+        }
+        self.run_parsed_row(row, window, cx);
+    }
+
+    fn run_parsed_row(&mut self, row: Row, window: &mut Window, cx: &mut Context<Self>) {
         // What leaves the palette open: a page, what is typed, a clone
         // going on.
         match &row.act {
@@ -1169,12 +1205,6 @@ impl Desk {
                 self.snooze(&keys, later, cx);
             }
             Act::Tab(tab) => self.open_tab(tab, window, cx),
-            Act::FindSetting(words) => {
-                self.open_tab(self.pages.tab, window, cx);
-                self.pages
-                    .settings_search
-                    .update(cx, |i, cx| i.set_value(words, window, cx));
-            }
             Act::File(name) => self.open_file(&name, cx),
             Act::Go(key) => self.show(key, window, cx),
             Act::Open(folder) => self.open_project(&folder, window, cx),
@@ -1223,103 +1253,300 @@ impl Desk {
         cx.notify();
     }
 
-    /// The palette as its dialog draws it: gpui-kit's Command, given the
-    /// rows already found and in order, and t3code's foot of keys.
-    fn palette_view(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let faces = crate::fonts::faces(cx).clone();
-        let desk = cx.entity();
+    pub(super) fn sync_palette_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ph = self.palette_placeholder_and_empty().0;
+        self.palette
+            .input
+            .update(cx, |i, cx| i.set_placeholder(ph, window, cx));
+    }
+
+    fn palette_placeholder_and_empty(&self) -> (SharedString, SharedString) {
         let page = self.palette.pages.last().map(|p| p.0);
-        let (placeholder, empty) = match self.palette.through {
-            Through::Everything if let Some(sub) = page => (sub.placeholder(), "Nothing here."),
-            Through::Everything => (SEARCHES, "No matching commands, projects, or threads."),
-            Through::Files => ("Search files…", "No matching files."),
-            Through::Words => ("Search the project's files…", "No matching words."),
-        };
-        let (placeholder, empty) = (crate::tr(placeholder), crate::tr(empty));
-        // The line you search with as a palette on its own has it: 44
-        // high, its text and icon 16.
-        let mut command = Command::new(&self.palette.state)
-            .large()
-            .filterable(false)
-            .bordered(false)
-            .placeholder(placeholder)
-            .max_h(px(LIST))
-            .on_query({
-                let desk = desk.clone();
-                move |query, _, cx| {
-                    desk.update(cx, |d, cx| {
-                        d.palette_typed(query, cx);
-                        cx.notify();
-                    });
-                }
-            })
-            .on_confirm({
-                let desk = desk.clone();
-                move |at, window, cx| {
-                    desk.update(cx, |d, cx| d.run_row(at, window, cx));
-                }
-            })
-            .empty(move |_, _, _| {
-                div()
-                    .py(px(40.))
-                    .w_full()
-                    .text_center()
-                    .text_size(px(crate::style::BODY))
-                    .text_color(theme::muted())
-                    .child(empty.clone())
-            })
-            .footer(move |_, _, _| foot(page.is_some()));
-        // A page says at its head what it is, and goes back when clicked.
+        match self.palette.through {
+            Through::Everything if let Some(sub) = page => {
+                (crate::tr(sub.placeholder()), crate::tr("Nothing here."))
+            }
+            Through::Everything => (
+                crate::tr(SEARCHES),
+                crate::tr("No matching commands, projects, or threads."),
+            ),
+            Through::Files => {
+                let ph = match self.palette_folder() {
+                    Some(p) => {
+                        crate::tr_with("Go to file in %{name}…", &[("name", &self.project_on(&p))])
+                    }
+                    None => crate::tr("Search files…"),
+                };
+                (ph, crate::tr("No matching files."))
+            }
+            Through::Words => (
+                crate::tr("Search the project's files…"),
+                crate::tr("No matching words."),
+            ),
+        }
+    }
+
+    /// Render the Carbon `CommandPalette` overlay below the top bar (`y = 38`),
+    /// horizontally aligned under `CommandBox` so traffic lights and `CommandBox`
+    /// stay unobstructed above the scrim (`Palette` board).
+    pub(crate) fn palette_overlay(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.palette.open {
+            return None;
+        }
+        let faces = crate::fonts::faces(cx).clone();
+        let page = self.palette.pages.last().map(|p| p.0);
+        let (_, empty) = self.palette_placeholder_and_empty();
+
+        let groups = self.palette_groups(cx);
+        let total: usize = groups.iter().map(|(_, rows)| rows.len()).sum();
+        let selected = self.palette.selected.min(total.saturating_sub(1));
+        let desk = cx.entity();
+
+        let focused = self.palette.input.focus_handle(cx).is_focused(window);
+        let mut bar = div()
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .h(px(44.))
+            .px(px(16.))
+            .border_b_1()
+            .border_color(color(ColorRole::BorderSubtle01))
+            .when(focused, |b| {
+                b.border_2().border_color(color(ColorRole::Focus))
+            });
         if let Some(sub) = page {
-            command = command.header(move |_, _, _| {
-                let desk = desk.clone();
+            let desk_back = desk.clone();
+            bar = bar
+                .child(
+                    div()
+                        .id("palette-back")
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size(px(24.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(color(ColorRole::LayerHover01)))
+                        .on_click(move |_, window, cx| {
+                            desk_back.update(cx, |d, cx| d.palette_pop(window, cx));
+                        })
+                        .child(
+                            CarbonUiIcon::carbon(CarbonIcon::ArrowLeft)
+                                .size(IconSize::S16)
+                                .color(color(ColorRole::IconSecondary)),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .h(px(20.))
+                        .px(px(8.))
+                        .flex()
+                        .items_center()
+                        .bg(color(ColorRole::LayerAccent01))
+                        .type_style(TypeStyle::Label01)
+                        .text_color(color(ColorRole::TextSecondary))
+                        .child(crate::tr(sub.title())),
+                );
+        } else {
+            bar = bar.child(
+                CarbonUiIcon::carbon(CarbonIcon::Search)
+                    .size(IconSize::S16)
+                    .color(color(ColorRole::IconSecondary)),
+            );
+        }
+        bar = bar
+            .child(
                 div()
-                    .id("palette-back")
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .px(px(12.))
-                    .pt(px(10.))
-                    .text_size(px(crate::style::CAPTION))
-                    .text_color(theme::muted())
-                    .cursor_pointer()
-                    .child(ui::icon("chevron-left", 12.))
-                    .child(crate::tr(sub.title()))
-                    .on_click(move |_, window, cx| {
-                        desk.update(cx, |d, cx| d.palette_pop(window, cx));
-                    })
-            });
+                    .flex_1()
+                    .min_w(px(0.))
+                    .child(Input::new(&self.palette.input).appearance(false).p_0()),
+            )
+            .child(CarbonKbd::new("Esc"));
+
+        let file_query = if self.palette.through == Through::Files {
+            let typed = self.palette.input.read(cx).value();
+            let (q, _) = split_file_query(typed.trim());
+            q.trim_start_matches('@')
+                .trim_start_matches("./")
+                .to_owned()
+        } else {
+            String::new()
+        };
+        let mut list_children: Vec<AnyElement> = Vec::new();
+        let mut flat = 0usize;
+        for (heading, rows) in groups {
+            if !heading.is_empty() {
+                list_children.push(
+                    div()
+                        .w_full()
+                        .h(px(24.))
+                        .px(px(16.))
+                        .flex()
+                        .items_center()
+                        .type_style(TypeStyle::Label01)
+                        .text_color(color(ColorRole::TextSecondary))
+                        .child(heading)
+                        .into_any_element(),
+                );
+            }
+            for row in rows {
+                let ix = flat;
+                flat += 1;
+                let is_sel = ix == selected;
+                let desk_click = desk.clone();
+                if let Some(path) = row.file_path {
+                    let mut item = FileResultRow::new(("pal-row", ix), path, file_query.clone())
+                        .active(is_sel)
+                        .on_select(move |window, cx| {
+                            desk_click.update(cx, |d, cx| d.run_flat(ix, false, window, cx));
+                        });
+                    if let Some((kind, _)) = row.end {
+                        item = item.kind(kind);
+                    }
+                    list_children.push(item.into_any_element());
+                } else if row.sub.is_none()
+                    && row.bold.is_empty()
+                    && !row.dim
+                    && let Lead::Icon(icon_name) = row.lead
+                    && let Some(carbon) = carbon_icon(icon_name)
+                {
+                    let mut item = PaletteItem::new(("pal-row", ix), row.title)
+                        .icon(carbon)
+                        .active(is_sel)
+                        .chevron(matches!(row.act, Act::Sub(_)) || row.active)
+                        .on_select(move |window, cx| {
+                            desk_click.update(cx, |d, cx| d.run_flat(ix, false, window, cx));
+                        });
+                    if let Some((detail, _)) = row.end {
+                        item = item.detail(detail);
+                    }
+                    if !row.keys.is_empty() {
+                        item = item.shortcut(crate::keys::written(&row.keys));
+                    }
+                    list_children.push(item.into_any_element());
+                } else {
+                    let rendered = row_view(&faces, &row, is_sel);
+                    list_children.push(
+                        div()
+                            .id(("pal-row", ix))
+                            .relative()
+                            .w_full()
+                            .cursor_pointer()
+                            .when(is_sel, |d| {
+                                d.bg(color(ColorRole::LayerSelected01)).child(
+                                    div()
+                                        .absolute()
+                                        .top_0()
+                                        .bottom_0()
+                                        .left_0()
+                                        .w(px(2.))
+                                        .bg(color(ColorRole::BorderInteractive)),
+                                )
+                            })
+                            .when(!is_sel, |d| {
+                                d.hover(|s| s.bg(color(ColorRole::LayerHover01)))
+                            })
+                            .on_click(move |_, window, cx| {
+                                desk_click.update(cx, |d, cx| d.run_flat(ix, false, window, cx));
+                            })
+                            .child(rendered)
+                            .into_any_element(),
+                    );
+                }
+            }
         }
-        // Words are looked for in their case, whole, or as a pattern.
+
+        let body = if list_children.is_empty() {
+            div()
+                .py(px(40.))
+                .w_full()
+                .text_center()
+                .text_size(px(crate::style::BODY))
+                .text_color(color(ColorRole::TextSecondary))
+                .child(empty)
+                .into_any_element()
+        } else {
+            div()
+                .id("palette-list")
+                .flex()
+                .flex_col()
+                .w_full()
+                .max_h(px(LIST))
+                .py(px(4.))
+                .overflow_y_scroll()
+                .track_scroll(&self.palette.scroll)
+                .children(list_children)
+                .into_any_element()
+        };
+
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .bg(color(ColorRole::Layer01))
+            .border_1()
+            .border_color(color(ColorRole::BorderSubtle01))
+            .shadow(vec![BoxShadow {
+                color: color(ColorRole::Shadow),
+                offset: point(px(0.), px(2.)),
+                blur_radius: px(6.),
+                spread_radius: px(0.),
+                inset: false,
+            }])
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(bar);
         if self.palette.through == Through::Words && page.is_none() {
-            let (desk, how) = (cx.entity(), self.palette.how);
-            command = command.header(move |_, _, _| match_toggles(&desk, how));
+            panel = panel.child(match_toggles(&desk, self.palette.how));
         }
-        for (heading, rows) in self.palette_groups(cx) {
-            let items = rows.into_iter().map(|row| {
-                let faces = faces.clone();
-                CommandItem::new()
-                    .label(row.title.clone())
-                    .child(move |_, _| row_view(&faces, &row))
+        panel = panel
+            .child(body)
+            .child(foot(self.palette.through == Through::Files, page.is_some()));
+
+        let win_w = f32::from(window.viewport_size().width);
+        let w = WIDTH_PX.min((win_w - 32.).max(320.));
+        let x = self
+            .palette
+            .box_center
+            .get()
+            .map_or((win_w - w) * 0.5, |cx_box| {
+                (cx_box - w * 0.5).clamp(16., (win_w - w - 16.).max(16.))
             });
-            // A page's rows go under its head, not a group's.
-            let group = CommandGroup::new().items(items);
-            command = command.group(if heading.is_empty() {
-                group
-            } else {
-                group.label(heading)
-            });
-        }
-        command.into_any_element()
+
+        Some(
+            div()
+                .id("palette-scrim")
+                .absolute()
+                .top(px(super::TOPBAR))
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .occlude()
+                .bg(gpui::rgba(0x1616_1640))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| this.close_palette(window, cx)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(2.))
+                        .left(px(x))
+                        .w(px(w))
+                        .child(panel),
+                )
+                .into_any_element(),
+        )
     }
 }
 
-/// The palette's width.
-const WIDTH: gpui::Pixels = px(640.);
-
-/// How far down the palette hangs: 2px under the bar (`Palette` board:
-/// `top: 40px`), centred in the window wherever the command box is.
-const TOP: gpui::Pixels = px(super::TOPBAR + 2.);
+/// The palette's width in logical pixels.
+const WIDTH_PX: f32 = 640.;
 
 /// How words are looked for (⇧⌘F): in their case, whole, as a pattern;
 /// each a toggle that looks again.
@@ -1345,7 +1572,7 @@ fn match_toggles(desk: &Entity<Desk>, how: crate::git::Match) -> gpui::Div {
         .on_click(move |_, _, cx| {
             desk.update(cx, |d, cx| {
                 flip(&mut d.palette.how);
-                let words = d.palette.state.read(cx).query(cx).to_string();
+                let words = d.palette.input.read(cx).value().to_string();
                 d.search_words(&words);
                 cx.notify();
             });
@@ -1399,19 +1626,105 @@ fn said_ago(t: SystemTime, now: SystemTime) -> String {
     }
 }
 
-/// A row as t3code draws it: its icon, the title over what is said under
-/// it, then what stands at its end, its keys, and a chevron where it
-/// opens more.
-fn row_view(faces: &Faces, row: &Row) -> gpui::Div {
+/// Split an optional `:line[-end]` / `:line:col` suffix off a quick-open query.
+fn split_file_query(typed: &str) -> (&str, Option<&str>) {
+    let Some((path, at)) = typed.split_once(':') else {
+        return (typed, None);
+    };
+    let clean = at.trim_end_matches(':');
+    let valid = if let Some((start, end)) = clean.split_once('-') {
+        start.parse::<u32>().is_ok() && (end.is_empty() || end.parse::<u32>().is_ok())
+    } else {
+        !clean.is_empty() && clean.split(':').all(|n| n.parse::<u32>().is_ok())
+    };
+    if valid {
+        (path, Some(clean))
+    } else {
+        (typed, None)
+    }
+}
+
+/// Map a desk icon name to a `u0ui` [`CarbonIcon`] when one matches directly
+/// so single-line command rows reuse [`PaletteItem`].
+fn carbon_icon(name: &str) -> Option<CarbonIcon> {
+    Some(match name {
+        "dots" => CarbonIcon::OverflowMenuHorizontal,
+        "pin" => CarbonIcon::Pin,
+        "archive" => CarbonIcon::Archive,
+        "clock" => CarbonIcon::Time,
+        "branch" => CarbonIcon::Branch,
+        "mic" => CarbonIcon::Microphone,
+        "reply" => CarbonIcon::Reply,
+        "arrow-down" => CarbonIcon::ArrowDown,
+        "expand" => CarbonIcon::Maximize,
+        "camera" => CarbonIcon::Camera,
+        "sidebar" => CarbonIcon::SidePanelOpen,
+        "chevron-left" => CarbonIcon::ChevronLeft,
+        "chevron-right" => CarbonIcon::ChevronRight,
+        "chevron-down" => CarbonIcon::ChevronDown,
+        "chevron-up" => CarbonIcon::ChevronUp,
+        "plus" => CarbonIcon::Add,
+        "search" => CarbonIcon::Search,
+        "laptop" => CarbonIcon::Laptop,
+        "plug" => CarbonIcon::Plug,
+        "file" => CarbonIcon::Document,
+        "folder" => CarbonIcon::Folder,
+        "alert" => CarbonIcon::Warning,
+        "minus" => CarbonIcon::Subtract,
+        "check" => CarbonIcon::Checkmark,
+        "pencil" => CarbonIcon::Edit,
+        "x" => CarbonIcon::Close,
+        "retry" => CarbonIcon::Renew,
+        "bell" => CarbonIcon::Notification,
+        "terminal" => CarbonIcon::Terminal,
+        "book" => CarbonIcon::Book,
+        "user" => CarbonIcon::User,
+        "panel-right" => CarbonIcon::RightPanelOpen,
+        "copy" => CarbonIcon::Copy,
+        "arrow-right" => CarbonIcon::ArrowRight,
+        "settings" => CarbonIcon::Settings,
+        "list" => CarbonIcon::List,
+        "file-plus" => CarbonIcon::DocumentAdd,
+        "trash" => CarbonIcon::TrashCan,
+        "globe" => CarbonIcon::Globe,
+        "bulb" => CarbonIcon::Idea,
+        "square" => CarbonIcon::StopFilled,
+        "arrow-up" => CarbonIcon::ArrowUp,
+        "keyboard" => CarbonIcon::Keyboard,
+        "sun" => CarbonIcon::Sun,
+        "square-dashed" => CarbonIcon::CircleDash,
+        "folder-plus" => CarbonIcon::FolderAdd,
+        "undo-2" => CarbonIcon::Undo,
+        "arrow-left" => CarbonIcon::ArrowLeft,
+        "pull-request" => CarbonIcon::PullRequest,
+        "corner-up-right" => CarbonIcon::Redo,
+        "circle-dot" => CarbonIcon::RadioButtonChecked,
+        "gauge" => CarbonIcon::Analytics,
+        "play" => CarbonIcon::Play,
+        "code" => CarbonIcon::Code,
+        "chat" => CarbonIcon::Chat,
+        "commit" => CarbonIcon::Commit,
+        _ => return None,
+    })
+}
+
+/// Custom palette row layout for multi-line subtitles, match highlights,
+/// thread glyphs, agent brand marks, and project icons.
+fn row_view(faces: &Faces, row: &Row, _selected: bool) -> gpui::Div {
     let lead = match &row.lead {
         Lead::Icon(icon) => ui::icon(icon, 16.)
-            .text_color(theme::muted())
+            .text_color(color(ColorRole::IconSecondary))
             .into_any_element(),
         Lead::Thread(g, key) => crate::sidebar::list::glyph(*g, *key),
         Lead::Mark(mark) => ui::mark(faces, mark, 16.),
         Lead::Project(icon) => super::projects::project_icon(icon.clone(), 16.),
     };
     let title = row.title.clone();
+    let title_color = if row.dim {
+        color(ColorRole::TextSecondary)
+    } else {
+        color(ColorRole::TextPrimary)
+    };
     let bold: Vec<(Range<usize>, HighlightStyle)> = row
         .bold
         .iter()
@@ -1421,18 +1734,22 @@ fn row_view(faces: &Faces, row: &Row) -> gpui::Div {
                 byte(r.start)..byte(r.end),
                 HighlightStyle {
                     font_weight: Some(FontWeight::SEMIBOLD),
-                    color: Some(theme::text()),
+                    color: Some(color(ColorRole::TextPrimary)),
                     ..HighlightStyle::default()
                 },
             )
         })
         .collect();
+    let single_line = row.sub.is_none();
     div()
         .flex()
-        .items_start()
-        .gap(px(8.))
+        .items_center()
+        .gap(px(12.))
         .w_full()
         .min_w(px(0.))
+        .px(px(16.))
+        .when(single_line, |d| d.min_h(px(32.)).py(px(6.)))
+        .when(!single_line, |d| d.py(px(6.)))
         .font_family(faces.ui.clone())
         .child(
             div()
@@ -1452,15 +1769,8 @@ fn row_view(faces: &Faces, row: &Row) -> gpui::Div {
                     div()
                         .text_size(px(crate::style::BODY))
                         .line_height(px(20.))
-                        // Regular, as t3code's: only what was typed stands
-                        // out, and a project's name.
-                        .font_weight(gpui::FontWeight::NORMAL)
-                        // A file's letters typed stand out of the rest.
-                        .text_color(if matches!(row.act, Act::File(_)) && !row.bold.is_empty() {
-                            theme::muted()
-                        } else {
-                            theme::text()
-                        })
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(title_color)
                         .truncate()
                         .child(StyledText::new(title).with_highlights(bold)),
                 )
@@ -1471,43 +1781,34 @@ fn row_view(faces: &Faces, row: &Row) -> gpui::Div {
                         })
                         .text_size(px(crate::style::CAPTION))
                         .line_height(px(16.))
-                        .text_color(theme::muted().opacity(0.7))
+                        .text_color(color(ColorRole::TextSecondary))
                         .truncate()
                         .child(sub)
                 })),
         )
-        .children(row.end.clone().map(|(end, color)| {
+        .children(row.end.clone().map(|(end, c)| {
             div()
                 .flex_none()
-                .min_w(px(48.))
                 .h(px(20.))
                 .flex()
                 .items_center()
                 .justify_end()
-                .text_size(px(crate::style::CAPTION))
-                .text_color(color.opacity(0.85))
+                .type_style(TypeStyle::Label01)
+                .text_color(c)
                 .child(end)
         }))
         .when(!row.keys.is_empty(), |d| {
-            d.child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .h(px(20.))
-                    .items_center()
-                    .text_size(px(crate::style::CAPTION))
-                    .text_color(theme::faint())
-                    .child(SharedString::from(crate::keys::written(&row.keys))),
-            )
+            let keys = crate::keys::written(&row.keys);
+            d.child(KbdGroup::new().child(CarbonKbd::new(keys)))
         })
-        .when(matches!(row.act, Act::Sub(_)), |d| {
+        .when(matches!(row.act, Act::Sub(_)) || row.active, |d| {
             d.child(
                 div()
                     .flex()
                     .flex_none()
                     .h(px(20.))
                     .items_center()
-                    .child(ui::icon("chevron-right", 14.)),
+                    .child(ui::icon("chevron-right", 16.)),
             )
         })
 }
@@ -1520,19 +1821,14 @@ fn back_from(through: Through, from: Option<Through>) -> Option<Through> {
         .then_some(Through::Everything)
 }
 
-/// The palette's foot: the keys that move and open, as the board says
-/// them; on a page, the key that goes back from it.
-fn foot(page: bool) -> gpui::Div {
+/// The palette's foot: the keys that move, open, go back, and close (`CarbonUI`).
+fn foot(files: bool, page: bool) -> gpui::Div {
     let hint = |keys: &[&'static str], what: &str| {
         div()
             .flex()
             .items_center()
             .gap(px(4.))
-            .children(keys.iter().map(|k| {
-                Kbd::label(*k)
-                    .text_size(px(crate::style::CAPTION))
-                    .py(px(4.))
-            }))
+            .children(keys.iter().map(|k| CarbonKbd::new(*k)))
             .child(div().ml(px(2.)).child(crate::tr(what)))
     };
     div()
@@ -1540,15 +1836,17 @@ fn foot(page: bool) -> gpui::Div {
         .items_center()
         .gap(px(12.))
         .px(px(16.))
-        .py(px(10.))
+        .py(px(8.))
         .border_t_1()
-        .border_color(theme::role(u0ui::tokens::ColorRole::BorderSubtle01))
-        .bg(theme::role(u0ui::tokens::ColorRole::Layer01))
-        .text_size(px(crate::style::CAPTION))
-        .text_color(theme::muted())
+        .border_color(color(ColorRole::BorderSubtle01))
+        .bg(color(ColorRole::Layer01))
+        .type_style(TypeStyle::Label01)
+        .text_color(color(ColorRole::TextSecondary))
         .child(hint(&["↑", "↓"], "Navigate"))
         .child(hint(&["↵"], "Open"))
+        .when(files, |d| d.child(hint(&["⇧↵"], "Open beside")))
         .when(page, |d| d.child(hint(&["⌫"], "Back")))
+        .child(hint(&["Esc"], "Close"))
 }
 
 /// What one ↵ in the palette may answer a waiting request with: the
@@ -1601,5 +1899,20 @@ mod tests {
         };
         assert!(found("#urgent"));
         assert!(!found("#later"));
+    }
+
+    #[test]
+    fn split_file_query_parses_line_and_range_suffixes() {
+        assert_eq!(split_file_query("themes.ts"), ("themes.ts", None));
+        assert_eq!(split_file_query("themes.ts:42"), ("themes.ts", Some("42")));
+        assert_eq!(
+            split_file_query("themes.ts:42-60"),
+            ("themes.ts", Some("42-60"))
+        );
+        assert_eq!(
+            split_file_query("themes.ts:12:5:"),
+            ("themes.ts", Some("12:5"))
+        );
+        assert_eq!(split_file_query("themes.ts:abc"), ("themes.ts:abc", None));
     }
 }

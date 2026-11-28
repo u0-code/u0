@@ -456,7 +456,13 @@ impl Desk {
         let home = settings::home();
         let (tx, mut rx) = mpsc::unbounded_channel();
         let machines = hub::Machine::open(&home, &tx);
-        let (settings, settings_refused) = Settings::load(&home);
+        let (mut settings, settings_refused) = Settings::load(&home);
+        // Broken settings must open into the workspace so the unreadable
+        // alert banner is shown immediately, never onboarding or auto-installs.
+        if settings_refused.is_some() {
+            settings.welcomed = true;
+            settings.enabled.clear();
+        }
         // The system's look changed: re-project the theme outside `render`.
         cx.observe_window_appearance(window, |this, window, cx| {
             this.sync_appearance(window, cx);
@@ -2012,6 +2018,7 @@ impl Desk {
                     .h(tall)
                     .centered()
                     .p_0()
+                    .border_0()
                     .rounded(px(0.))
                     .close_button(false)
                     .on_close(move |_, window, cx| {
@@ -2295,7 +2302,7 @@ impl Render for Desk {
         self.show_confirm(window, cx);
         let faces = fonts::faces(cx).clone();
         let lights = lights_room(window);
-        if self.settings.needs_welcome() {
+        if self.settings.needs_welcome() && self.settings_refused.is_none() {
             return fonts::with_fallbacks(div())
                 .relative()
                 .flex()
@@ -2521,6 +2528,7 @@ impl Render for Desk {
             })
             .children(self.zoomed(&faces, window, cx))
             .children(self.reading_view(&faces, cx))
+            .children(self.palette_overlay(window, cx))
     }
 }
 
@@ -2588,12 +2596,33 @@ impl Desk {
     }
 }
 
-/// The line (`12`, or `12:5` with its column) a file named as a compiler
-/// writes it (`src/a.rs:12:5:`) is at, where it says one.
+/// The line (`12`, `12-20`, or `12:5` with its column) a file named as a
+/// compiler or quick-open writes it (`src/a.rs:12:5:`, `src/a.rs:12-20`),
+/// where it says one.
 fn line_of(named: &str) -> Option<&str> {
     let (_, at) = named.split_once(':')?;
     let at = at.trim_end_matches(':');
+    if at.is_empty() {
+        return None;
+    }
+    if let Some((start, end)) = at.split_once('-') {
+        return (start.parse::<u32>().is_ok() && end.parse::<u32>().is_ok()).then_some(start);
+    }
     (!at.is_empty() && at.split(':').all(|n| n.parse::<u32>().is_ok())).then_some(at)
+}
+
+#[cfg(test)]
+mod line_of_tests {
+    use super::line_of;
+
+    #[test]
+    fn line_of_parses_line_column_and_range() {
+        assert_eq!(line_of("src/a.rs:42"), Some("42"));
+        assert_eq!(line_of("src/a.rs:42-60"), Some("42"));
+        assert_eq!(line_of("src/a.rs:12:5:"), Some("12:5"));
+        assert_eq!(line_of("src/a.rs"), None);
+        assert_eq!(line_of("src/a.rs:foo"), None);
+    }
 }
 
 /// Pure layout rule (`WindowSizes`): the thread never gets narrower than

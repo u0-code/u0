@@ -14,10 +14,16 @@ use gpui::base::SelectableText;
 use gpui::component::{
     Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
-    kbd::Kbd,
     notification::{Notification, NotificationDelivery, NotificationType},
 };
-use gpui::{ClipboardItem, Context, Window, div, prelude::*};
+use gpui::{ClipboardItem, Context, Window, div, prelude::*, px};
+use u0ui::{
+    components::Kbd as CarbonKbd,
+    icons::{CarbonIcon, Icon as CarbonUiIcon, IconSize},
+    theme::color,
+    tokens::{ColorRole, TypeStyle},
+    typography::TypeStyled as _,
+};
 
 use super::Desk;
 use crate::settings::Notify;
@@ -157,6 +163,11 @@ impl Desk {
             Some(why) => format!("{}\n{why}", n.text),
             None => n.text.clone(),
         };
+        let border_color = match n.kind {
+            Kind::Info => color(ColorRole::SupportInfo),
+            Kind::Success => color(ColorRole::SupportSuccess),
+            Kind::Error => color(ColorRole::SupportError),
+        };
         let mut note = Notification::new().with_type(kind);
         if n.system {
             note = (note.title(n.text.clone()))
@@ -164,46 +175,60 @@ impl Desk {
                     note.message(crate::ui::fit(why, 160))
                 })
                 .delivery(NotificationDelivery::System);
-        } else {
-            // What went wrong is selectable, and copied whole by Copy
-            // details (beside a way on, where there is one).
-            let (text, why) = (n.text.clone(), n.why.clone());
-            let copy = (trouble && n.way.is_some()).then(|| details.clone());
-            note = note.content(move |_, _, _| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(SelectableText::new("title", text.clone())),
-                    )
-                    .when_some(why.as_deref(), |d, why| {
-                        d.child(
-                            div()
-                                .text_sm()
-                                .child(SelectableText::new("why", crate::ui::fit(why, 160))),
-                        )
-                    })
-                    .when_some(copy.clone(), |d, details| {
-                        d.child(
-                            div().mt_1().child(
-                                Button::new("copy-details")
-                                    .label(crate::tr("Copy details"))
-                                    .xsmall()
-                                    .ghost()
-                                    .on_click(move |_, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            details.clone(),
-                                        ));
-                                    }),
-                            ),
-                        )
-                    })
-                    .into_any_element()
+            // System-only notifications keep their original action handling.
+            if n.way.is_none() {
+                return note.autohide(true);
+            }
+            let (way, go) = (n.way.clone(), {
+                let desk = desk.clone();
+                let details = details.clone();
+                move |way: &Option<Way>, window: &mut Window, cx: &mut gpui::App| {
+                    let _ = desk.update(cx, |d, cx| match way.clone() {
+                        Some(Way::Open(url)) => d.browse(&url, cx),
+                        Some(Way::Agent(host, agent)) => {
+                            d.open_agent(host, &agent, window, cx);
+                        }
+                        Some(Way::Show(key) | Way::Asks(key)) => d.show(key, window, cx),
+                        Some(Way::Undo) => d.take_back(cx),
+                        Some(Way::Update) => d.open_tab(crate::pages::Tab::About, window, cx),
+                        Some(Way::Clone(url, to)) => d.clone_into(to, url, cx),
+                        None => cx.write_to_clipboard(ClipboardItem::new_string(details.clone())),
+                    });
+                }
             });
+            if matches!(n.way, Some(Way::Show(_) | Way::Asks(_))) {
+                let way = n.way.clone();
+                let clicked = go.clone();
+                note = note.on_click(move |_, window, cx| clicked(&way, window, cx));
+            }
+            return note
+                .action(move |_, _, cx| {
+                    let (way, go) = (way.clone(), go.clone());
+                    Button::new("way")
+                        .label(crate::tr("Show"))
+                        .small()
+                        .ghost()
+                        .on_click(cx.listener(move |note, _, window, cx| {
+                            go(&way, window, cx);
+                            note.dismiss(window, cx);
+                        }))
+                })
+                .autohide(!stays(n.way.as_ref()));
         }
+
+        // In-app toast: Carbon Layer02 square 0px surface, 2px status left border,
+        // always-visible × close icon, and bottom LinkPrimary action row (`MacChrome`).
+        note = note
+            .w(px(340.))
+            .rounded_none()
+            .bg(color(ColorRole::Layer02))
+            .border_0()
+            .border_l_2()
+            .border_color(border_color)
+            .py(px(12.))
+            .pl(px(14.))
+            .pr(px(12.));
+
         // One undo notice, said again as more joins what it takes back.
         if n.way == Some(Way::Undo) {
             note = note.id::<super::lists::Undo>();
@@ -213,15 +238,15 @@ impl Desk {
             note = note.id1::<Asking>(gpui::ElementId::Integer(key));
         }
         let label = match &n.way {
-            Some(Way::Open(_)) => "Open",
-            Some(Way::Agent(..)) => "Open the agent",
-            Some(Way::Show(_) | Way::Asks(_)) => "Show",
-            Some(Way::Undo) => "Undo",
-            Some(Way::Update) => "See",
-            Some(Way::Clone(..)) => "Retry",
+            Some(Way::Open(_)) => Some("Open"),
+            Some(Way::Agent(..)) => Some("Open the agent"),
+            Some(Way::Show(_) | Way::Asks(_)) => Some("Show"),
+            Some(Way::Undo) => Some("Undo"),
+            Some(Way::Update) => Some("See"),
+            Some(Way::Clone(..)) => Some("Retry"),
 
-            None if trouble => "Copy details",
-            None => return note.autohide(true),
+            None if trouble => Some("Copy details"),
+            None => None,
         };
         let undo_keys = if n.way == Some(Way::Undo) {
             crate::keys::keys_of(cx, "take_back")
@@ -241,31 +266,134 @@ impl Desk {
                 None => cx.write_to_clipboard(ClipboardItem::new_string(details.clone())),
             });
         };
-        let (way, clicked) = (n.way.clone(), go.clone());
-        // A session's notification goes to it wherever it is clicked: the
-        // only way on from one in macOS's centre.
         if matches!(n.way, Some(Way::Show(_) | Way::Asks(_))) {
             let way = n.way.clone();
+            let clicked = go.clone();
             note = note.on_click(move |_, window, cx| clicked(&way, window, cx));
         }
-        // A way on keeps a notice up only while it waits on you (a session
-        // that asks, which takes it back once answered; an update): the
-        // rest go by themselves, waiting while the pointer is on them,
-        // their close button shown there.
+
         let stays = stays(n.way.as_ref());
-        note.action(move |_, _, cx| {
-            let (way, go, keys) = (way.clone(), go.clone(), undo_keys.clone());
-            Button::new("way")
-                .label(crate::tr(label))
-                .small()
-                .ghost()
-                .children(keys.into_iter().map(Kbd::new))
-                .on_click(cx.listener(move |note, _, window, cx| {
-                    go(&way, window, cx);
-                    note.dismiss(window, cx);
-                }))
+        let (text, why) = (n.text.clone(), n.why.clone());
+        let copy = (trouble && n.way.is_some()).then(|| match &why {
+            Some(w) => format!("{text}\n{w}"),
+            None => text.clone(),
+        });
+        let way = n.way.clone();
+        let key_labels: Vec<String> = undo_keys
+            .into_iter()
+            .map(|k| crate::keys::written(&[k]))
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        note.content(move |_, _, cx| {
+            let way = way.clone();
+            let go = go.clone();
+            let key_labels = key_labels.clone();
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .type_style(TypeStyle::HeadingCompact01)
+                                .text_color(color(ColorRole::TextPrimary))
+                                .child(SelectableText::new("title", text.clone())),
+                        )
+                        .child(
+                            div()
+                                .id("notice-close")
+                                .mt(px(-8.))
+                                .mr(px(-8.))
+                                .size(px(24.))
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(color(ColorRole::LayerHover02)))
+                                .on_click(cx.listener(|note, _, window, cx| {
+                                    cx.stop_propagation();
+                                    note.dismiss(window, cx);
+                                }))
+                                .child(
+                                    CarbonUiIcon::carbon(CarbonIcon::Close)
+                                        .size(IconSize::S16)
+                                        .color(color(ColorRole::IconSecondary)),
+                                ),
+                        ),
+                )
+                .when_some(why.as_deref(), |d, why| {
+                    d.child(
+                        div()
+                            .type_style(TypeStyle::Body01)
+                            .text_color(color(ColorRole::TextSecondary))
+                            .child(SelectableText::new("why", crate::ui::fit(why, 160))),
+                    )
+                })
+                .when_some(label, |d, label| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .mt(px(4.))
+                            .child(
+                                div()
+                                    .id("notice-way")
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .cursor_pointer()
+                                    .type_style(TypeStyle::BodyCompact01)
+                                    .text_color(color(ColorRole::LinkPrimary))
+                                    .hover(|s| s.text_color(color(ColorRole::LinkPrimaryHover)))
+                                    .when(way == Some(Way::Undo), |b| {
+                                        b.child(
+                                            CarbonUiIcon::carbon(CarbonIcon::Undo)
+                                                .size(IconSize::S16)
+                                                .color(color(ColorRole::LinkPrimary)),
+                                        )
+                                    })
+                                    .child(crate::tr(label))
+                                    .on_click(cx.listener(move |note, _, window, cx| {
+                                        cx.stop_propagation();
+                                        go(&way, window, cx);
+                                        note.dismiss(window, cx);
+                                    })),
+                            )
+                            .children(key_labels.into_iter().map(CarbonKbd::new)),
+                    )
+                })
+                .when_some(copy.clone(), |d, details| {
+                    d.child(
+                        div().mt(px(2.)).child(
+                            div()
+                                .id("notice-copy-details")
+                                .cursor_pointer()
+                                .type_style(TypeStyle::Label01)
+                                .text_color(color(ColorRole::LinkPrimary))
+                                .hover(|s| s.text_color(color(ColorRole::LinkPrimaryHover)))
+                                .child(crate::tr("Copy details"))
+                                .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        details.clone(),
+                                    ));
+                                }),
+                        ),
+                    )
+                })
+                .into_any_element()
         })
-        .when(!stays, |note| note.autohide(true))
+        .autohide(!stays)
     }
 }
 
