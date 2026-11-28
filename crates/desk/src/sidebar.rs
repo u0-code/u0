@@ -13,14 +13,12 @@ pub(crate) use list::side_tree;
 use std::rc::Rc;
 
 use gpui::component::{
-    InteractiveElementExt as _, Selectable as _, Sizable as _,
-    button::{Button as KitButton, ButtonVariants},
+    InteractiveElementExt as _,
     resizable::{HandleEdge, resize_handle},
 };
 use gpui::{Context, Div, SharedString, div, prelude::*, px};
 use u0ui::{
     components::{
-        MarkGroup,
         badge::{Badge, BadgeSize, BadgeVariant},
         button::{Button as CarbonButton, ButtonSize, ButtonVariant},
         empty::{
@@ -29,7 +27,7 @@ use u0ui::{
         },
     },
     icons::{CarbonIcon, Icon as CarbonGlyph},
-    t3::shell::{UpdatePill, UpdateState},
+    t3::Spin,
     tokens::ColorRole,
     u0::shell::{FilterItem, FilterMenu, FilterMenuTexts},
 };
@@ -37,9 +35,9 @@ use u0ui::{
 use crate::{
     desk::{Desk, Page, Place, Popup, TOPBAR, draggable, lists, updates::Updating},
     fonts::{Faces, Weighted as _},
-    hub::{Host, Stage},
+    hub::Host,
     pages::Tab,
-    settings::Sort,
+    settings::{ProjectGrouping, Sort},
     theme, ui,
 };
 
@@ -49,12 +47,12 @@ impl Desk {
         faces: &Faces,
         lights: f32,
         width: f32,
-        window: &gpui::Window,
+        window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let head = self.sidebar_head(faces, lights, cx);
-        let nav = self.sidebar_nav(cx);
         let projects = self.projects();
+        let head = self.sidebar_head(lights, cx);
+        let nav = self.sidebar_nav(projects.is_empty(), cx);
         let filter_bar = (!projects.is_empty()).then(|| self.sidebar_filter_bar(&projects, cx));
         let tag_bar = (!self.tag_filter.is_empty()).then(|| self.sidebar_tag_bar(cx));
         let store_banner = self.sidebar_banner(faces);
@@ -66,9 +64,7 @@ impl Desk {
                 .flex_col()
                 .flex_1()
                 .min_h(px(0.))
-                .px(px(12.))
-                .border_t_1()
-                .border_color(theme::border())
+                .p(px(20.))
                 .child(
                     Empty::new()
                         .child(
@@ -143,32 +139,20 @@ impl Desk {
             )
     }
 
-    /// Unified 38px sidebar brand header (`sb-top`): clears the macOS
-    /// traffic lights, shows `"u0"` without a square mark, and hosts the
-    /// sidebar's own toggle, `Back`, `Ahead` and `New thread`. Searching is
-    /// the palette's: the top bar's command box.
-    fn sidebar_head(&self, faces: &Faces, lights: f32, cx: &mut Context<Self>) -> Div {
+    /// Unified 38px sidebar header (`sb-top`): clears the macOS traffic
+    /// lights and right-aligns three `32×32` ghost icon buttons (`Back`,
+    /// `Forward`, and `New thread`).
+    fn sidebar_head(&self, lights: f32, cx: &mut Context<Self>) -> Div {
         let desk_back = cx.entity();
         let desk_fwd = cx.entity();
         draggable()
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(8.))
             .h(px(TOPBAR))
             .pl(px(lights))
             .pr(px(8.))
-            .border_b_1()
-            .border_color(theme::border())
-            .child(
-                ui::text(faces, "u0")
-                    .flex_1()
-                    .min_w(px(0.))
-                    .truncate()
-                    .text_size(px(crate::style::BODY))
-                    .weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(theme::text()),
-            )
+            .child(div().flex_1())
             .child(
                 div()
                     .flex()
@@ -186,7 +170,7 @@ impl Desk {
                             }),
                     )
                     .child(
-                        CarbonButton::new("sb-ahead", crate::keys::hint(cx, "Ahead", "ahead"))
+                        CarbonButton::new("sb-ahead", crate::keys::hint(cx, "Forward", "ahead"))
                             .variant(ButtonVariant::Ghost)
                             .size(ButtonSize::Sm)
                             .icon(CarbonIcon::ArrowRight)
@@ -234,7 +218,7 @@ impl Desk {
         CarbonButton::new("sb-new", crate::keys::hint(cx, "New thread", "new_session"))
             .variant(ButtonVariant::Ghost)
             .size(ButtonSize::Sm)
-            .icon(CarbonIcon::Edit)
+            .icon(CarbonIcon::Add)
             .icon_only(true)
             .on_click(move |e, window, cx| {
                 desk.update(cx, |d, cx| {
@@ -249,7 +233,7 @@ impl Desk {
 
     /// Five-item section navigation bar (`sb-nav`): `Threads`, `Pull requests`,
     /// `Issues`, `Workflows`, `Usage`.
-    fn sidebar_nav(&self, cx: &mut Context<Self>) -> Div {
+    fn sidebar_nav(&self, empty: bool, cx: &mut Context<Self>) -> Div {
         let usage = !self.pages.open && self.page == Page::Usage;
         let flows = !self.pages.open && self.page == Page::Workflows;
         let prs = !self.pages.open && self.page == Page::Forge(crate::github::Kind::Pr);
@@ -271,8 +255,9 @@ impl Desk {
                     .justify_center()
                     .h(px(32.))
                     .cursor_pointer()
+                    .hover(|s| s.bg(theme::role(ColorRole::LayerHover01)))
                     .when(current, |d| {
-                        d.bg(theme::role(ColorRole::StateCurrentBackground)).child(
+                        d.child(
                             div()
                                 .absolute()
                                 .left_0()
@@ -281,9 +266,6 @@ impl Desk {
                                 .h(px(2.))
                                 .bg(theme::role(ColorRole::BorderInteractive)),
                         )
-                    })
-                    .when(!current, |d| {
-                        d.hover(|s| s.bg(theme::role(ColorRole::LayerHover01)))
                     })
                     .tooltip(ui::tip(tip))
                     .child(
@@ -300,7 +282,9 @@ impl Desk {
             .items_center()
             .gap(px(4.))
             .px(px(12.))
-            .py(px(4.))
+            .pt(px(0.))
+            .pb(px(8.))
+            .when(empty, |d| d.border_b_1().border_color(theme::border()))
             .child(tab(
                 "nav-threads",
                 CarbonIcon::Chat,
@@ -394,13 +378,11 @@ impl Desk {
         let desk_tags = cx.entity();
         let desk_add = cx.entity();
 
-        let sort_trigger = KitButton::new("sb-sort")
-            .ghost()
-            .small()
-            .child(ui::icon("filter_list", 16.))
-            .accessibility_label(crate::tr("Sort and group"))
-            .tooltip(crate::tr("Sort and group"))
-            .selected(self.popup == Popup::SidebarSort);
+        let sort_trigger = CarbonButton::new("sb-sort", crate::tr("Sort and group"))
+            .variant(ButtonVariant::Ghost)
+            .size(ButtonSize::Sm)
+            .icon(CarbonIcon::Filter)
+            .icon_only(true);
 
         div()
             .flex()
@@ -412,46 +394,52 @@ impl Desk {
             .border_t_1()
             .border_color(theme::border())
             .child(
-                FilterMenu::new("sb-filter-projects", crate::tr("Projects"), project_items)
-                    .value(selected_projects)
-                    .search_placeholder(crate::tr("Filter projects"))
-                    .texts(FilterMenuTexts {
-                        dialog: Rc::new(|_| crate::tr("Filter projects")),
-                        empty: crate::tr("No matching projects"),
-                        select_all: crate::tr("Select all"),
-                        clear: crate::tr("Clear"),
-                    })
-                    .on_value_change(move |vals, _, cx| {
-                        let chosen: Vec<Place> = folders_for_pick
-                            .iter()
-                            .filter(|p| {
-                                let k = place_key(p);
-                                vals.iter().any(|v| v.as_ref() == k)
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .items_center()
+                    .child(
+                        FilterMenu::new("sb-filter-projects", crate::tr("Projects"), project_items)
+                            .value(selected_projects)
+                            .search_placeholder(crate::tr("Filter projects"))
+                            .texts(FilterMenuTexts {
+                                dialog: Rc::new(|_| crate::tr("Filter projects")),
+                                empty: crate::tr("No matching projects"),
+                                select_all: crate::tr("Select all"),
+                                clear: crate::tr("Clear"),
                             })
-                            .cloned()
-                            .collect();
-                        desk_proj.update(cx, |d, cx| {
-                            d.filter = chosen;
-                            cx.notify();
-                        });
-                    }),
+                            .on_value_change(move |vals, _, cx| {
+                                let chosen: Vec<Place> = folders_for_pick
+                                    .iter()
+                                    .filter(|p| {
+                                        let k = place_key(p);
+                                        vals.iter().any(|v| v.as_ref() == k)
+                                    })
+                                    .cloned()
+                                    .collect();
+                                desk_proj.update(cx, |d, cx| {
+                                    d.filter = chosen;
+                                    cx.notify();
+                                });
+                            }),
+                    )
+                    .child(
+                        FilterMenu::new("sb-filter-tags", crate::tr("Tags"), tag_items)
+                            .value(selected_tags)
+                            .search_placeholder(crate::tr("Filter tags"))
+                            .texts(FilterMenuTexts {
+                                dialog: Rc::new(|_| crate::tr("Filter tags")),
+                                empty: crate::tr("No matching tags"),
+                                select_all: crate::tr("Select all"),
+                                clear: crate::tr("Clear"),
+                            })
+                            .on_value_change(move |vals, _, cx| {
+                                let tags = vals.into_iter().map(|v| v.to_string()).collect();
+                                desk_tags.update(cx, |d, cx| d.set_tag_filter(tags, cx));
+                            }),
+                    ),
             )
-            .child(
-                FilterMenu::new("sb-filter-tags", crate::tr("Tags"), tag_items)
-                    .value(selected_tags)
-                    .search_placeholder(crate::tr("Filter tags"))
-                    .texts(FilterMenuTexts {
-                        dialog: Rc::new(|_| crate::tr("Filter tags")),
-                        empty: crate::tr("No matching tags"),
-                        select_all: crate::tr("Select all"),
-                        clear: crate::tr("Clear"),
-                    })
-                    .on_value_change(move |vals, _, cx| {
-                        let tags = vals.into_iter().map(|v| v.to_string()).collect();
-                        desk_tags.update(cx, |d, cx| d.set_tag_filter(tags, cx));
-                    }),
-            )
-            .child(div().flex_1())
             .child(
                 self.menu(
                     Popup::SidebarSort,
@@ -468,6 +456,22 @@ impl Desk {
                             menu = menu.item(
                                 Self::menu_item(desk, crate::tr(label), move |this, _, cx| {
                                     this.settings.sort = sort;
+                                    this.save_settings();
+                                    cx.notify();
+                                })
+                                .checked(on),
+                            );
+                        }
+                        menu = menu.separator().label(crate::tr("Group by"));
+                        for (label, grouping) in [
+                            ("By project", ProjectGrouping::ByProject),
+                            ("By machine", ProjectGrouping::ByMachine),
+                            ("Flat", ProjectGrouping::Flat),
+                        ] {
+                            let on = d.settings.project_grouping == grouping;
+                            menu = menu.item(
+                                Self::menu_item(desk, crate::tr(label), move |this, _, cx| {
+                                    this.settings.project_grouping = grouping;
                                     this.save_settings();
                                     cx.notify();
                                 })
@@ -586,102 +590,64 @@ impl Desk {
             )
     }
 
-    /// 40px sidebar footer (`sb-foot`): `Settings`, compact `Update to …`
-    /// prompt when an update is available, and one pill for the agents that
-    /// need something, worst first: an agent's own, or their marks stacked
-    /// when several do, the worst's word leading (in red, where one has
-    /// stopped) and the settings opening on its server's agents, so
-    /// `Settings` keeps its room.
+    /// 40px sidebar footer (`sb-foot`): `Settings` and compact inline update
+    /// prompt (`Update to …`, spinner while downloading, `Restart to update`
+    /// in `LinkPrimary` on transparent ground when ready).
     fn sidebar_foot(&self, faces: &Faces, cx: &mut Context<Self>) -> Div {
-        let mut needing: Vec<_> = self
-            .slots
-            .iter()
-            .filter_map(|slot| {
-                let word = match &slot.stage {
-                    Stage::Failed(_) => "Stopped",
-                    Stage::Ready | Stage::Running { .. }
-                        if matches!(slot.auth, crate::hub::Auth::Needed(_)) =>
-                    {
-                        "Sign in"
-                    }
-                    Stage::Missing(_) => "Install",
-                    Stage::Installing(_) => "Installing",
-                    _ => return None,
-                };
-                Some((slot, word))
-            })
-            .collect();
-        needing.sort_by_key(|(_, word)| worst(word));
-        let pill = needing.first().map(|&(first, word)| {
-            let (host, id) = (first.host, first.entry.id.clone());
-            let one = needing.len() == 1;
-            let shown = needs_shown(&needing.iter().map(|(_, w)| *w).collect::<Vec<_>>());
-            let told = needing
-                .iter()
-                .map(|(slot, word)| {
-                    let agent = match self.server_chip(slot.host) {
-                        Some(on) => crate::tr_with(
-                            "%{agent} on %{server}",
-                            &[("agent", &slot.entry.name), ("server", &on)],
-                        ),
-                        None => slot.entry.name.clone().into(),
-                    };
-                    crate::tr_with(
-                        "%{word}: %{agent}",
-                        &[("word", &crate::tr(word)), ("agent", &agent)],
-                    )
-                    .to_string()
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            let marks = MarkGroup::new(12.).ring(theme::rail()).marks(
-                (needing.iter())
-                    .map(|(slot, _)| ui::mark(faces, &self.mark_of(&slot.entry.id), 12.)),
-            );
-            KitButton::new("sb-agents")
-                .outline()
-                .xsmall()
-                .when(word == "Stopped", ButtonVariants::danger)
-                .child(marks)
-                .child(shown)
-                .accessibility_label(told.clone())
-                .tooltip(told)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if one {
-                        this.open_agent(host, &id, window, cx);
-                    } else {
-                        this.settings_of(host, window, cx);
-                    }
-                }))
-        });
-
-        let update_pill = match &self.updates.now {
+        let update_btn = match &self.updates.now {
             Updating::Found(found) => Some((
-                UpdateState::Available,
-                found.name.clone(),
+                CarbonGlyph::carbon(CarbonIcon::Upgrade)
+                    .size_length(px(14.))
+                    .color(theme::role(ColorRole::IconSecondary))
+                    .into_any_element(),
                 crate::tr_with("Update to %{version}", &[("version", &found.name)]),
+                theme::text2(),
             )),
-            Updating::Installing(what) => {
-                Some((UpdateState::Installing, String::new(), what.clone().into()))
-            }
+            Updating::Installing(what) => Some((
+                Spin::new("sb-upd-spin").size(14.).into_any_element(),
+                SharedString::from(what.clone()),
+                theme::text2(),
+            )),
             Updating::Ready => Some((
-                UpdateState::Ready,
-                String::new(),
+                CarbonGlyph::carbon(CarbonIcon::Restart)
+                    .size_length(px(14.))
+                    .color(theme::role(ColorRole::LinkPrimary))
+                    .into_any_element(),
                 crate::tr("Restart to update"),
+                theme::role(ColorRole::LinkPrimary),
             )),
             Updating::Failed(_) => Some((
-                UpdateState::Error,
-                String::new(),
+                CarbonGlyph::carbon(CarbonIcon::WarningFilled)
+                    .size_length(px(14.))
+                    .color(theme::role(ColorRole::SupportWarning))
+                    .into_any_element(),
                 crate::tr("Could not download update"),
+                theme::text2(),
             )),
             Updating::Idle | Updating::Checking | Updating::Newest => None,
         }
-        .map(|(state, version, label)| {
+        .map(|(lead, label, fg)| {
             let desk_upd = cx.entity();
-            UpdatePill::new("sb-update", state)
-                .version(version)
-                .label(label)
-                .on_click(move |window, cx| {
+            div()
+                .id("sb-update")
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(6.))
+                .h(px(28.))
+                .max_w(px(144.))
+                .px(px(6.))
+                .cursor_pointer()
+                .hover(|s| s.bg(theme::role(ColorRole::LayerHover01)))
+                .child(lead)
+                .child(
+                    ui::text(faces, label)
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_size(px(crate::style::CAPTION))
+                        .text_color(fg),
+                )
+                .on_click(move |_, window, cx| {
                     desk_upd.update(cx, |this, cx| match &this.updates.now {
                         Updating::Found(_) => this.install_update(cx),
                         Updating::Ready => this.reopen(window, cx),
@@ -690,7 +656,7 @@ impl Desk {
                 })
         });
 
-        let settings_row = div()
+        div()
             .flex()
             .flex_none()
             .items_center()
@@ -720,23 +686,7 @@ impl Desk {
                             }),
                     ),
             )
-            .children(pill);
-
-        div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .when_some(update_pill, |d, u| {
-                d.child(
-                    div()
-                        .px(px(12.))
-                        .py(px(8.))
-                        .border_t_1()
-                        .border_color(theme::border())
-                        .child(u),
-                )
-            })
-            .child(settings_row)
+            .children(update_btn)
     }
 }
 
@@ -810,40 +760,9 @@ pub(crate) fn gist(said: &str) -> String {
     ui::fit(&words, 110)
 }
 
-/// What agents need of you, worst first: one stopped, then one waiting
-/// on you to sign in or install it, then one installing.
-const NEEDS: [&str; 4] = ["Stopped", "Sign in", "Install", "Installing"];
-
-/// Where `need` ranks among `NEEDS`.
-fn worst(need: &str) -> usize {
-    NEEDS.iter().position(|n| *n == need).unwrap_or(NEEDS.len())
-}
-
-/// The pill's words for the needs of several agents, worst first: the
-/// worst's, and how many more when they differ.
-fn needs_shown(needs: &[&str]) -> SharedString {
-    match needs {
-        [first, rest @ ..] if rest.iter().any(|n| n != first) => crate::tr_with(
-            "%{word} +%{n}",
-            &[("word", &crate::tr(first)), ("n", &rest.len())],
-        ),
-        [first, ..] => crate::tr(first),
-        [] => SharedString::default(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{gist, needs_shown, worst};
-
-    #[test]
-    fn a_stopped_agent_leads_the_pill_however_many_install() {
-        let mut needs = vec!["Installing", "Install", "Stopped", "Sign in"];
-        needs.sort_by_key(|n| worst(n));
-        assert_eq!(needs, ["Stopped", "Sign in", "Install", "Installing"]);
-        assert_eq!(needs_shown(&needs), "Stopped +3");
-        assert_eq!(needs_shown(&["Installing", "Installing"]), "Installing");
-    }
+    use super::gist;
 
     #[test]
     fn a_cards_words_are_the_prose_without_code_trees_or_marks() {

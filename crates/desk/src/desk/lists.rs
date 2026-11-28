@@ -315,13 +315,6 @@ impl Desk {
         self.mark(key, cx, |f| f.unread = true);
     }
 
-    /// Settle pressed on the session `key`'s row: as t3code's, it and
-    /// each row the pointer is dragged over are settled as it is let go.
-    pub fn sweep_from(&mut self, key: u64, cx: &mut Context<Self>) {
-        self.sweep = vec![key];
-        cx.notify();
-    }
-
     /// The pointer, Settle held, passed over the session `key`'s row.
     pub fn sweep_over(&mut self, key: u64, cx: &mut Context<Self>) {
         if !self.sweep.is_empty() && !self.sweep.contains(&key) {
@@ -1176,11 +1169,25 @@ pub fn tag_counts<'a>(threads: impl IntoIterator<Item = &'a [String]>) -> Vec<(S
 
 /// What a thread in the sidebar's `Needs you` shelf is waiting on, when it
 /// belongs on that shelf (`Approval`, `SignIn`, or `Plan`).
-pub fn needs_you_why(s: &Session) -> Option<&'static str> {
+pub fn needs_you_why(s: &Session) -> Option<gpui::SharedString> {
     match status(s)? {
-        Status::Approval => Some("Answer a permission"),
-        Status::SignIn => Some("Sign in"),
-        Status::Plan => Some("Review plan"),
+        Status::Approval => {
+            if let Some(elicit) = s.eliciting() {
+                let n = elicit
+                    .form
+                    .as_ref()
+                    .map_or(1, |f| f.properties.len().max(1));
+                Some(if n > 1 {
+                    crate::tr_with("Answer %{n} questions", &[("n", &n)])
+                } else {
+                    crate::tr("Answer a question")
+                })
+            } else {
+                Some(crate::tr("Answer a permission"))
+            }
+        }
+        Status::SignIn => Some(crate::tr("Sign in")),
+        Status::Plan => Some(crate::tr("Review plan")),
         _ => None,
     }
 }
@@ -1410,8 +1417,34 @@ mod tests {
         );
         let mut s = Session::new(2, "claude-acp", "/r".into());
         s.state = State::SignIn;
-        assert_eq!(needs_you_why(&s), Some("Sign in"));
+        assert_eq!(needs_you_why(&s), Some("Sign in".into()));
         s.state = State::Working;
         assert_eq!(needs_you_why(&s), None);
+        let req_one: agent_client_protocol::v1::schema::CreateElicitationRequest =
+            serde_json::from_value(serde_json::json!({
+                "sessionId": "s",
+                "message": "Pick one",
+                "mode": "form",
+                "requestedSchema": {
+                    "type": "object",
+                    "properties": { "q1": { "type": "string" } }
+                }
+            }))
+            .unwrap();
+        s.elicited(1, req_one);
+        assert_eq!(needs_you_why(&s), Some("Answer a question".into()));
+        let req_two: agent_client_protocol::v1::schema::CreateElicitationRequest =
+            serde_json::from_value(serde_json::json!({
+                "sessionId": "s",
+                "message": "Pick two",
+                "mode": "form",
+                "requestedSchema": {
+                    "type": "object",
+                    "properties": { "q1": { "type": "string" }, "q2": { "type": "string" } }
+                }
+            }))
+            .unwrap();
+        s.elicited(2, req_two);
+        assert_eq!(needs_you_why(&s), Some("Answer 2 questions".into()));
     }
 }

@@ -8,40 +8,39 @@ use std::time::SystemTime;
 
 use gpui::component::{
     Sizable as _,
-    button::{Button, ButtonVariants as _},
     input::Input,
     kbd::Kbd,
-    menu::{ContextMenuExt as _, DropdownMenu as _},
+    menu::{ContextMenuExt as _, PopupMenu},
     tree::{TreeItem, TreeState},
 };
 use gpui::{
-    AnyElement, BoxShadow, Context, Div, ElementId, Entity, Focusable as _, SharedString, Stateful,
-    Window, div, point, prelude::*, px, radians,
+    Anchor, AnyElement, BoxShadow, Context, DismissEvent, Div, Entity, Focusable as _,
+    SharedString, Stateful, Window, anchored, deferred, div, point, prelude::*, px, radians,
 };
 use u0ui::{
     icons::{CarbonIcon, Icon as CarbonGlyph},
     t3::{
         Spin, Status as T3Status, fmt_elapsed,
-        review::PullRequestState,
         shell::{
-            Count, FolderCounts, IdentitySize, MachineKind, ProjectFavicon, PullRequestMiniBadge,
-            SidebarShelfHeader,
+            BadgeSize, ConnectionStatus, Count, EnvironmentBadge, FolderCounts, MachineKind,
+            ProjectFolderHeader, SidebarShelfHeader,
         },
     },
     tokens::ColorRole,
     u0::shell::{ServerHeader, ServerState},
 };
 
-use super::{Dragged, gist, menus::snooze_items};
+use super::{Dragged, gist};
 use crate::{
     desk::{Desk, Place, Renaming, lists},
     fonts::{Faces, Weighted as _},
     hub::{Host, Up},
     session::{Item, Session, State},
-    settings::{Icon as ProjectIcon, ProjectOrder, Sort},
+    settings::{Icon as ProjectIcon, ProjectGrouping, ProjectOrder, Sort},
     store, theme, ui, when,
 };
 
+const PROJECT_CAP: usize = 10;
 const SETTLED: usize = 10;
 const SETTLED_MORE: usize = 25;
 
@@ -117,6 +116,10 @@ fn shelf_is_open(expanded: &std::collections::HashSet<String>, shelf: Shelf) -> 
 
 fn folded_key(host: Host) -> String {
     format!("server-folded-{}", host.0)
+}
+
+fn proj_all_key(p: &Place) -> String {
+    format!("proj-all-{}:{}", p.host.0, p.folder.display())
 }
 
 fn shape(items: &[TreeItem], out: &mut String) {
@@ -288,6 +291,7 @@ struct ProjectGroup<'a> {
     name: String,
     open: bool,
     counts: FolderCounts,
+    total: usize,
     sessions: Vec<&'a Session>,
     hidden_by_tag: usize,
 }
@@ -301,9 +305,11 @@ struct MachineGroup<'a> {
 }
 
 struct SidebarProjection<'a> {
-    pinned: Option<ShelfGroup<'a>>,
     needs_you: Option<ShelfGroup<'a>>,
+    pinned: Option<ShelfGroup<'a>>,
+    grouping: ProjectGrouping,
     machines: Vec<MachineGroup<'a>>,
+    flat_sessions: Vec<&'a Session>,
     multi_machine: bool,
     hidden_projects: usize,
     snoozed: Option<ShelfGroup<'a>>,
@@ -320,6 +326,7 @@ struct SidebarSource<'a, 'b> {
     sessions: &'a [Session],
     machines: Vec<MachineSlot<'a>>,
     ordered_projects: Vec<(Place, String)>,
+    grouping: ProjectGrouping,
     filter: &'b [Place],
     tag_filter: &'b [String],
     expanded: &'b std::collections::HashSet<String>,
@@ -340,28 +347,15 @@ fn project_sidebar<'a>(src: &SidebarSource<'a, '_>) -> SidebarProjection<'a> {
                 .iter()
                 .all(|wanted| s.meta.tags.iter().any(|t| t == wanted))
     };
+    let visible_host = |host: Host| src.machines.iter().any(|m| m.host == host);
     let shown_project = |s: &Session| {
-        src.filter.is_empty()
-            || src
-                .filter
-                .contains(&(src.listed_under)(&Place::project_of(s)))
+        visible_host(s.host)
+            && (src.filter.is_empty()
+                || src
+                    .filter
+                    .contains(&(src.listed_under)(&Place::project_of(s))))
     };
     let shown = |s: &&Session| shown_project(s) && matches_tags(s);
-
-    let mut pinned: Vec<&Session> = src
-        .sessions
-        .iter()
-        .filter(|s| s.meta.flags.pinned.is_some() && s.meta.flags.settled.is_none())
-        .filter(|s| (src.listed_now)(s))
-        .filter(shown)
-        .collect();
-    pinned.sort_by_key(|s| s.meta.flags.pinned);
-    let pinned = (!pinned.is_empty()).then(|| ShelfGroup {
-        shelf: Shelf::Pinned,
-        open: shelf_is_open(src.expanded, Shelf::Pinned),
-        total: pinned.len(),
-        shown: pinned,
-    });
 
     let mut needs: Vec<&Session> = src
         .sessions
@@ -380,6 +374,21 @@ fn project_sidebar<'a>(src: &SidebarSource<'a, '_>) -> SidebarProjection<'a> {
         open: shelf_is_open(src.expanded, Shelf::NeedsYou),
         total: needs.len(),
         shown: needs,
+    });
+
+    let mut pinned: Vec<&Session> = src
+        .sessions
+        .iter()
+        .filter(|s| s.meta.flags.pinned.is_some() && s.meta.flags.settled.is_none())
+        .filter(|s| (src.listed_now)(s))
+        .filter(shown)
+        .collect();
+    pinned.sort_by_key(|s| s.meta.flags.pinned);
+    let pinned = (!pinned.is_empty()).then(|| ShelfGroup {
+        shelf: Shelf::Pinned,
+        open: shelf_is_open(src.expanded, Shelf::Pinned),
+        total: pinned.len(),
+        shown: pinned,
     });
 
     let multi_machine = src.machines.len() > 1;
@@ -411,16 +420,23 @@ fn project_sidebar<'a>(src: &SidebarSource<'a, '_>) -> SidebarProjection<'a> {
             all_active.sort_by(|a, b| (src.before)(a, b));
             let counts = folder_counts(&all_active);
             let unfiltered_len = all_active.iter().filter(|s| !(src.on_top)(s)).count();
-            let sessions: Vec<&Session> = all_active
+            let filtered: Vec<&Session> = all_active
                 .into_iter()
                 .filter(|s| !(src.on_top)(s) && matches_tags(s))
                 .collect();
-            let hidden_by_tag = unfiltered_len.saturating_sub(sessions.len());
+            let hidden_by_tag = unfiltered_len.saturating_sub(filtered.len());
+            let total = filtered.len();
+            let sessions = if src.expanded.contains(&proj_all_key(folder)) {
+                filtered
+            } else {
+                filtered.into_iter().take(PROJECT_CAP).collect()
+            };
             projects.push(ProjectGroup {
                 folder: folder.clone(),
                 name: name.clone(),
                 open: !src.closed.contains(folder),
                 counts,
+                total,
                 sessions,
                 hidden_by_tag,
             });
@@ -433,6 +449,22 @@ fn project_sidebar<'a>(src: &SidebarSource<'a, '_>) -> SidebarProjection<'a> {
             projects,
         });
     }
+
+    let mut flat_sessions: Vec<&Session> = if src.grouping == ProjectGrouping::Flat {
+        src.sessions
+            .iter()
+            .filter(|s| {
+                s.meta.flags.pinned.is_none()
+                    && s.meta.flags.settled.is_none()
+                    && (src.listed_now)(s)
+                    && !(src.on_top)(s)
+            })
+            .filter(shown)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    flat_sessions.sort_by(|a, b| (src.before)(a, b));
 
     let hidden_projects = src
         .sessions
@@ -471,9 +503,11 @@ fn project_sidebar<'a>(src: &SidebarSource<'a, '_>) -> SidebarProjection<'a> {
     });
 
     SidebarProjection {
-        pinned,
         needs_you,
+        pinned,
+        grouping: src.grouping,
         machines,
+        flat_sessions,
         multi_machine,
         hidden_projects,
         snoozed,
@@ -487,7 +521,7 @@ impl SidebarProjection<'_> {
         let mut order = Vec::new();
         let mut items = Vec::new();
 
-        for (shelf_opt, title) in [(&self.pinned, "Pinned"), (&self.needs_you, "Needs you")] {
+        for (shelf_opt, title) in [(&self.needs_you, "Needs you"), (&self.pinned, "Pinned")] {
             if let Some(g) = shelf_opt {
                 if g.open {
                     order.extend(g.shown.iter().map(|s| s.key));
@@ -500,26 +534,58 @@ impl SidebarProjection<'_> {
             }
         }
 
-        for m in &self.machines {
-            let mut under = Vec::with_capacity(m.projects.len());
-            for p in &m.projects {
-                if p.open && (m.open || !self.multi_machine) {
-                    order.extend(p.sessions.iter().map(|s| s.key));
+        match self.grouping {
+            ProjectGrouping::ByMachine => {
+                for m in &self.machines {
+                    let mut under = Vec::with_capacity(m.projects.len());
+                    for p in &m.projects {
+                        if p.open && (m.open || !self.multi_machine) {
+                            order.extend(p.sessions.iter().map(|s| s.key));
+                        }
+                        under.push(
+                            TreeItem::new(Row::Project(p.folder.clone()).id(), p.name.clone())
+                                .expanded(p.open)
+                                .children(p.sessions.iter().map(|s| leaf(s))),
+                        );
+                    }
+                    if self.multi_machine {
+                        items.push(
+                            TreeItem::new(Row::Server(m.host).id(), m.name.to_owned())
+                                .expanded(m.open)
+                                .children(under),
+                        );
+                    } else {
+                        items.extend(under);
+                    }
                 }
-                under.push(
-                    TreeItem::new(Row::Project(p.folder.clone()).id(), p.name.clone())
-                        .expanded(p.open)
-                        .children(p.sessions.iter().map(|s| leaf(s))),
-                );
             }
-            if self.multi_machine {
-                items.push(
-                    TreeItem::new(Row::Server(m.host).id(), m.name.to_owned())
-                        .expanded(m.open)
-                        .children(under),
-                );
-            } else {
-                items.extend(under);
+            ProjectGrouping::ByProject => {
+                for m in &self.machines {
+                    for p in &m.projects {
+                        if p.open {
+                            order.extend(p.sessions.iter().map(|s| s.key));
+                        }
+                        items.push(
+                            TreeItem::new(Row::Project(p.folder.clone()).id(), p.name.clone())
+                                .expanded(p.open)
+                                .children(p.sessions.iter().map(|s| leaf(s))),
+                        );
+                    }
+                }
+                for m in &self.machines {
+                    if m.host != Host::HERE {
+                        items.push(TreeItem::new(Row::Server(m.host).id(), m.name.to_owned()));
+                    }
+                }
+            }
+            ProjectGrouping::Flat => {
+                order.extend(self.flat_sessions.iter().map(|s| s.key));
+                items.extend(self.flat_sessions.iter().map(|s| leaf(s)));
+                for m in &self.machines {
+                    if m.host != Host::HERE {
+                        items.push(TreeItem::new(Row::Server(m.host).id(), m.name.to_owned()));
+                    }
+                }
             }
         }
 
@@ -544,21 +610,24 @@ impl SidebarProjection<'_> {
 
 impl Desk {
     fn sidebar_projection(&self, secs: u64) -> SidebarProjection<'_> {
-        let ordered_projects = self
-            .ordered_projects()
-            .into_iter()
-            .map(|p| {
-                let name = self.project_name(&p);
-                (p, name)
-            })
-            .collect();
-        let machines = self
+        let hidden: Vec<&String> = self.settings.hidden_servers.iter().collect();
+        let machines: Vec<MachineSlot<'_>> = self
             .machines
             .iter()
+            .filter(|m| m.host == Host::HERE || !hidden.contains(&&m.name))
             .map(|m| MachineSlot {
                 host: m.host,
                 name: &m.name,
                 up: &m.up,
+            })
+            .collect();
+        let ordered_projects = self
+            .ordered_projects()
+            .into_iter()
+            .filter(|p| machines.iter().any(|m| m.host == p.host))
+            .map(|p| {
+                let name = self.project_name(&p);
+                (p, name)
             })
             .collect();
         let listed_under = |p: &Place| self.listed_under(p);
@@ -569,6 +638,7 @@ impl Desk {
             sessions: &self.sessions.all,
             machines,
             ordered_projects,
+            grouping: self.settings.project_grouping,
             filter: &self.filter,
             tag_filter: &self.tag_filter,
             expanded: &self.expanded,
@@ -590,7 +660,7 @@ impl Desk {
     pub(crate) fn side_list(
         &self,
         faces: &Faces,
-        window: &gpui::Window,
+        window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let focus = self.side.read(cx).focus_handle(cx);
@@ -603,7 +673,13 @@ impl Desk {
                     .map(|e| e.item().id.clone())
             })
             .flatten();
-        let content = self.render_grouped_list(faces, selected_id.as_deref(), cx);
+        let kbd_menu_state: Entity<Option<(String, Entity<PopupMenu>)>> =
+            window.use_keyed_state("sb-kbd-menu", cx, |_, _| None);
+        let kbd_menu = kbd_menu_state.read(cx).clone();
+        let content =
+            self.render_grouped_list(faces, selected_id.as_deref(), kbd_menu.as_ref(), cx);
+        let desk = cx.entity();
+        let side_entity = self.side.clone();
 
         div()
             .id("sb-list")
@@ -613,11 +689,50 @@ impl Desk {
             .flex_1()
             .min_h(px(0.))
             .overflow_y_scroll()
-            .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
-                if this.side_key(&e.keystroke, window, cx) {
-                    cx.stop_propagation();
-                }
-            }))
+            .on_key_down(
+                cx.listener(move |this, e: &gpui::KeyDownEvent, window, cx| {
+                    if e.keystroke.modifiers.shift && e.keystroke.key == "f10" {
+                        let row_id = this
+                            .side
+                            .read(cx)
+                            .selected_entry()
+                            .map(|entry| entry.item().id.to_string());
+                        if let Some(row_id) = row_id
+                            && matches!(
+                                Row::of(&row_id),
+                                Some(Row::Session(_) | Row::Project(_) | Row::Server(_))
+                            )
+                        {
+                            let menu_desk = desk.clone();
+                            let id_for_menu = row_id.clone();
+                            let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
+                                Desk::side_menu(&menu_desk, &id_for_menu, menu, window, cx)
+                            });
+                            let clear = kbd_menu_state.clone();
+                            let tree = side_entity.clone();
+                            window
+                                .subscribe(&menu, cx, move |_, _: &DismissEvent, window, cx| {
+                                    clear.update(cx, |m, cx| {
+                                        *m = None;
+                                        cx.notify();
+                                    });
+                                    tree.read(cx).focus_handle(cx).focus(window, cx);
+                                })
+                                .detach();
+                            menu.focus_handle(cx).focus(window, cx);
+                            kbd_menu_state.update(cx, |m, cx| {
+                                *m = Some((row_id, menu));
+                                cx.notify();
+                            });
+                            cx.stop_propagation();
+                            return;
+                        }
+                    }
+                    if this.side_key(&e.keystroke, window, cx) {
+                        cx.stop_propagation();
+                    }
+                }),
+            )
             .children(content)
     }
 
@@ -625,11 +740,13 @@ impl Desk {
         &self,
         faces: &Faces,
         selected_id: Option<&str>,
+        kbd_menu: Option<&(String, Entity<PopupMenu>)>,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let desk = cx.entity();
         let now = SystemTime::now();
         let proj = self.sidebar_projection(store::secs(now));
+        let dragging = cx.has_active_drag();
         let mut groups: Vec<AnyElement> = Vec::new();
         let push_group = |groups: &mut Vec<AnyElement>, tight: bool, group: Div| {
             let mt = if groups.is_empty() {
@@ -637,70 +754,197 @@ impl Desk {
             } else if tight {
                 4.
             } else {
-                20.
+                8.
             };
             groups.push(group.mt(px(mt)).flex_none().into_any_element());
         };
+        let env_badge_for = |host: Host, name: &str, up: &Up| {
+            EnvironmentBadge::new(name.to_owned())
+                .kind(machine_kind(host, name))
+                .status(connection_status(up))
+                .size(BadgeSize::Sm)
+                .id(SharedString::from(format!("env-badge-{}", host.0)))
+        };
+
+        if let Some(g) = &proj.needs_you {
+            let kbd_head = selected_id == Some(Row::Shelf(Shelf::NeedsYou).id().as_ref());
+            let mut grp = div()
+                .flex()
+                .flex_col()
+                .child(self.needs_you_header(faces, g.total, g.open, kbd_head, &desk));
+            if g.open {
+                for s in &g.shown {
+                    let place = Place::project_of(s);
+                    let where_name = if s.host == Host::HERE {
+                        self.project_name(&place)
+                    } else {
+                        self.project_on(&place)
+                    };
+                    let why = lists::needs_you_why(s).unwrap_or_default();
+                    let meta = format!("{where_name} · {why}");
+                    let kbd = selected_id == Some(Row::Session(s.key).id().as_ref());
+                    grp =
+                        grp.child(self.thread_item(faces, s, Some(meta), kbd, kbd_menu, &desk, cx));
+                }
+            }
+            push_group(&mut groups, false, grp);
+        }
 
         if let Some(g) = &proj.pinned {
             let d = desk.clone();
+            let kbd_head = selected_id == Some(Row::Shelf(Shelf::Pinned).id().as_ref());
             let mut grp = div().flex().flex_col().child(
-                SidebarShelfHeader::new("sb-shelf-pinned", crate::tr("Pinned"))
-                    .count(g.total)
-                    .expanded(g.open)
-                    .on_toggle(move |_, cx| {
-                        d.update(cx, |this, cx| this.toggle_shelf(Shelf::Pinned, cx));
-                    }),
+                div()
+                    .relative()
+                    .child(
+                        SidebarShelfHeader::new("sb-shelf-pinned", crate::tr("Pinned"))
+                            .count(g.total)
+                            .expanded(g.open)
+                            .on_toggle(move |_, cx| {
+                                d.update(cx, |this, cx| this.toggle_shelf(Shelf::Pinned, cx));
+                            }),
+                    )
+                    .children(kbd_ring(kbd_head)),
             );
             if g.open {
                 for s in &g.shown {
                     let kbd = selected_id == Some(Row::Session(s.key).id().as_ref());
-                    grp = grp.child(self.thread_item(faces, s, None, kbd, &desk, cx));
+                    let meta = Some(self.pinned_meta_line(s));
+                    grp = grp.child(self.thread_item(faces, s, meta, kbd, kbd_menu, &desk, cx));
                 }
             }
             push_group(&mut groups, false, grp);
         }
 
-        if let Some(g) = &proj.needs_you {
-            let mut grp = div()
-                .flex()
-                .flex_col()
-                .child(self.needs_you_header(faces, g.total, g.open, &desk));
-            if g.open {
-                for s in &g.shown {
-                    let why = lists::needs_you_why(s).map(crate::tr).unwrap_or_default();
-                    let meta = format!("{} · {why}", self.project_on(&Place::project_of(s)));
-                    let kbd = selected_id == Some(Row::Session(s.key).id().as_ref());
-                    grp = grp.child(self.thread_item(faces, s, Some(meta), kbd, &desk, cx));
-                }
-            }
-            push_group(&mut groups, false, grp);
-        }
-
-        for m in &proj.machines {
-            if proj.multi_machine {
-                let server_head = self.render_server_header(
-                    m.host,
-                    m.name,
-                    m.up,
-                    m.projects.len(),
-                    m.open,
-                    &desk,
-                );
-                push_group(&mut groups, false, server_head);
-                if !m.open {
-                    continue;
-                }
-            }
-            for p in &m.projects {
+        let mut render_project =
+            |groups: &mut Vec<AnyElement>,
+             p: &ProjectGroup<'_>,
+             badge: Option<EnvironmentBadge>| {
+                let drop_group = SharedString::from(format!(
+                    "pgrp-{}-{}",
+                    p.folder.host.0,
+                    p.folder.folder.display()
+                ));
+                let onto = Row::Project(p.folder.clone());
+                let drop_desk = desk.clone();
+                let kbd_proj = selected_id == Some(onto.id().as_ref());
                 let mut grp = div()
+                    .id(drop_group.clone())
+                    .group(drop_group.clone())
                     .flex()
                     .flex_col()
-                    .child(self.project_header(faces, &p.folder, p.counts, p.open, &desk, cx));
+                    .drag_over::<Dragged>(|st, _, _, _| {
+                        st.bg(theme::role(ColorRole::LayerHover01))
+                            .shadow(drop_frame())
+                    })
+                    .on_drop(move |d: &Dragged, _, cx| {
+                        drop_desk.update(cx, |this, cx| this.dropped(d.key, &onto, cx));
+                    })
+                    .child(self.project_header(
+                        faces, &p.folder, p.counts, p.open, badge, kbd_proj, kbd_menu, &desk, cx,
+                    ))
+                    .when(dragging, |g| {
+                        g.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .pl(px(36.))
+                                .pr(px(12.))
+                                .h(px(0.))
+                                .overflow_hidden()
+                                .invisible()
+                                .group_drag_over::<Dragged>(drop_group.clone(), |st| {
+                                    st.h(px(28.)).visible()
+                                })
+                                .child(
+                                    CarbonGlyph::carbon(CarbonIcon::ArrowDown)
+                                        .size_length(px(16.))
+                                        .color(theme::role(ColorRole::IconPrimary))
+                                        .flex_none(),
+                                )
+                                .child(
+                                    ui::text(
+                                        faces,
+                                        crate::tr_with(
+                                            "Drop to move it to %{project}",
+                                            &[("project", &p.name)],
+                                        ),
+                                    )
+                                    .min_w(px(0.))
+                                    .truncate()
+                                    .text_size(px(crate::style::CAPTION))
+                                    .text_color(theme::text()),
+                                ),
+                        )
+                    });
                 if p.open {
+                    if p.total > PROJECT_CAP {
+                        let working = p.counts.working;
+                        let failed = p.counts.failed;
+                        let mut summary =
+                            crate::tr_with("%{n} threads", &[("n", &p.total)]).to_string();
+                        if working > 0 {
+                            summary.push_str(" · ");
+                            summary.push_str(&crate::tr_with("%{n} working", &[("n", &working)]));
+                        }
+                        if failed > 0 {
+                            summary.push_str(" · ");
+                            summary.push_str(&crate::tr_with("%{n} failed", &[("n", &failed)]));
+                        }
+                        grp = grp.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .h(px(24.))
+                                .pl(px(36.))
+                                .pr(px(12.))
+                                .child(
+                                    ui::text(faces, summary)
+                                        .min_w(px(0.))
+                                        .truncate()
+                                        .text_size(px(crate::style::CAPTION))
+                                        .text_color(theme::text2()),
+                                ),
+                        );
+                    }
                     for s in &p.sessions {
                         let kbd = selected_id == Some(Row::Session(s.key).id().as_ref());
-                        grp = grp.child(self.thread_item(faces, s, None, kbd, &desk, cx));
+                        grp = grp.child(self.thread_item(faces, s, None, kbd, kbd_menu, &desk, cx));
+                    }
+                    if p.total > p.sessions.len() {
+                        let rest = p.total - p.sessions.len();
+                        let expand_desk = desk.clone();
+                        let expand_key = proj_all_key(&p.folder);
+                        grp = grp.child(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "proj-more-{}-{}",
+                                    p.folder.host.0,
+                                    p.folder.folder.display()
+                                )))
+                                .flex()
+                                .items_center()
+                                .h(px(32.))
+                                .pl(px(36.))
+                                .pr(px(12.))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(theme::role(ColorRole::LayerHover01)))
+                                .on_click(move |_, _, cx| {
+                                    expand_desk.update(cx, |d, cx| {
+                                        d.expanded.insert(expand_key.clone());
+                                        cx.notify();
+                                    });
+                                })
+                                .child(
+                                    ui::text(
+                                        faces,
+                                        crate::tr_with("Show %{n} more", &[("n", &rest)]),
+                                    )
+                                    .text_size(px(crate::style::CAPTION))
+                                    .text_color(theme::role(ColorRole::LinkPrimary)),
+                                ),
+                        );
                     }
                     if !self.tag_filter.is_empty() && p.hidden_by_tag > 0 {
                         let tags_str = self
@@ -731,21 +975,120 @@ impl Desk {
                                     ui::text(
                                         faces,
                                         format!(
-                                            "{} · {}",
+                                            "{} · ",
                                             crate::tr_with(
                                                 "%{n} more hidden by %{tags}",
                                                 &[("n", &p.hidden_by_tag), ("tags", &tags_str)],
-                                            ),
-                                            crate::tr("Clear")
+                                            )
                                         ),
                                     )
                                     .text_size(px(crate::style::CAPTION))
                                     .text_color(theme::text2()),
+                                )
+                                .child(
+                                    ui::text(faces, crate::tr("Clear"))
+                                        .text_size(px(crate::style::CAPTION))
+                                        .text_color(theme::role(ColorRole::LinkPrimary)),
                                 ),
                         );
                     }
                 }
-                push_group(&mut groups, false, grp);
+                push_group(groups, false, div().child(grp));
+            };
+
+        let other_macs_header = |has_before: bool| {
+            div()
+                .when(has_before, |d| d.border_t_1().border_color(theme::border()))
+                .px(px(12.))
+                .pt(px(10.))
+                .pb(px(4.))
+                .child(
+                    ui::text(faces, crate::tr("Other Macs"))
+                        .text_size(px(crate::style::CAPTION))
+                        .weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(theme::text2()),
+                )
+        };
+
+        match proj.grouping {
+            ProjectGrouping::ByMachine => {
+                let mut others_shown = false;
+                for m in &proj.machines {
+                    if proj.multi_machine {
+                        if m.host != Host::HERE && !others_shown {
+                            others_shown = true;
+                            let has_before = !groups.is_empty();
+                            push_group(&mut groups, false, other_macs_header(has_before));
+                        }
+                        let kbd_srv = selected_id == Some(Row::Server(m.host).id().as_ref());
+                        let server_head = self.render_server_header(
+                            m.host, m.name, m.up, m.open, kbd_srv, kbd_menu, &desk,
+                        );
+                        push_group(&mut groups, others_shown, server_head);
+                        if !m.open {
+                            continue;
+                        }
+                    }
+                    for p in &m.projects {
+                        render_project(&mut groups, p, None);
+                    }
+                }
+            }
+            ProjectGrouping::ByProject => {
+                for m in &proj.machines {
+                    for p in &m.projects {
+                        let badge = (proj.multi_machine && m.host != Host::HERE)
+                            .then(|| env_badge_for(m.host, m.name, m.up));
+                        render_project(&mut groups, p, badge);
+                    }
+                }
+                if proj.multi_machine {
+                    let remotes: Vec<&MachineGroup<'_>> = proj
+                        .machines
+                        .iter()
+                        .filter(|m| m.host != Host::HERE)
+                        .collect();
+                    if !remotes.is_empty() {
+                        let has_before = !groups.is_empty();
+                        push_group(&mut groups, false, other_macs_header(has_before));
+                        for m in remotes {
+                            let kbd_srv = selected_id == Some(Row::Server(m.host).id().as_ref());
+                            let server_head = self.render_server_header(
+                                m.host, m.name, m.up, true, kbd_srv, kbd_menu, &desk,
+                            );
+                            push_group(&mut groups, true, server_head);
+                        }
+                    }
+                }
+            }
+            ProjectGrouping::Flat => {
+                if !proj.flat_sessions.is_empty() {
+                    let mut grp = div().flex().flex_col();
+                    for s in &proj.flat_sessions {
+                        let kbd = selected_id == Some(Row::Session(s.key).id().as_ref());
+                        let meta = Some(self.pinned_meta_line(s));
+                        grp = grp.child(self.thread_item(faces, s, meta, kbd, kbd_menu, &desk, cx));
+                    }
+                    push_group(&mut groups, false, grp);
+                }
+                if proj.multi_machine {
+                    let remotes: Vec<&MachineGroup<'_>> = proj
+                        .machines
+                        .iter()
+                        .filter(|m| m.host != Host::HERE)
+                        .collect();
+                    if !remotes.is_empty() {
+                        let has_before = !groups.is_empty();
+                        push_group(&mut groups, false, other_macs_header(has_before));
+                        for m in remotes {
+                            let kbd_srv = selected_id == Some(Row::Server(m.host).id().as_ref());
+                            let server_head = self.render_server_header(
+                                m.host, m.name, m.up, true, kbd_srv, kbd_menu, &desk,
+                            );
+                            push_group(&mut groups, true, server_head);
+                        }
+                    }
+                }
             }
         }
 
@@ -761,7 +1104,8 @@ impl Desk {
                         .flex()
                         .items_center()
                         .h(px(32.))
-                        .px(px(12.))
+                        .pl(px(36.))
+                        .pr(px(12.))
                         .cursor_pointer()
                         .on_click(move |_, _, cx| {
                             clear.update(cx, |d, cx| {
@@ -773,16 +1117,20 @@ impl Desk {
                             ui::text(
                                 faces,
                                 format!(
-                                    "{} · {}",
+                                    "{} · ",
                                     crate::tr_with(
                                         "%{n} in other projects hidden",
                                         &[("n", &proj.hidden_projects)]
-                                    ),
-                                    crate::tr("Clear")
+                                    )
                                 ),
                             )
                             .text_size(px(crate::style::CAPTION))
                             .text_color(theme::text2()),
+                        )
+                        .child(
+                            ui::text(faces, crate::tr("Clear"))
+                                .text_size(px(crate::style::CAPTION))
+                                .text_color(theme::role(ColorRole::LinkPrimary)),
                         ),
                 ),
             );
@@ -797,10 +1145,14 @@ impl Desk {
             });
             let toggle_desk = desk.clone();
             let drop_desk = desk.clone();
+            let kbd_shelf = selected_id == Some(Row::Shelf(kind).id().as_ref());
             let mut grp = div()
                 .id(SharedString::from(format!("shelf-wrap-{kind:?}")))
                 .flex()
                 .flex_col()
+                .when(!prev_shelf && !groups.is_empty(), |d| {
+                    d.border_t_1().border_color(theme::border()).pt(px(4.))
+                })
                 .drag_over::<Dragged>(|st, _, _, _| {
                     st.bg(theme::role(ColorRole::LayerHover01))
                         .shadow(drop_frame())
@@ -809,15 +1161,20 @@ impl Desk {
                     drop_desk.update(cx, |this, cx| this.dropped(d.key, &Row::Shelf(kind), cx));
                 })
                 .child(
-                    SidebarShelfHeader::new(
-                        SharedString::from(format!("sb-shelf-{kind:?}")),
-                        label,
-                    )
-                    .count(g.total)
-                    .expanded(g.open)
-                    .on_toggle(move |_, cx| {
-                        toggle_desk.update(cx, |this, cx| this.toggle_shelf(kind, cx));
-                    }),
+                    div()
+                        .relative()
+                        .child(
+                            SidebarShelfHeader::new(
+                                SharedString::from(format!("sb-shelf-{kind:?}")),
+                                label,
+                            )
+                            .count(g.total)
+                            .expanded(g.open)
+                            .on_toggle(move |_, cx| {
+                                toggle_desk.update(cx, |this, cx| this.toggle_shelf(kind, cx));
+                            }),
+                        )
+                        .children(kbd_ring(kbd_shelf)),
                 );
             if g.open {
                 for s in &g.shown {
@@ -830,14 +1187,16 @@ impl Desk {
                         })
                         .flatten();
                     let kbd = selected_id == Some(Row::Session(s.key).id().as_ref());
-                    grp = grp.child(self.thread_item(faces, s, meta, kbd, &desk, cx));
+                    grp = grp.child(self.thread_item(faces, s, meta, kbd, kbd_menu, &desk, cx));
                 }
                 if g.total > g.shown.len() {
                     let rest = (g.total - g.shown.len()).min(SETTLED_MORE);
                     let more_desk = desk.clone();
+                    let kbd_more = selected_id == Some(Row::More.id().as_ref());
                     grp = grp.child(
                         div()
                             .id("sb-settled-more")
+                            .relative()
                             .flex()
                             .items_center()
                             .h(px(32.))
@@ -854,8 +1213,9 @@ impl Desk {
                             .child(
                                 ui::text(faces, crate::tr_with("Show %{n} more", &[("n", &rest)]))
                                     .text_size(px(crate::style::CAPTION))
-                                    .text_color(theme::text2()),
-                            ),
+                                    .text_color(theme::role(ColorRole::LinkPrimary)),
+                            )
+                            .children(kbd_ring(kbd_more)),
                     );
                 }
             }
@@ -871,12 +1231,14 @@ impl Desk {
         faces: &Faces,
         count: usize,
         open: bool,
+        kbd_selected: bool,
         desk: &Entity<Self>,
     ) -> Stateful<Div> {
         let _ = self;
         let desk = desk.clone();
         div()
             .id("sb-needs-head")
+            .relative()
             .flex()
             .items_center()
             .h(px(32.))
@@ -906,6 +1268,7 @@ impl Desk {
                     )
                     .child(Count::new(count).status(T3Status::NeedsYou)),
             )
+            .children(kbd_ring(kbd_selected))
     }
 
     fn render_server_header(
@@ -913,8 +1276,9 @@ impl Desk {
         host: Host,
         name: &str,
         up: &Up,
-        project_count: usize,
         open: bool,
+        kbd_selected: bool,
+        kbd_menu: Option<&(String, Entity<PopupMenu>)>,
         desk: &Entity<Self>,
     ) -> Div {
         let _ = self;
@@ -930,15 +1294,14 @@ impl Desk {
         };
         let (toggle_desk, reach_desk, menu_desk) = (desk.clone(), desk.clone(), desk.clone());
         let id_str = Row::Server(host).id();
+        let menu_open = kbd_menu
+            .filter(|(id, _)| id == id_str.as_ref())
+            .map(|(_, m)| m.clone());
         let mut header = ServerHeader::new(
             SharedString::from(format!("sb-server-{}", host.0)),
             name.to_uppercase(),
         )
-        .kind(if host == Host::HERE {
-            MachineKind::Laptop
-        } else {
-            MachineKind::Server
-        })
+        .kind(machine_kind(host, name))
         .state(state)
         .state_label(label)
         .expanded(open)
@@ -949,30 +1312,49 @@ impl Desk {
         .on_reach(move |_, cx| {
             reach_desk.update(cx, |d, cx| d.reach_again(host, cx));
         });
-        if project_count > 0 {
-            header = header.count(project_count);
-        }
-        if host == Host::HERE {
-            header = header.version(env!("CARGO_PKG_VERSION"));
-        }
         if let Some(reason) = why {
             header = header.reason(reason);
         }
-        div().child(div().child(header).context_menu(move |menu, window, cx| {
-            Desk::side_menu(&menu_desk, &id_str, menu, window, cx)
-        }))
+        div().child(
+            div()
+                .relative()
+                .child(header)
+                .children(kbd_ring(kbd_selected))
+                .children(menu_open.map(|m| {
+                    deferred(anchored().anchor(Anchor::TopLeft).child(m)).with_priority(1)
+                }))
+                .context_menu(move |menu, window, cx| {
+                    Desk::side_menu(&menu_desk, &id_str, menu, window, cx)
+                }),
+        )
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "each argument names one distinct fact of the project header row"
+    )]
     fn project_header(
         &self,
         faces: &Faces,
         folder: &Place,
         counts: FolderCounts,
         open: bool,
+        badge: Option<EnvironmentBadge>,
+        kbd_selected: bool,
+        kbd_menu: Option<&(String, Entity<PopupMenu>)>,
         desk: &Entity<Self>,
-        cx: &mut Context<Self>,
+        _cx: &mut Context<Self>,
     ) -> Div {
-        let dragging = cx.has_active_drag();
+        if matches!(&self.renaming, Some(Renaming::Project(f)) if f == folder) {
+            return div()
+                .flex()
+                .items_center()
+                .h(px(32.))
+                .pl(px(36.))
+                .pr(px(8.))
+                .child(self.rename_field());
+        }
+
         let project_name = self.project_name(folder);
         let group = SharedString::from(format!(
             "prow-{}-{}",
@@ -980,167 +1362,101 @@ impl Desk {
             folder.folder.display()
         ));
         let row_id = Row::Project(folder.clone()).id();
-        let avatar: AnyElement = match self.icon_of(folder) {
-            Some(ProjectIcon::Picture(path)) => ProjectFavicon::new(project_name.clone())
-                .size(IdentitySize::Sm)
-                .src(path)
-                .into_any_element(),
-            Some(icon @ ProjectIcon::Mark { .. }) => {
-                crate::desk::projects::project_icon(Some(icon), 20.)
-            }
-            None => ProjectFavicon::new(project_name.clone())
-                .size(IdentitySize::Sm)
-                .into_any_element(),
-        };
-        let name_el: AnyElement = if matches!(&self.renaming, Some(Renaming::Project(f)) if f == folder)
-        {
-            self.rename_field().into_any_element()
-        } else {
-            ui::text(faces, project_name.clone())
-                .flex_shrink(1.)
-                .min_w(px(40.))
-                .truncate()
-                .text_size(px(crate::style::BODY))
-                .weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(theme::text())
-                .into_any_element()
-        };
-
-        let count_pills = div()
-            .flex()
-            .flex_none()
-            .gap(px(2.))
-            .children((counts.visible().into_iter()).map(|(st, n)| Count::new(n).status(st)));
-
-        let (toggle_desk, add_desk, drop_desk, menu_desk) =
-            (desk.clone(), desk.clone(), desk.clone(), desk.clone());
-        let (toggle_folder, add_folder, onto) =
-            (folder.clone(), folder.clone(), Row::Project(folder.clone()));
+        let menu_open = kbd_menu
+            .filter(|(id, _)| id == row_id.as_ref())
+            .map(|(_, m)| m.clone());
+        let (toggle_desk, add_desk, menu_desk) = (desk.clone(), desk.clone(), desk.clone());
+        let (toggle_folder, add_folder) = (folder.clone(), folder.clone());
         let new_tip = crate::tr_with("New thread in %{name}", &[("name", &project_name)]);
 
-        div().child(
-            div()
-                .id(group.clone())
-                .group(group.clone())
-                .relative()
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .h(px(32.))
-                .pr(px(8.))
-                .hover(|s| s.bg(theme::role(ColorRole::LayerHover01)))
-                .drag_over::<Dragged>(|st, _, _, _| {
-                    st.bg(theme::role(ColorRole::LayerHover01))
-                        .shadow(drop_frame())
-                })
-                .on_drop(move |d: &Dragged, _, cx| {
-                    drop_desk.update(cx, |this, cx| this.dropped(d.key, &onto, cx));
-                })
-                .child(
+        let mut header = ProjectFolderHeader::new(group, project_name)
+            .counts(counts)
+            .pinned(self.prefs(folder).pinned)
+            .expanded(open)
+            .new_thread_label(new_tip)
+            .on_toggle(move |_, cx| {
+                toggle_desk.update(cx, |d, cx| d.toggle_project_open(&toggle_folder, cx));
+            })
+            .on_new_thread(move |window, cx| {
+                add_desk.update(cx, |d, cx| d.new_in(add_folder.clone(), window, cx));
+            });
+        if let Some(ProjectIcon::Picture(path)) = self.icon_of(folder) {
+            header = header.favicon(path);
+        }
+        if let Some(env) = badge {
+            header = header.environment(env);
+        }
+
+        let branch_line = self
+            .settings
+            .two_line_projects
+            .then(|| {
+                self.sessions
+                    .all
+                    .iter()
+                    .filter(|s| {
+                        self.listed_under(&Place::project_of(s)) == *folder && self.listed_now(s)
+                    })
+                    .max_by_key(|s| self.sorted_at(s))
+                    .and_then(|s| s.branch.clone())
+            })
+            .flatten();
+
+        div()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .relative()
+                    .child(header)
+                    .children(kbd_ring(kbd_selected))
+                    .children(menu_open.map(|m| {
+                        deferred(anchored().anchor(Anchor::TopLeft).child(m)).with_priority(1)
+                    }))
+                    .context_menu(move |menu, window, cx| {
+                        Desk::side_menu(&menu_desk, &row_id, menu, window, cx)
+                    }),
+            )
+            .when_some(branch_line, |d, branch| {
+                d.child(
                     div()
-                        .id((ElementId::from(group.clone()), "main"))
                         .flex()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .h_full()
                         .items_center()
-                        .gap(px(10.))
-                        .px(px(12.))
-                        .cursor_pointer()
-                        .on_click(move |_, _, cx| {
-                            toggle_desk
-                                .update(cx, |d, cx| d.toggle_project_open(&toggle_folder, cx));
-                        })
+                        .gap(px(4.))
+                        .h(px(18.))
+                        .pl(px(36.))
+                        .pr(px(12.))
                         .child(
-                            CarbonGlyph::carbon(CarbonIcon::ChevronDown)
-                                .size_length(px(16.))
-                                .color(theme::muted())
-                                .rotate(radians(if open { 0. } else { -FRAC_PI_2 }))
+                            CarbonGlyph::carbon(CarbonIcon::Branch)
+                                .size_length(px(12.))
+                                .color(theme::faint())
                                 .flex_none(),
                         )
-                        .child(avatar)
-                        .child(name_el),
-                )
-                .child(count_pills)
-                .when(self.prefs(folder).pinned, |d| {
-                    d.child(
-                        CarbonGlyph::carbon(CarbonIcon::PinFilled)
-                            .size_length(px(14.))
-                            .color(theme::muted())
-                            .flex_none(),
-                    )
-                })
-                .child(
-                    div()
-                        .flex_none()
-                        .invisible()
-                        .group_hover(group.clone(), gpui::Styled::visible)
                         .child(
-                            Button::new(SharedString::from(format!(
-                                "new-in-{}-{}",
-                                folder.host.0,
-                                folder.folder.display()
-                            )))
-                            .ghost()
-                            .xsmall()
-                            .child(
-                                CarbonGlyph::carbon(CarbonIcon::Add)
-                                    .size_length(px(16.))
-                                    .color(theme::muted()),
-                            )
-                            .accessibility_label(new_tip.clone())
-                            .tooltip(new_tip)
-                            .on_click(move |_, window, cx| {
-                                cx.stop_propagation();
-                                add_desk
-                                    .update(cx, |d, cx| d.new_in(add_folder.clone(), window, cx));
-                            }),
+                            ui::mono(faces, branch)
+                                .min_w(px(0.))
+                                .truncate()
+                                .text_size(px(crate::style::CAPTION))
+                                .text_color(theme::faint()),
                         ),
                 )
-                // A thread dragged over it is told where it goes, laid over
-                // the row (its name said in the words) so nothing moves; only
-                // while a drag goes on, since it takes the row's clicks.
-                .when(dragging, |row| {
-                    row.child(
-                        div()
-                            .absolute()
-                            // Inside the drop outline, which stays drawn.
-                            .inset(px(2.))
-                            .flex()
-                            .items_center()
-                            .px(px(10.))
-                            .bg(theme::role(ColorRole::LayerHover01))
-                            .invisible()
-                            .drag_over::<Dragged>(|st, _, _, _| st.visible())
-                            .child(
-                                ui::text(
-                                    faces,
-                                    crate::tr_with(
-                                        "Drop to move it to %{project}",
-                                        &[("project", &project_name)],
-                                    ),
-                                )
-                                .text_size(px(crate::style::CAPTION))
-                                .text_color(theme::link()),
-                            ),
-                    )
-                })
-                .context_menu(move |menu, window, cx| {
-                    Desk::side_menu(&menu_desk, &row_id, menu, window, cx)
-                }),
-        )
+            })
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "each argument names one distinct fact of the thread row"
+    )]
     fn thread_item(
         &self,
         faces: &Faces,
         s: &Session,
         meta_override: Option<String>,
         kbd_selected: bool,
+        kbd_menu: Option<&(String, Entity<PopupMenu>)>,
         desk: &Entity<Self>,
-        cx: &mut Context<Self>,
+        _cx: &mut Context<Self>,
     ) -> Div {
-        let _ = cx;
         let key = s.key;
         let row_id = Row::Session(key).id();
         if self.renaming == Some(Renaming::Session { key, here: false }) {
@@ -1166,8 +1482,13 @@ impl Desk {
         } else {
             theme::faint()
         };
-        // The agent is its logo at the head of the line; its name is in the tip.
-        let meta_text = meta_override.or_else(|| self.thread_meta_line(s));
+        let agent_name = self.agent_short_name(&s.meta.agent);
+        let meta_rest = meta_override.unwrap_or_else(|| self.thread_meta_line(s));
+        let meta_text = if meta_rest.is_empty() {
+            agent_name
+        } else {
+            format!("{agent_name} · {meta_rest}")
+        };
 
         let title_str = s.shown_title().to_owned();
         let title_color = if highlighted || unread {
@@ -1209,20 +1530,7 @@ impl Desk {
                 .into_any_element()
         };
 
-        let pr_badge = s.git.pr.as_ref().map(|pr| {
-            let state = match pr.state.as_str() {
-                "merged" => PullRequestState::Merged,
-                "closed" => PullRequestState::Closed,
-                _ if pr.draft => PullRequestState::Draft,
-                _ => PullRequestState::Open,
-            };
-            PullRequestMiniBadge::new(u32::try_from(pr.number).unwrap_or(0), state)
-        });
-
         let pinned = s.meta.flags.pinned.is_some();
-        let snoozed = s.meta.flags.snoozed.is_some_and(|t| t > store::secs(now));
-        let settled = s.meta.flags.settled.is_some();
-        let on_hover = self.thread_hover_actions(key, pinned, snoozed, settled, desk);
 
         let mut tip = format!(
             "{}\n{} · {}",
@@ -1256,11 +1564,14 @@ impl Desk {
         let (click, drop, files, menu_desk) =
             (desk.clone(), desk.clone(), desk.clone(), desk.clone());
         let (over, up, up_out) = (desk.clone(), desk.clone(), desk.clone());
+        let menu_open = kbd_menu
+            .filter(|(id, _)| id == row_id.as_ref())
+            .map(|(_, m)| m.clone());
 
         div().child(
             div()
                 .id(group.clone())
-                .group(group.clone())
+                .group(group)
                 .relative()
                 .flex()
                 .w_full()
@@ -1284,15 +1595,10 @@ impl Desk {
                 .when(!highlighted, |d| {
                     d.hover(|st| st.bg(theme::role(ColorRole::LayerHover01)))
                 })
-                .when(kbd_selected, |d| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .border_2()
-                            .border_color(theme::role(ColorRole::Focus)),
-                    )
-                })
+                .children(kbd_ring(kbd_selected))
+                .children(menu_open.map(|m| {
+                    deferred(anchored().anchor(Anchor::TopLeft).child(m)).with_priority(1)
+                }))
                 .tooltip(ui::tip(tip))
                 .child(
                     div()
@@ -1301,7 +1607,7 @@ impl Desk {
                         .items_center()
                         .justify_center()
                         .w(px(16.))
-                        .h(px(20.))
+                        .h(px(crate::style::prose_line()))
                         .child(status_glyph),
                 )
                 .child(
@@ -1316,18 +1622,18 @@ impl Desk {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(6.))
+                                .gap(px(4.))
                                 .min_w(px(0.))
                                 .min_h(px(crate::style::caption_line()))
-                                .child(ui::mark(faces, &self.mark_of(&s.meta.agent), 12.))
-                                .children(meta_text.filter(|m| !m.is_empty()).map(|m| {
-                                    ui::text(faces, m)
+                                .child(ui::mark(faces, &self.mark_of(&s.meta.agent), 14.))
+                                .child(
+                                    ui::text(faces, meta_text)
                                         .min_w(px(0.))
                                         .truncate()
                                         .text_size(px(crate::style::CAPTION))
                                         .line_height(px(crate::style::caption_line()))
-                                        .text_color(meta_color)
-                                })),
+                                        .text_color(meta_color),
+                                ),
                         ),
                 )
                 .child(
@@ -1336,8 +1642,7 @@ impl Desk {
                         .flex_none()
                         .items_center()
                         .gap(px(6.))
-                        .h(px(20.))
-                        .children(pr_badge)
+                        .h(px(crate::style::prose_line()))
                         .when(pinned, |d| {
                             d.child(
                                 CarbonGlyph::carbon(CarbonIcon::PinFilled)
@@ -1353,24 +1658,6 @@ impl Desk {
                             )
                         })
                         .child(right_text),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .right(px(8.))
-                        .top(px(2.))
-                        .h(px(28.))
-                        .flex()
-                        .items_center()
-                        .pl(px(4.))
-                        .bg(if highlighted {
-                            theme::role(ColorRole::LayerSelected01)
-                        } else {
-                            theme::role(ColorRole::LayerHover01)
-                        })
-                        .invisible()
-                        .group_hover(group, gpui::Styled::visible)
-                        .child(on_hover),
                 )
                 .on_click(move |e, window, cx| {
                     click.update(cx, |this, cx| this.side_click(key, e, window, cx));
@@ -1409,7 +1696,24 @@ impl Desk {
         )
     }
 
-    fn thread_meta_line(&self, s: &Session) -> Option<String> {
+    fn agent_short_name(&self, id: &str) -> String {
+        let name = self.name_of(id);
+        match name.as_str() {
+            "Claude Code" => "Claude".into(),
+            _ => name,
+        }
+    }
+
+    fn pinned_meta_line(&self, s: &Session) -> String {
+        let mut parts = vec![self.project_name(&Place::project_of(s))];
+        let rest = self.thread_meta_line(s);
+        if !rest.is_empty() {
+            parts.push(rest);
+        }
+        parts.join(" · ")
+    }
+
+    fn thread_meta_line(&self, s: &Session) -> String {
         let mut parts: Vec<String> = Vec::new();
         if let Some(server) = self.server_chip(s.host).filter(|_| s.host != Host::HERE) {
             parts.push(server.to_owned());
@@ -1418,9 +1722,16 @@ impl Desk {
             lists::status(s),
             Some(lists::Status::Failed | lists::Status::Limited)
         ) {
-            parts.push(crate::tr(lists::status(s)?.word()).to_string());
+            let reason = match &s.state {
+                State::Broken(why) if !why.trim().is_empty() => ui::fit(why.trim(), 24),
+                _ => crate::tr(lists::status(s).map_or("Failed", lists::Status::word)).to_string(),
+            };
+            parts.push(reason);
         } else if let Some(pr) = &s.git.pr {
             parts.push(format!("PR #{} {}", pr.number, pr.state));
+        } else if let Some(link) = (s.meta.links.iter()).find(|l| l.kind == crate::github::Kind::Pr)
+        {
+            parts.push(format!("PR #{}", link.number));
         }
         if !s.meta.tags.is_empty() {
             parts.push(
@@ -1432,68 +1743,7 @@ impl Desk {
                     .join(" "),
             );
         }
-        Some(parts.join(" · "))
-    }
-
-    fn thread_hover_actions(
-        &self,
-        key: u64,
-        pinned: bool,
-        snoozed: bool,
-        settled: bool,
-        desk: &Entity<Self>,
-    ) -> Div {
-        let _ = self;
-        let act = |id: &str, icon: &str, tip: &str| {
-            Button::new(SharedString::from(format!("{id}-{key}")))
-                .ghost()
-                .xsmall()
-                .child(ui::icon(icon, 14.))
-                .accessibility_label(crate::tr(tip))
-                .tooltip(crate::tr(tip))
-        };
-        let unpin = desk.clone();
-        let row = div().flex().items_center().gap(px(2.)).when(pinned, |d| {
-            d.child(act("unpin", "pin", "Unpin").on_click(move |_, _, cx| {
-                cx.stop_propagation();
-                unpin.update(cx, |d, cx| d.unpin(vec![key], cx));
-            }))
-        });
-        if snoozed || settled {
-            let desk = desk.clone();
-            row.child(
-                act("back", "undo-2", if snoozed { "Wake" } else { "Un-settle" }).on_click(
-                    move |_, _, cx| {
-                        cx.stop_propagation();
-                        desk.update(cx, |d, cx| {
-                            if snoozed {
-                                d.wake(key, cx);
-                            } else {
-                                d.toggle_settled(key, cx);
-                            }
-                        });
-                    },
-                ),
-            )
-        } else {
-            let (snooze, settle) = (desk.clone(), desk.clone());
-            row.child(
-                act("snooze", "clock", "Snooze")
-                    .dropdown_menu(move |menu, _, cx| snooze_items(menu, &snooze, &[key], cx)),
-            )
-            .child(
-                act(
-                    "settle",
-                    "check",
-                    "Settle · drag across rows to settle them too",
-                )
-                .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
-                    cx.stop_propagation();
-                    settle.update(cx, |d, cx| d.sweep_from(key, cx));
-                })
-                .on_click(|_, _, cx| cx.stop_propagation()),
-            )
-        }
+        parts.join(" · ")
     }
 
     pub(crate) fn dropped(&mut self, moved: u64, on: &Row, cx: &mut Context<Self>) {
@@ -1519,7 +1769,22 @@ impl Desk {
             Row::Session(key) if flags(*key).is_some_and(|f| f.settled.is_some()) => {
                 self.undoable(lists::Undone::Settle, &[moved], cx);
             }
-            Row::Session(_) | Row::Project(_) => self.mark(moved, cx, |f| {
+            Row::Project(place) => {
+                if let Some(s) = self.sessions.at_mut(moved)
+                    && s.host == place.host
+                {
+                    s.meta.project.clone_from(&place.folder);
+                    if s.meta.worktree.is_none() {
+                        s.meta.folder.clone_from(&place.folder);
+                    }
+                }
+                self.mark(moved, cx, |f| {
+                    f.pinned = None;
+                    f.settled = None;
+                    f.snoozed = None;
+                });
+            }
+            Row::Session(_) => self.mark(moved, cx, |f| {
                 f.pinned = None;
                 f.settled = None;
                 f.snoozed = None;
@@ -1699,12 +1964,45 @@ fn folder_counts(sessions: &[&Session]) -> FolderCounts {
         match lists::status(s) {
             Some(lists::Status::Failed | lists::Status::Limited) => c.failed += 1,
             Some(lists::Status::Working) => c.working += 1,
-            Some(lists::Status::Done | lists::Status::Woke) => c.done += 1,
+            Some(lists::Status::Done | lists::Status::Woke) | None => c.done += 1,
             // What needs you is counted on its own shelf, not again here.
-            Some(lists::Status::Approval | lists::Status::SignIn | lists::Status::Plan) | None => {}
+            Some(lists::Status::Approval | lists::Status::SignIn | lists::Status::Plan) => {}
         }
     }
     c
+}
+
+fn kbd_ring(on: bool) -> Option<Div> {
+    on.then(|| {
+        div()
+            .absolute()
+            .inset_0()
+            .border_2()
+            .border_color(theme::role(ColorRole::Focus))
+    })
+}
+
+fn machine_kind(host: Host, name: &str) -> MachineKind {
+    if host == Host::HERE {
+        return MachineKind::Laptop;
+    }
+    let low = name.to_lowercase();
+    if low.contains("book") || low.contains("laptop") {
+        MachineKind::Laptop
+    } else if low.contains("studio") || low.contains("imac") || low.contains("mac") {
+        MachineKind::Desktop
+    } else {
+        MachineKind::Server
+    }
+}
+
+fn connection_status(up: &Up) -> ConnectionStatus {
+    match up {
+        Up::On => ConnectionStatus::Connected,
+        Up::Reaching => ConnectionStatus::Connecting,
+        Up::Lost(_) => ConnectionStatus::Offline,
+        Up::Refused(_) => ConnectionStatus::Error,
+    }
 }
 
 fn drop_frame() -> Vec<BoxShadow> {
@@ -1732,7 +2030,7 @@ pub(crate) fn side_tree(window: &mut Window, cx: &mut Context<Desk>) -> Entity<T
 }
 
 /// What leads a thread in a list (the sidebar, ⌘K): where it stands,
-/// else whether it is a draft, unread, said in, or new.
+/// else whether it is a draft, unread, or idle read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Glyph {
     Working,
@@ -1752,10 +2050,9 @@ impl Glyph {
                 Self::NeedsYou
             }
             Some(lists::Status::Failed | lists::Status::Limited) => Self::Failed,
+            Some(lists::Status::Done) => Self::Done,
             _ if s.is_draft() => Self::Draft,
             _ if s.meta.flags.unread => Self::Unread,
-            // One kept and not read back yet has its turns in its record.
-            _ if !s.items.is_empty() || s.state == State::Closed => Self::Done,
             _ => Self::New,
         }
     }
@@ -1785,8 +2082,11 @@ pub(crate) fn glyph(g: Glyph, key: u64) -> AnyElement {
             .rounded_full()
             .bg(theme::role(ColorRole::Interactive))
             .into_any_element(),
-        Glyph::Done => carbon(CarbonIcon::CheckmarkFilled, theme::muted()),
-        Glyph::New => carbon(CarbonIcon::Chat, theme::muted()),
+        Glyph::Done => carbon(
+            CarbonIcon::CheckmarkFilled,
+            theme::role(ColorRole::SupportSuccess),
+        ),
+        Glyph::New => carbon(CarbonIcon::Chat, theme::role(ColorRole::IconSecondary)),
     }
 }
 
@@ -1805,9 +2105,9 @@ mod tests {
         assert_eq!(Glyph::of(&s), Glyph::Failed);
         s.state = State::Idle;
         s.items.push(Item::You("hi".into()));
-        assert_eq!(Glyph::of(&s), Glyph::Unread);
-        s.meta.flags.unread = false;
         assert_eq!(Glyph::of(&s), Glyph::Done);
+        s.meta.flags.unread = false;
+        assert_eq!(Glyph::of(&s), Glyph::New);
     }
 
     #[test]
@@ -1824,7 +2124,7 @@ mod tests {
     fn a_thread_not_opened_yet_shows_how_its_last_turn_ended() {
         let meta = Session::new(1, "codex", "/p".into()).meta;
         let s = Session::stored(1, Host::HERE, meta.clone());
-        assert_eq!(Glyph::of(&s), Glyph::Done);
+        assert_eq!(Glyph::of(&s), Glyph::New);
         let mut failed = meta;
         failed.flags.failed = true;
         let s = Session::stored(2, Host::HERE, failed);
@@ -1929,6 +2229,7 @@ mod tests {
                 },
             ],
             ordered_projects: vec![(local, "app".into()), (remote, "api".into())],
+            grouping: ProjectGrouping::ByMachine,
             filter: &[],
             tag_filter: &tag_filter,
             expanded: &expanded,
@@ -1950,9 +2251,9 @@ mod tests {
         assert_eq!(proj.machines[0].projects[0].hidden_by_tag, 1);
 
         let (tree, order) = proj.tree_items();
-        assert_eq!(order, vec![1, 2, 3, 5]);
+        assert_eq!(order, vec![2, 1, 3, 5]);
         let tree_ids: Vec<&str> = tree.iter().map(|i| i.id.as_ref()).collect();
-        assert_eq!(tree_ids, vec!["h:pinned", "h:needs", "m:0", "m:1", "m:2"]);
+        assert_eq!(tree_ids, vec!["h:needs", "h:pinned", "m:0", "m:1", "m:2"]);
         // Server m:1 has project /remote/api once with session 5; m:2 has 0 projects.
         assert_eq!(tree[3].children.len(), 1);
         assert_eq!(tree[3].children[0].children.len(), 1);

@@ -54,6 +54,8 @@ enum Act {
     CopyPromptLink,
     CopyVersion,
     Restart,
+    Retitle,
+    NewInWorktree,
     Beside,
     Unread,
     Archive,
@@ -584,6 +586,27 @@ impl Desk {
                 crate::tr("Restart the thread"),
                 Act::Restart,
             ));
+            if s.meta.id.is_some() {
+                rows.push(Row::new(
+                    "retry",
+                    crate::tr("Regenerate title"),
+                    Act::Retitle,
+                ));
+            }
+            if s.meta.worktree.is_some() {
+                let branch = s
+                    .branch
+                    .clone()
+                    .unwrap_or_else(|| crate::tr("its worktree").to_string());
+                rows.push(Row::new(
+                    "square-pen",
+                    crate::tr_with(
+                        "New thread on %{branch}",
+                        &[("branch", &ui::fit(&branch, 22))],
+                    ),
+                    Act::NewInWorktree,
+                ));
+            }
             let pinned = s.meta.flags.pinned.is_some();
             rows.push(key("pin", if pinned { "Unpin" } else { "Pin" }));
             let settled = s.meta.flags.settled.is_some();
@@ -1111,6 +1134,16 @@ impl Desk {
             Act::CopyPromptLink => self.copy_prompt_link(cx),
             Act::CopyVersion => Self::copy_version(cx),
             Act::Restart => self.restart(window, cx),
+            Act::Retitle => {
+                if let Some(key) = self.current {
+                    self.retitle(key, cx);
+                }
+            }
+            Act::NewInWorktree => {
+                if let Some(key) = self.current {
+                    self.new_in_worktree(key, window, cx);
+                }
+            }
             Act::Beside => {
                 if let Some(key) = self.current {
                     self.ask_beside(key, cx);
