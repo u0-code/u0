@@ -17,12 +17,12 @@ use u0ui::{
         select::Select,
     },
     icons::{CarbonIcon, Icon as CarbonGlyph},
-    t3::{Status, StatusPill, fmt_elapsed},
+    t3::{MachineKind, Status, StatusPill, fmt_elapsed},
     theme::LayerLevel,
     tokens::{ColorRole, TypeStyle},
     typography::TypeStyled as _,
     u0::{
-        devices::{PairingCard, PairingCardTexts},
+        devices::{PairConfirmSheet, PairConfirmTexts, PairingCard, PairingCardTexts},
         primitives::CopyField,
     },
 };
@@ -56,7 +56,16 @@ pub struct PendingPair {
     pub code: String,
     pub kept: String,
     pub print: String,
-    pub both: bool,
+}
+
+/// Infer whether a paired device label describes a phone or laptop.
+pub(super) fn device_kind(label: &str) -> MachineKind {
+    let lower = label.to_lowercase();
+    if lower.contains("iphone") || lower.contains("phone") || lower.contains("android") {
+        MachineKind::Phone
+    } else {
+        MachineKind::Laptop
+    }
 }
 
 /// Shorten a `SHA256:...` fingerprint to `SHA256:abcdef…1234` when compact
@@ -606,20 +615,23 @@ impl Desk {
             Scope::Full => crate::tr("everything").to_string(),
         };
         let summary = match dev.until {
-            Some(ts) => format!(
-                "{standing_short}, until {}",
-                when::short_at(store::time(ts), now, self.settings.twelve)
-            ),
+            Some(ts) => crate::tr_with(
+                "%{what}, until %{when}",
+                &[
+                    ("what", &standing_short),
+                    (
+                        "when",
+                        &when::short_at(store::time(ts), now, self.settings.twelve),
+                    ),
+                ],
+            )
+            .to_string(),
             None => standing_short,
         };
 
-        let is_phone = dev.label.to_lowercase().contains("iphone")
-            || dev.label.to_lowercase().contains("phone")
-            || dev.label.to_lowercase().contains("android");
-        let icon = if is_phone {
-            CarbonIcon::Mobile
-        } else {
-            CarbonIcon::Laptop
+        let icon = match device_kind(&dev.label) {
+            MachineKind::Phone => CarbonIcon::Mobile,
+            _ => CarbonIcon::Laptop,
         };
 
         let pub_approve = dev.key.clone();
@@ -757,6 +769,48 @@ impl Desk {
         )
     }
 
+    /// Build a localized [`PairingCard`] for the active offer (or an expired
+    /// card when none is live).
+    pub(super) fn pairing_card(
+        &self,
+        id: &'static str,
+        body: SharedString,
+        cx: &mut Context<Self>,
+    ) -> PairingCard {
+        let now_secs = store::secs(SystemTime::now());
+        let live = self.pages.shared.as_ref().and_then(|s| s.offer);
+        let active_offer = self
+            .pages
+            .offered
+            .clone()
+            .filter(|(_, made, g)| live == Some((*made, *g)));
+        let (link_str, expires_in) = match active_offer {
+            Some((l, made, _)) => (l, 600u64.saturating_sub(now_secs.saturating_sub(made))),
+            None => (String::new(), 0),
+        };
+        let texts = PairingCardTexts {
+            title: crate::tr("Pair a phone or another Mac"),
+            body,
+            link: crate::tr("Pairing link"),
+            qr: crate::tr("Pairing QR code"),
+            link_expired: crate::tr("Link expired"),
+            expired: crate::tr("Expired"),
+            expires_in: Rc::new(|t| crate::tr_with("Expires in %{time}", &[("time", &t)])),
+            new_link: crate::tr("New link"),
+        };
+        let desk_renew = cx.entity();
+        PairingCard::new(id)
+            .link(link_str)
+            .expires_in(expires_in)
+            .texts(texts)
+            .on_new_link(move |_, cx| {
+                desk_renew.update(cx, |this, cx| {
+                    this.new_link();
+                    cx.notify();
+                });
+            })
+    }
+
     /// Reusable Carbon pairing-link generator controls + `PairingCard`
     /// (`Pairing.dc.html` Section 2 & `SetAccess.dc.html`).
     pub(crate) fn pairing_offer_controls(&self, faces: &Faces, cx: &mut Context<Self>) -> Div {
@@ -857,44 +911,17 @@ impl Desk {
             .size(FieldSize::Sm)
             .layer(LayerLevel::Two);
 
-        let now_secs = store::secs(SystemTime::now());
         let live = self.pages.shared.as_ref().and_then(|s| s.offer);
-        let active_offer = self
+        let has_live_link = self
             .pages
             .offered
-            .clone()
-            .filter(|(_, made, g)| live == Some((*made, *g)));
-        let (link_str, expires_in) = match active_offer {
-            Some((l, made, _)) => {
-                let elapsed = now_secs.saturating_sub(made);
-                (l, 600u64.saturating_sub(elapsed))
-            }
-            None => (String::new(), 0),
-        };
-
-        let texts = PairingCardTexts {
-            title: crate::tr("Pair a phone or another Mac"),
-            body: crate::tr(
-                "Scan with the app on your phone, or open the link on the other device.",
-            ),
-            link: crate::tr("Pairing link"),
-            qr: crate::tr("Pairing QR code"),
-            link_expired: crate::tr("Link expired"),
-            expired: crate::tr("Expired"),
-            expires_in: Rc::new(|t| crate::tr_with("Expires in %{time}", &[("time", &t)])),
-            new_link: crate::tr("New link"),
-        };
-        let desk_renew = cx.entity();
-        let card = PairingCard::new("pair-live-card")
-            .link(link_str.clone())
-            .expires_in(expires_in)
-            .texts(texts)
-            .on_new_link(move |_, cx| {
-                desk_renew.update(cx, |this, cx| {
-                    this.new_link();
-                    cx.notify();
-                });
-            });
+            .as_ref()
+            .is_some_and(|(_, made, g)| live == Some((*made, *g)));
+        let card = self.pairing_card(
+            "pair-live-card",
+            crate::tr("Scan with the app on your phone, or open the link on the other device."),
+            cx,
+        );
 
         // Active read-only guests (`Guest.dc.html` `.gh-guest`).
         let now = SystemTime::now();
@@ -941,10 +968,17 @@ impl Desk {
                 let until_note = g.until.map_or_else(
                     || crate::tr("until revoked").to_string(),
                     |u| {
-                        format!(
-                            "until {}",
-                            when::short_at(store::time(u), now, self.settings.twelve)
+                        crate::tr_with(
+                            "%{what}, until %{when}",
+                            &[
+                                ("what", &crate::tr("Read only")),
+                                (
+                                    "when",
+                                    &when::short_at(store::time(u), now, self.settings.twelve),
+                                ),
+                            ],
                         )
+                        .to_string()
                     },
                 );
                 let pub_key = g.key.clone();
@@ -983,7 +1017,7 @@ impl Desk {
                         ),
                 );
             }
-            if !link_str.is_empty() {
+            if has_live_link {
                 col = col.child(
                     div().ml(px(-16.)).mt(px(-8.)).child(
                         Button::new("withdraw-ro-link", crate::tr("Withdraw this link"))
@@ -1095,111 +1129,43 @@ impl Desk {
                     )),
             );
 
+        let _ = faces;
         let right_col = confirm.map(|pending| {
             let can_pair_back = self.machines[0].local().is_some();
             let host = pending.way.host.clone();
-            let desk_toggle = cx.entity();
             let desk_cancel = cx.entity();
             let desk_ok = cx.entity();
-            let pending_for_toggle = pending.clone();
             let pending_for_ok = pending.clone();
-
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w(px(0.))
-                .gap(px(12.))
-                .pl(px(32.))
-                .border_l_1()
-                .border_color(theme::role(ColorRole::BorderSubtle01))
-                .child(
-                    div()
-                        .type_style(TypeStyle::HeadingCompact01)
-                        .text_color(theme::role(ColorRole::TextPrimary))
-                        .child(crate::tr_with("Pair with “%{host}”?", &[("host", &host)])),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.))
-                        .child(pgc_kv_row(
-                            crate::tr("Host"),
-                            ui::mono(faces, host.clone()).text_size(px(12.)),
-                        ))
-                        .child(pgc_kv_row(
-                            crate::tr("Key"),
-                            crate::tr_with(
-                                "%{print}, for %{host} alone; its private half stays in the Keychain",
-                                &[
-                                    ("print", &short_fingerprint(&pending.print)),
-                                    ("host", &host),
-                                ],
-                            ),
-                        )),
-                )
-                .when(can_pair_back, |d| {
-                    d.child(
-                        Checkbox::new("modal-pair-both-cb")
-                            .label(crate::tr("Also let it control this Mac"))
-                            .checked(pending.both)
-                            .on_checked_change(move |on, _, cx| {
-                                let mut next = pending_for_toggle.clone();
-                                next.both = on;
-                                desk_toggle.update(cx, |this, cx| {
-                                    this.pages.pairing_modal =
-                                        Some(PairingModal::Control { confirm: Some(next) });
-                                    cx.notify();
-                                });
-                            }),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .line_height(px(16.))
-                            .text_color(theme::role(ColorRole::TextHelper))
-                            .child(crate::tr_with(
-                                "This Mac listens and %{host} pairs back, if its link allows Pair both ways.",
-                                &[("host", &host)],
-                            )),
-                    )
-                })
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .ml(px(-16.))
-                        .child(
-                            Button::new("modal-pair-cancel", crate::tr("Cancel"))
-                                .variant(ButtonVariant::Ghost)
-                                .size(ButtonSize::Sm)
-                                .on_click(move |_, window, cx| {
-                                    desk_cancel.update(cx, |this, cx| {
-                                        this.close_pairing_dialog(window, cx);
-                                    });
-                                }),
-                        )
-                        .child(
-                            Button::new("modal-pair-confirm", crate::tr("Pair"))
-                                .variant(ButtonVariant::Primary)
-                                .size(ButtonSize::Sm)
-                                .on_click(move |_, window, cx| {
-                                    let p = pending_for_ok.clone();
-                                    desk_ok.update(cx, |this, cx| {
-                                        this.pair_with(
-                                            &p.way,
-                                            &p.code,
-                                            &p.kept,
-                                            p.both && can_pair_back,
-                                            cx,
-                                        );
-                                        this.close_pairing_dialog(window, cx);
-                                    });
-                                }),
-                        ),
-                )
+            let texts = PairConfirmTexts {
+                title: Rc::new(|d| crate::tr_with("Pair with “%{host}”?", &[("host", &d)])),
+                control: crate::tr("Also let it control this Mac"),
+                allow: crate::tr("Pair"),
+                ..PairConfirmTexts::default()
+            };
+            div().flex_1().min_w(px(0.)).child(
+                PairConfirmSheet::new("modal-pair-confirm-sheet")
+                    .device(host)
+                    .fingerprint(short_fingerprint(&pending.print))
+                    .texts(texts)
+                    .on_allow(move |can_control, window, cx| {
+                        let p = pending_for_ok.clone();
+                        desk_ok.update(cx, |this, cx| {
+                            this.pair_with(
+                                &p.way,
+                                &p.code,
+                                &p.kept,
+                                can_control && can_pair_back,
+                                cx,
+                            );
+                            this.close_pairing_dialog(window, cx);
+                        });
+                    })
+                    .on_deny(move |window, cx| {
+                        desk_cancel.update(cx, |this, cx| {
+                            this.close_pairing_dialog(window, cx);
+                        });
+                    }),
+            )
         });
 
         pgc_card()
@@ -1236,7 +1202,6 @@ impl Desk {
             code,
             kept,
             print,
-            both: false,
         };
         self.open_pair_another_dialog(Some(pending), window, cx);
     }

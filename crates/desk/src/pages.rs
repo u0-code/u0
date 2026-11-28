@@ -33,7 +33,6 @@ mod voice;
 mod worktrees;
 mod writing;
 
-pub(crate) use diagnostics::process_tree;
 pub use settings::{Folder, Tab, height as settings_height};
 
 use gpui::component::input::{InputEvent, InputState, TextareaState};
@@ -137,8 +136,6 @@ pub struct Pages {
     /// What u0 runs (the agents among it, by id and process id), and
     /// the warnings and errors in its log: Settings › Diagnostics.
     pub processes: (Vec<(String, u32)>, crate::diagnostics::Processes),
-    /// Those processes as gpui-kit's tree.
-    pub process_tree: Entity<gpui::component::tree::TreeState>,
     pub troubles: Vec<crate::diagnostics::LogTrouble>,
     /// Random install id read from `telemetry.json` for About and Telemetry.
     pub install_id: Option<String>,
@@ -305,7 +302,6 @@ impl Pages {
             show_all_themes: false,
             editing_theme: None,
             processes: Default::default(),
-            process_tree: cx.new(|cx| gpui::component::tree::TreeState::new(cx)),
             troubles: Vec::new(),
             install_id: None,
 

@@ -7,8 +7,17 @@
 //! for each and how each stands, and pairing with a link. And the sheet
 //! that asks before pairing, which can pair both ways.
 
-use gpui::component::{Sizable as _, input::Input};
-use gpui::{AnyElement, ClipboardItem, Context, SharedString, Window, div, prelude::*, px};
+use std::rc::Rc;
+
+use gpui::{AnyElement, Context, SharedString, Window, div, prelude::*, px};
+use u0ui::{
+    components::{form::FieldSize, input::Input},
+    theme::LayerLevel,
+    u0::devices::{
+        DeviceRow, DeviceRowTexts, MacRow, MacRowTexts, MacState, TunnelRow, TunnelRowTexts,
+        TunnelState,
+    },
+};
 
 use super::srow::{SGroup, SRow, carbon_page, whole_row};
 use crate::{
@@ -17,7 +26,6 @@ use crate::{
     fonts::Faces,
     hub::{Host, Machine, Up},
     key::{self, Key},
-    link,
     reach::{Bind, Route},
     servers::Servers,
     share::{Share, Tunnel},
@@ -28,24 +36,6 @@ use crate::{
 /// How long ago `secs` (since 1970) was.
 fn ago(secs: u64) -> String {
     when::ago(crate::store::time(secs), std::time::SystemTime::now())
-}
-
-/// The QR code of `link`, black on white whatever the theme, inside its
-/// quiet zone of four modules: drawn by qrcode as an SVG. A module is 4
-/// points, a whole number of pixels at any scale, so its edges stay sharp.
-fn qr(link: &str) -> gpui::Img {
-    const MODULE: u32 = 4;
-    let code = link::qr(link);
-    let side = (code.width() as u32 + 8) * MODULE;
-    let svg = code
-        .render::<qrcode::render::svg::Color>()
-        .module_dimensions(MODULE, MODULE)
-        .build();
-    gpui::img(std::sync::Arc::new(gpui::Image::from_bytes(
-        gpui::ImageFormat::Svg,
-        svg.into_bytes(),
-    )))
-    .size(px(side as f32))
 }
 
 /// What a pairing link made for `grant` lets in, said in a phrase.
@@ -169,8 +159,17 @@ impl Desk {
                 .control(
                     div()
                         .flex()
+                        .items_center()
                         .gap(px(6.))
-                        .child(div().w(px(90.)).child(Input::new(&self.pages.port).small()))
+                        .child(
+                            div().w(px(90.)).child(
+                                Input::new("devices-port", &self.pages.port)
+                                    .hide_label(true)
+                                    .label(crate::tr("Port"))
+                                    .size(FieldSize::Sm)
+                                    .layer(LayerLevel::Two),
+                            ),
+                        )
                         .child(
                             ui::button("set-port", crate::tr("Use"), Weight::Secondary).on_click(
                                 cx.listener(|this, _, window, cx| this.set_port(window, cx)),
@@ -234,13 +233,13 @@ impl Desk {
             groups.push(SGroup::of(crate::tr("Reach"), self.reached(cx)));
             groups.push(SGroup::of(
                 crate::tr("Devices that control this Mac"),
-                self.devices(cx),
+                self.devices(faces, cx),
             ));
         }
         if control || self.pages.servers_refused.is_some() {
             groups.push(SGroup::of(
                 crate::tr("Macs this Mac controls"),
-                self.machines(faces, cx),
+                self.machines(cx),
             ));
             if control {
                 groups.push(SGroup::of(
@@ -366,70 +365,22 @@ impl Desk {
             .into_search_row();
         // The link this desk made, while the server says it is still good.
         let live = self.pages.shared.as_ref().and_then(|s| s.offer);
-        let Some((link, at, made_for)) =
-            (self.pages.offered.clone()).filter(|(_, made, grant)| live == Some((*made, *grant)))
-        else {
-            let desk_pair = cx.entity();
-            return vec![
-                scope,
-                ends,
-                ask,
-                both,
-                way,
-                SRow::new("pair-renew-row", crate::tr("Pairing link"))
-                    .description(crate::tr(
-                        "The last link was used, or is out of date: make another.",
-                    ))
-                    .button(
-                        crate::tr("New link"),
-                        u0ui::components::button::ButtonVariant::Primary,
-                        move |_, cx| {
-                            desk_pair.update(cx, |this, _| this.new_link());
-                        },
-                    )
-                    .into_search_row(),
-            ];
+        let body = match (self.pages.offered.clone())
+            .filter(|(_, made, grant)| live == Some((*made, *grant)))
+        {
+            Some((_, _, made_for)) => granted(made_for),
+            None => crate::tr("The last link was used, or is out of date: make another."),
         };
-        let lets_in = granted(made_for);
-        // The link on a line of its own: it is long, and wraps.
-        let copy = link.clone();
         vec![
             scope,
             ends,
             ask,
             both,
             way,
-            SRow::new("pair-link-row", link.clone())
-                .description(crate::tr_with(
-                    "%{lets_in}. Works once, within 10 minutes (made %{ago}).",
-                    &[("lets_in", &lets_in), ("ago", &ago(at))],
-                ))
-                .control(
-                    div()
-                        .flex()
-                        .gap(px(6.))
-                        .child(
-                            super::srow::button("copy-link", crate::tr("Copy"), Weight::Secondary)
-                                .on_click(move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
-                                }),
-                        )
-                        .child(
-                            super::srow::button("pair", crate::tr("New link"), Weight::Quiet)
-                                .on_click(cx.listener(|this, _, _, _| this.new_link())),
-                        ),
-                )
-                .into_search_row(),
-            // Its QR code under it, for a camera to read off this screen.
             whole_row(
-                "pair-qr-row",
-                "",
-                div()
-                    .w_full()
-                    .p(px(16.))
-                    .flex()
-                    .justify_center()
-                    .child(qr(&link)),
+                "pair-card-row",
+                "pairing link qr code",
+                self.pairing_card("settings-pair-card", body, cx),
             ),
         ]
     }
@@ -479,30 +430,48 @@ impl Desk {
             return Vec::new();
         };
         let missing_cf = self.pages.on == Host::HERE && !self.on_path.contains(&"cloudflared");
-        let (status, running) = match &shared.tunnel {
-            Tunnel::Off if missing_cf => (
-                crate::tr("cloudflared is not installed: brew install cloudflared"),
-                false,
-            ),
-            Tunnel::Off => (crate::tr("Off"), false),
-            Tunnel::Starting => (crate::tr("Starting"), true),
-            Tunnel::Up(host) => (
-                crate::tr_with("Connected at %{host}", &[("host", host)]),
-                true,
-            ),
-            Tunnel::Down(why) => (crate::tr_with("Stopped: %{why}", &[("why", why)]), false),
+        let tunnel_state = match &shared.tunnel {
+            Tunnel::Off if missing_cf => TunnelState::Missing,
+            Tunnel::Off => TunnelState::Stopped,
+            Tunnel::Starting => TunnelState::Starting,
+            Tunnel::Up(_) => TunnelState::Running,
+            Tunnel::Down(_) => TunnelState::Error,
         };
-        let tunnel = SRow::new("tunnel-row", crate::tr("Tunnel (cloudflared)"))
-            .description(status)
-            .control(
-                super::srow::button(
-                    "tunnel",
-                    crate::tr(if running { "Stop" } else { "Start" }),
-                    Weight::Secondary,
-                )
-                .on_click(cx.listener(move |this, _, _, _| this.share(Share::Tunnel(!running)))),
-            )
-            .into_search_row();
+        let err_why = match &shared.tunnel {
+            Tunnel::Down(why) => Some(why.clone()),
+            _ => None,
+        };
+        let texts = TunnelRowTexts {
+            title: crate::tr("Tunnel"),
+            tool: crate::tr("cloudflared"),
+            state: Rc::new(move |s| match s {
+                TunnelState::Running => crate::tr("Running"),
+                TunnelState::Starting => crate::tr("Starting"),
+                TunnelState::Stopped => crate::tr("Stopped"),
+                TunnelState::Error => match &err_why {
+                    Some(why) => crate::tr_with("Stopped: %{why}", &[("why", why)]),
+                    None => crate::tr("Stopped"),
+                },
+                TunnelState::Missing => {
+                    crate::tr("cloudflared is not installed: brew install cloudflared")
+                }
+            }),
+            stop: crate::tr("Stop"),
+            start: crate::tr("Start"),
+            install: crate::tr("Install"),
+            ..TunnelRowTexts::default()
+        };
+        let desk_start = cx.entity();
+        let desk_stop = cx.entity();
+        let mut tunnel_row = TunnelRow::new("tunnel-row")
+            .state(tunnel_state)
+            .texts(texts)
+            .on_start(move |_, cx| desk_start.update(cx, |this, _| this.share(Share::Tunnel(true))))
+            .on_stop(move |_, cx| desk_stop.update(cx, |this, _| this.share(Share::Tunnel(false))));
+        if let Tunnel::Up(host) = &shared.tunnel {
+            tunnel_row = tunnel_row.address(host.clone());
+        }
+        let tunnel = whole_row("tunnel-row", "tunnel cloudflared", tunnel_row);
         let named = shared.named.is_some();
         let address = match &shared.named {
             Some(host) => crate::tr_with("A named tunnel of yours, at %{host}.", &[("host", host)]),
@@ -515,16 +484,26 @@ impl Desk {
         } else {
             div()
                 .flex()
+                .items_center()
                 .gap(px(6.))
                 .child(
-                    div()
-                        .w(px(150.))
-                        .child(Input::new(&self.pages.named_host).small()),
+                    div().w(px(150.)).child(
+                        Input::new("devices-named-host", &self.pages.named_host)
+                            .hide_label(true)
+                            .label(crate::tr("Host"))
+                            .size(FieldSize::Sm)
+                            .layer(LayerLevel::Two),
+                    ),
                 )
                 .child(
-                    div()
-                        .w(px(150.))
-                        .child(Input::new(&self.pages.named_token).small()),
+                    div().w(px(150.)).child(
+                        Input::new("devices-named-token", &self.pages.named_token)
+                            .hide_label(true)
+                            .label(crate::tr("Tunnel token"))
+                            .password(true)
+                            .size(FieldSize::Sm)
+                            .layer(LayerLevel::Two),
+                    ),
                 )
                 .child(
                     super::srow::button("name", crate::tr("Use"), Weight::Secondary).on_click(
@@ -615,92 +594,66 @@ impl Desk {
     }
 
     /// The devices paired with this Mac, each by its key's fingerprint.
-    fn devices(&self, cx: &mut Context<Self>) -> Vec<(SharedString, AnyElement)> {
+    fn devices(&self, faces: &Faces, cx: &mut Context<Self>) -> Vec<(SharedString, AnyElement)> {
         match self.pages.shared.as_ref().map(|s| &s.devices) {
             None => Vec::new(),
             Some(Err(why)) => vec![whole_row(
                 "devices-trouble-row",
                 "",
-                ui::alert("devices-trouble", u0ui::components::alert::AlertVariant::Error)
-                    .title(crate::tr("Devices"))
-                    .words(why.clone()),
+                ui::alert(
+                    "devices-trouble",
+                    u0ui::components::alert::AlertVariant::Error,
+                )
+                .title(crate::tr("Devices"))
+                .words(why.clone()),
             )],
             Some(Ok(devices)) if devices.is_empty() => {
-                vec![
-                    SRow::new("devices-empty", crate::tr("No device is paired")).into_search_row(),
-                ]
+                vec![SRow::new("devices-empty", crate::tr("No device is paired")).into_search_row()]
             }
             Some(Ok(devices)) => (devices.iter())
                 .map(|d| {
-                    let here = (self.pages.shared.as_ref())
-                        .is_some_and(|s| s.linked.contains(&d.key));
                     let print = key::fingerprint(&d.key);
-                    let public = d.key.clone();
-                    let waiting = d.waiting;
-                    let about = if waiting {
-                        crate::tr_with(
-                            "Waiting (%{standing}). Check key %{print} matches the device. Paired %{paired}",
-                            &[
-                                ("standing", &standing(d).to_lowercase()),
-                                ("print", &print),
-                                ("paired", &ago(d.paired)),
-                            ],
-                        )
-                    } else if here {
-                        crate::tr_with(
-                            "%{standing}. Its key: %{print}. Paired %{paired}; here now",
-                            &[
-                                ("standing", &standing(d)),
-                                ("print", &print),
-                                ("paired", &ago(d.paired)),
-                            ],
-                        )
+                    if d.waiting {
+                        return whole_row(
+                            SharedString::from(format!("device-{print}")),
+                            d.label.clone(),
+                            self.waiting_device_card(d, faces, cx),
+                        );
+                    }
+                    let here =
+                        (self.pages.shared.as_ref()).is_some_and(|s| s.linked.contains(&d.key));
+                    let when_seen = if here {
+                        crate::tr("Here").to_string()
                     } else {
-                        crate::tr_with(
-                            "%{standing}. Its key: %{print}. Paired %{paired}; last here %{seen}",
-                            &[
-                                ("standing", &standing(d)),
-                                ("print", &print),
-                                ("paired", &ago(d.paired)),
-                                ("seen", &ago(d.seen)),
-                            ],
-                        )
+                        ago(d.seen)
                     };
-                    let (let_in, away) = (public.clone(), public);
-                    SRow::new(SharedString::from(format!("device-{print}")), d.label.clone())
-                        .description(about)
-                        .control(
-                            div()
-                                .flex()
-                                .gap(px(6.))
-                                .when(waiting, |d| {
-                                    d.child(
-                                        super::srow::button(
-                                            SharedString::from(format!("approve-{print}")),
-                                            crate::tr("Let in"),
-                                            Weight::Primary,
-                                        )
-                                        .on_click(cx.listener(move |this, _, _, _| {
-                                            this.share(Share::Approve(let_in.clone()));
-                                        })),
-                                    )
-                                })
-                                .child(
-                                    super::srow::button(
-                                        SharedString::from(format!("revoke-{print}")),
-                                        if waiting {
-                                            crate::tr("Turn away")
-                                        } else {
-                                            crate::tr("Revoke")
-                                        },
-                                        Weight::Secondary,
-                                    )
-                                    .on_click(cx.listener(move |this, _, _, _| {
-                                        this.share(Share::Revoke(away.clone()));
-                                    })),
-                                ),
+                    let meta = if d.until.is_some() {
+                        format!("{} · {when_seen}", standing(d))
+                    } else {
+                        when_seen
+                    };
+                    let away = d.key.clone();
+                    let desk_revoke = cx.entity();
+                    whole_row(
+                        SharedString::from(format!("device-{print}")),
+                        d.label.clone(),
+                        DeviceRow::new(
+                            SharedString::from(format!("device-{print}")),
+                            d.label.clone(),
                         )
-                        .into_search_row()
+                        .kind(super::pairing::device_kind(&d.label))
+                        .fingerprint(print)
+                        .last_seen(meta)
+                        .can_control(d.scope == Scope::Full)
+                        .texts(DeviceRowTexts {
+                            revoke: crate::tr("Revoke"),
+                            ..DeviceRowTexts::default()
+                        })
+                        .on_revoke(move |_, cx| {
+                            let k = away.clone();
+                            desk_revoke.update(cx, |this, _| this.share(Share::Revoke(k)));
+                        }),
+                    )
                 })
                 .collect(),
         }
@@ -708,7 +661,7 @@ impl Desk {
 
     /// The Macs paired with, each in this window: how it stands, the way
     /// to reach it again and to forget it.
-    fn machines(&self, faces: &Faces, cx: &mut Context<Self>) -> Vec<(SharedString, AnyElement)> {
+    fn machines(&self, cx: &mut Context<Self>) -> Vec<(SharedString, AnyElement)> {
         let port = crate::access::Access::new(&self.home)
             .kept()
             .map_or(0, |k| k.port);
@@ -730,34 +683,60 @@ impl Desk {
         rows.extend((self.pages.servers.held(port)).map(|s| {
             let name = s.name.clone();
             let held = (self.machines.iter()).find(|m| m.host != Host::HERE && m.name == name);
-            let here = crate::update::this_build();
-            let (host, print) = (&s.host, key::fingerprint(&s.key));
-            let runs = match held.and_then(|m| m.version.as_ref()) {
-                Some(v) if *v == here => crate::tr_with(
-                    "%{host}. Your key: %{print}. It runs %{v}, as this Mac does.",
-                    &[("host", host), ("print", &print), ("v", v)],
-                ),
-                Some(v) => crate::tr_with(
-                    "%{host}. Your key: %{print}. It runs %{v}; this Mac runs %{here}.",
-                    &[("host", host), ("print", &print), ("v", v), ("here", &here)],
-                ),
-                None => crate::tr_with(
-                    "%{host}. Your key: %{print}.",
-                    &[("host", host), ("print", &print)],
-                ),
+            let state = match held.map(|m| &m.up) {
+                Some(Up::On) => MacState::Online,
+                Some(Up::Reaching) => MacState::Reaching,
+                Some(Up::Refused(_)) => MacState::TurnedAway,
+                Some(Up::Lost(_)) | None => MacState::Offline,
             };
-            let runs = if held.is_some_and(|m| m.scope == Scope::Read) {
-                format!("{runs} {}", crate::tr("This Mac may only watch there."))
-            } else {
-                runs.to_string()
+            let refused_why = match held.map(|m| &m.up) {
+                Some(Up::Refused(why)) => Some(why.clone()),
+                _ => None,
             };
-            SRow::new(
+            let texts = MacRowTexts {
+                state: Rc::new(move |ms| match ms {
+                    MacState::Online => crate::tr("In this window"),
+                    MacState::Reaching => crate::tr("Reaching it"),
+                    MacState::TurnedAway => match &refused_why {
+                        Some(why) => crate::tr_with("Turned away: %{why}", &[("why", why)]),
+                        None => crate::tr("Turned away"),
+                    },
+                    MacState::Offline => crate::tr("Offline; reaching it again"),
+                }),
+                ..MacRowTexts::default()
+            };
+            let mut row = MacRow::new(SharedString::from(format!("machine-{name}")), name.clone())
+                .state(state)
+                .action_label(Some(crate::tr("Forget")))
+                .reach_label(crate::tr("Reach again"))
+                .texts(texts);
+            if let Some(v) = held.and_then(|m| m.version.as_ref()) {
+                row = row.version(v.clone());
+            }
+            if let Some(host) = held.map(|m| m.host) {
+                let desk_reach = cx.entity();
+                row = row.on_reach(move |_, cx| {
+                    desk_reach.update(cx, |this, cx| this.reach_again(host, cx));
+                });
+            }
+            let name_forget = name.clone();
+            let desk_forget = cx.entity();
+            row = row.on_forget(move |_, cx| {
+                let n = name_forget.clone();
+                desk_forget.update(cx, |this, cx| {
+                    this.change_servers(|sv| {
+                        sv.forget(&n);
+                        Ok(())
+                    });
+                    this.hold_servers();
+                    cx.notify();
+                });
+            });
+            whole_row(
                 SharedString::from(format!("machine-{name}")),
-                s.name.clone(),
+                format!("{name} {}", s.host),
+                row,
             )
-            .description(runs)
-            .control(self.server_control(&name, faces, cx))
-            .into_search_row()
         }));
         if rows.is_empty() {
             use u0ui::components::empty::{
@@ -800,11 +779,16 @@ impl Desk {
             .control(
                 div()
                     .flex()
+                    .items_center()
                     .gap(px(6.))
                     .child(
-                        div()
-                            .w(px(260.))
-                            .child(Input::new(&self.pages.pair_link).small()),
+                        div().w(px(260.)).child(
+                            Input::new("devices-pair-link", &self.pages.pair_link)
+                                .hide_label(true)
+                                .label(crate::tr("Pairing link"))
+                                .size(FieldSize::Sm)
+                                .layer(LayerLevel::Two),
+                        ),
                     )
                     .child(
                         super::srow::button("add-server", crate::tr("Pair"), Weight::Primary)
@@ -813,52 +797,6 @@ impl Desk {
                     ),
             )
             .into_search_row()
-    }
-
-    /// How the server paired with as `name` stands in this window, the way
-    /// to reach it again, and to forget it.
-    fn server_control(&self, name: &str, faces: &Faces, cx: &mut Context<Self>) -> AnyElement {
-        let held = (self.machines.iter()).find(|m| m.host != Host::HERE && m.name == name);
-        let said = match held.map(|m| &m.up) {
-            Some(Up::On) => crate::tr("In this window"),
-            Some(Up::Reaching) => crate::tr("Reaching it"),
-            Some(Up::Lost(_)) => crate::tr("Offline; reaching it again"),
-            Some(Up::Refused(why)) => crate::tr_with("Turned away: %{why}", &[("why", why)]),
-            None => crate::tr("Not in this window"),
-        };
-        let again = held.filter(|m| m.up != Up::On).map(|m| {
-            let host = m.host;
-            super::srow::button(
-                SharedString::from(format!("reach-{name}")),
-                crate::tr("Reach again"),
-                Weight::Secondary,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| this.reach_again(host, cx)))
-        });
-        let forget = {
-            let name = name.to_owned();
-            super::srow::button(
-                SharedString::from(format!("forget-{name}")),
-                crate::tr("Forget"),
-                Weight::Quiet,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.change_servers(|s| {
-                    s.forget(&name);
-                    Ok(())
-                });
-                this.hold_servers();
-                cx.notify();
-            }))
-        };
-        div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .child(ui::fine(faces, said))
-            .children(again)
-            .child(forget)
-            .into_any_element()
     }
 
     /// Ask the server the settings are of something of sharing.

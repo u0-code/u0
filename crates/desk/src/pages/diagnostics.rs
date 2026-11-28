@@ -3,42 +3,46 @@
 //! memory and this Mac's load, each stopped from here; and the warnings
 //! and errors in u0's log.
 
-use gpui::component::{
-    list::ListItem,
-    tree::{TreeItem, tree},
+use gpui::{AnyElement, ClipboardItem, Context, IntoElement, SharedString};
+use u0ui::u0::diagnostics::{
+    LogLevel, LogTroubleRow, LogTroubleRowTexts, Process, ProcessTree, ProcessTreeTexts,
 };
-use gpui::{AnyElement, App, Context, IntoElement, SharedString, div, prelude::*, px};
 
 use super::srow::{SGroup, SRow, carbon_page, whole_row};
-use crate::{
-    desk::Desk,
-    diagnostics::Proc,
-    fonts::Faces,
-    theme,
-    ui::{self, Weight},
-};
+use crate::{desk::Desk, diagnostics::Proc, fonts::Faces, hub::Host};
 
-/// How high a process's row is in the tree.
-const ROW: f32 = 44.;
-
-/// The processes, in a tree's order (each with its depth), as gpui-kit's
-/// tree takes them: each under the one before it that is less deep.
-pub(crate) fn process_tree(procs: &[Proc]) -> Vec<TreeItem> {
-    fn under(procs: &[Proc], at: &mut usize, depth: usize) -> Vec<TreeItem> {
+/// Convert flat preorder `procs` (each with its `depth`) into `u0ui`'s
+/// nested `Process` tree, labelling any known agent processes.
+fn build_process_tree(procs: &[Proc], agents: &[(String, u32)], desk: &Desk) -> Vec<Process> {
+    fn under(
+        procs: &[Proc],
+        at: &mut usize,
+        depth: usize,
+        agents: &[(String, u32)],
+        desk: &Desk,
+    ) -> Vec<Process> {
         let mut out = Vec::new();
         while let Some(p) = procs.get(*at).filter(|p| p.depth == depth) {
             *at += 1;
-            let children = under(procs, at, depth + 1);
-            out.push(
-                TreeItem::new(p.pid.to_string(), p.name.clone())
-                    .children(children)
-                    .expanded(true),
-            );
+            let children = under(procs, at, depth + 1, agents, desk);
+            let agent = agents.iter().find(|(_, id)| *id == p.pid).map(|(a, _)| a);
+            let name = match agent {
+                Some(a) => desk.name_of(a),
+                None => p.name.clone(),
+            };
+            let mut node = Process::new(p.pid, name, p.cpu, p.kb as f32 / 1024.);
+            if let Some(a) = agent {
+                node = node.kind(desk.name_of(a));
+            }
+            if !children.is_empty() {
+                node = node.children(children);
+            }
+            out.push(node);
         }
         out
     }
-    let first = procs.first().map_or(1, |p| p.depth);
-    under(procs, &mut 0, first)
+    let first = procs.first().map_or(0, |p| p.depth);
+    under(procs, &mut 0, first, agents, desk)
 }
 
 /// `said` with each path in it shortened as paths are shown, so a line of
@@ -85,36 +89,54 @@ impl Desk {
             whole_row(
                 "diagnostics-procs-tree",
                 "processes diagnostics cpu memory",
-                self.processes(faces, cx),
+                self.processes(cx),
             )
         };
+        let here = self.pages.on == Host::HERE;
+        let logs_dir = self.home_on(self.pages.on).join("logs");
         let log: Vec<(SharedString, AnyElement)> = if self.pages.troubles.is_empty() {
             vec![SRow::new("log-empty", crate::tr("Nothing went wrong lately.")).into_search_row()]
         } else {
             (self.pages.troubles.iter())
                 .enumerate()
                 .map(|(n, entry)| {
-                    let color = if entry.level == "error" {
-                        theme::coral()
-                    } else {
-                        theme::text2()
+                    let level = match entry.level.as_str() {
+                        "error" => LogLevel::Error,
+                        "warning" | "warn" => LogLevel::Warning,
+                        _ => LogLevel::Info,
                     };
-                    let text = format!(
+                    let details = format!(
                         "{} {} {}: {}{}",
                         entry.time,
                         entry.level.to_uppercase(),
                         entry.source,
-                        shortened(&entry.message),
+                        entry.message,
                         if entry.count > 1 {
                             format!(" (×{})", entry.count)
                         } else {
                             String::new()
                         }
                     );
+                    let mut row = LogTroubleRow::new(("log-trouble", n), shortened(&entry.message))
+                        .level(level)
+                        .source(entry.source.clone())
+                        .time(entry.time.clone())
+                        .count(entry.count)
+                        .texts(LogTroubleRowTexts {
+                            copy: crate::tr("Copy details"),
+                            ..LogTroubleRowTexts::default()
+                        })
+                        .on_copy(move |_, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(details.clone()));
+                        });
+                    if here {
+                        let dir = logs_dir.clone();
+                        row = row.on_open(move |_, cx| cx.reveal_path(&dir));
+                    }
                     whole_row(
                         SharedString::from(format!("log-row-{n}")),
-                        "log errors",
-                        ui::fine_mono_said(faces, ("log-trouble", n), text).text_color(color),
+                        format!("log errors {} {}", entry.source, entry.message),
+                        row,
                     )
                 })
                 .collect()
@@ -146,7 +168,7 @@ impl Desk {
             ),
             SGroup::new(crate::tr("Power"), vec![self.service(cx)]),
             SGroup::of(crate::tr("Processes"), vec![shown]),
-            self.storage(faces, cx),
+            self.storage(cx),
             SGroup::of(crate::tr("Warnings and errors in the log"), log),
         ];
         carbon_page(
@@ -180,80 +202,39 @@ impl Desk {
             })
     }
 
-    /// u0's processes as gpui-kit's tree: each with its CPU and memory,
-    /// an agent let go and any other stopped.
-    fn processes(&self, faces: &Faces, cx: &mut Context<Self>) -> impl IntoElement {
+    /// u0's processes as `u0ui::u0::diagnostics::ProcessTree`: each with
+    /// its CPU and memory, an agent let go and any child stopped.
+    fn processes(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (agents, processes) = &self.pages.processes;
+        let tree = build_process_tree(&processes.procs, agents, self);
+        let root_pid = processes
+            .procs
+            .first()
+            .filter(|p| p.depth == 0)
+            .map(|p| p.pid);
         let desk = cx.entity();
-        let faces = faces.clone();
-        let rows = self.pages.processes.1.procs.len();
-        div().w_full().h(px(ROW * rows as f32)).child(tree(
-            &self.pages.process_tree,
-            move |ix, entry, _, _, cx: &mut App| {
-                let pid: u32 = entry.item().id.parse().unwrap_or_default();
-                let (agents, processes) = &desk.read(cx).pages.processes;
-                let p = processes.procs.iter().find(|p| p.pid == pid).cloned();
+        let mut texts = ProcessTreeTexts::default();
+        texts.headers[4] = crate::tr("Stop");
+        ProcessTree::new("diagnostics-procs-tree", tree)
+            .texts(texts)
+            .on_stop(move |pid, _, cx| {
                 // The tree's root is the server itself, on whichever machine:
                 // u0 is not stopped from its own page.
-                let ours = p.as_ref().is_some_and(|p| p.depth == 0);
-                let agent = (agents.iter())
-                    .find(|(_, id)| *id == pid)
-                    .map(|(a, _)| a.clone());
-                let name = match &agent {
-                    Some(a) => desk.read(cx).name_of(a),
-                    None => entry.item().label.to_string(),
-                };
-                let about = p.map_or_else(SharedString::default, |p| {
-                    crate::tr_with(
-                        "%{pid} · %{cpu}% CPU · %{memory}",
-                        &[
-                            ("pid", &pid),
-                            ("cpu", &format!("{:.1}", p.cpu)),
-                            ("memory", &crate::tidy::shown(p.kb * 1024)),
-                        ],
-                    )
+                if root_pid == Some(pid) {
+                    return;
+                }
+                desk.update(cx, |this, cx| {
+                    let agent = (this.pages.processes.0.iter())
+                        .find(|(_, id)| *id == pid)
+                        .map(|(a, _)| a.clone());
+                    if let Some(id) = agent {
+                        this.let_go(this.pages.on, &id);
+                        this.weigh_agents(this.pages.on);
+                        cx.notify();
+                    } else {
+                        this.stop_process(this.pages.on, pid);
+                    }
                 });
-                let stop = desk.clone();
-                let control = match agent {
-                    _ if ours => None,
-                    Some(id) => Some(
-                        super::srow::button(
-                            SharedString::from(format!("let-go-{ix}")),
-                            crate::tr("Let it go"),
-                            Weight::Secondary,
-                        )
-                        .on_click(move |_, _, cx| {
-                            stop.update(cx, |this, cx| {
-                                this.let_go(this.pages.on, &id);
-                                this.weigh_agents(this.pages.on);
-                                cx.notify();
-                            });
-                        }),
-                    ),
-                    None => Some(
-                        super::srow::button(
-                            SharedString::from(format!("stop-{ix}")),
-                            crate::tr("Stop"),
-                            Weight::Secondary,
-                        )
-                        .variant(u0ui::components::button::ButtonVariant::DangerGhost)
-                        .on_click(move |_, _, cx| {
-                            let d = stop.read(cx);
-                            d.stop_process(d.pages.on, pid);
-                        }),
-                    ),
-                };
-                ListItem::new(ix)
-                    .h(px(ROW))
-                    .pl(px(4. + 18. * entry.depth() as f32))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(12.))
-                            .child(ui::described(&faces, name, Some(about)).flex_1())
-                            .children(control),
-                    )
-            },
-        ))
+            })
     }
 }

@@ -10,14 +10,15 @@ use gpui::component::{input::Input, scroll::ScrollableElement as _};
 use gpui::{Context, Div, IntoElement, SharedString, Window, div, prelude::*, px};
 use u0ui::components::{
     Select,
-    badge::{Badge, BadgeSize, BadgeVariant},
     list_box::ListItem,
+    tabs::{Tabs, TabsTrigger, TabsVariant},
 };
 use u0ui::prelude::*;
 use u0ui::t3::{
     Spin,
     base::fmt_elapsed,
-    workspace::{RunState, WorkflowRunRow},
+    shell::WorkspacePageHeader,
+    workspace::{RunState, WorkflowRunRow, WorkflowStateWord},
 };
 use u0ui::u0::{
     fields::{InlineCheck, field_fill, line_input},
@@ -43,30 +44,13 @@ fn map_run_state(state: &State) -> RunState {
     }
 }
 
-fn run_state_badge(state: &State) -> Badge {
+fn run_state_label(state: &State) -> SharedString {
     match state {
-        State::Going => Badge::new(crate::tr("Running"))
-            .size(BadgeSize::Sm)
-            .variant(BadgeVariant::Blue),
-        State::Asking => {
-            let (bg, fg) = if theme::is_light() {
-                (gpui::rgb(0x00fc_f4d6).into(), gpui::rgb(0x0048_3700).into())
-            } else {
-                (gpui::rgb(0x0048_3700).into(), gpui::rgb(0x00f1_c21b).into())
-            };
-            Badge::new(crate::tr("Waiting"))
-                .size(BadgeSize::Sm)
-                .colors(bg, fg)
-        }
-        State::Done => Badge::new(crate::tr("Succeeded"))
-            .size(BadgeSize::Sm)
-            .variant(BadgeVariant::Green),
-        State::Paused(_) | State::Stopped(_) => Badge::new(crate::tr("Failed"))
-            .size(BadgeSize::Sm)
-            .variant(BadgeVariant::Red),
-        State::Cancelled => Badge::new(crate::tr("Cancelled"))
-            .size(BadgeSize::Sm)
-            .variant(BadgeVariant::Gray),
+        State::Going => crate::tr("Running"),
+        State::Asking => crate::tr("Waiting"),
+        State::Done => crate::tr("Succeeded"),
+        State::Paused(_) | State::Stopped(_) => crate::tr("Failed"),
+        State::Cancelled => crate::tr("Cancelled"),
     }
 }
 
@@ -248,24 +232,10 @@ impl Desk {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let valid: Vec<&Workflow> = self.flows.list.iter().flatten().collect();
-        let header = div()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .child(
-                div()
-                    .type_style(TypeStyle::Heading04)
-                    .text_color(theme::role(ColorRole::TextPrimary))
-                    .child(crate::tr("Workflows")),
-            )
-            .child(
-                div()
-                    .type_style(TypeStyle::Body01)
-                    .text_color(theme::role(ColorRole::TextSecondary))
-                    .child(crate::tr(
-                        "Agent steps, commands and questions, run by hand, schedule or webhook.",
-                    )),
-            );
+        let header = WorkspacePageHeader::new("workflows-header", crate::tr("Workflows"))
+            .description(crate::tr(
+                "Agent steps, commands and questions, run by hand, schedule or webhook.",
+            ));
 
         if let Some(draft) = &self.flows.editing {
             return div()
@@ -359,73 +329,27 @@ impl Desk {
             })
             .unwrap_or(valid[0]);
 
-        // Workflow tabs (`.wf-tabs`, 36px, two-line tab).
-        let tabs = div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .mt(px(24.))
-            .h(px(36.))
-            .border_b_1()
-            .border_color(theme::role(ColorRole::BorderSubtle01))
-            .children(valid.iter().enumerate().map(|(i, f)| {
-                let on = f.name == chosen.name;
-                let name = f.name.clone();
-                let trigger = self.workflow_trigger_short(&f.name);
-                let sub = steps_line(f.steps.len(), &trigger);
-                let desk_tab = cx.entity();
-                gpui::base::Button::new(SharedString::from(format!("wf-tab-{i}")))
-                    .accessibility_label(f.name.clone())
-                    .relative()
-                    .flex()
-                    .flex_col()
-                    .justify_center()
-                    .h_full()
-                    .pr(px(16.))
-                    .mr(px(16.))
-                    .cursor_pointer()
-                    .on_click(move |_, _, cx| {
-                        let picked = name.clone();
-                        desk_tab.update(cx, |this, cx| {
-                            this.flows.selected = Some(picked);
-                            this.flows.selected_run = None;
-                            cx.notify();
-                        });
-                    })
-                    .child(
-                        div()
-                            .type_style(if on {
-                                TypeStyle::HeadingCompact01
-                            } else {
-                                TypeStyle::BodyCompact01
-                            })
-                            .line_height(px(18.))
-                            .text_color(theme::role(if on {
-                                ColorRole::TextPrimary
-                            } else {
-                                ColorRole::TextSecondary
-                            }))
-                            .child(f.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .line_height(px(14.))
-                            .text_color(theme::role(ColorRole::TextHelper))
-                            .child(sub),
-                    )
-                    .when(on, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .right_0()
-                                .bottom(px(-1.))
-                                .h(px(2.))
-                                .bg(theme::role(ColorRole::BorderInteractive)),
-                        )
-                    })
-            }));
+        let desk_tabs = cx.entity();
+        let mut tabs = Tabs::new("wf-tabs")
+            .variant(TabsVariant::Line)
+            .label(crate::tr("Workflows"))
+            .value(chosen.name.clone())
+            .on_value_change(move |picked, _, cx| {
+                desk_tabs.update(cx, |this, cx| {
+                    this.flows.selected = Some(picked.to_string());
+                    this.flows.selected_run = None;
+                    cx.notify();
+                });
+            });
+        for f in &valid {
+            let trigger = self.workflow_trigger_short(&f.name);
+            let sub = steps_line(f.steps.len(), &trigger);
+            tabs = tabs.trigger(TabsTrigger::new(
+                f.name.clone(),
+                format!("{} · {sub}", f.name),
+            ));
+        }
+        let tabs = div().mt(px(16.)).child(tabs);
 
         // Metadata + action row (`.wf-metarow`).
         let task = self.workflow_task(&chosen.name).cloned();
@@ -1139,7 +1063,10 @@ impl Desk {
                                     .text_color(theme::role(ColorRole::TextPrimary))
                                     .child(crate::tr_with("Run #%{id}", &[("id", &run.id)])),
                             )
-                            .child(run_state_badge(&run.state)),
+                            .child(
+                                WorkflowStateWord::new(map_run_state(&run.state))
+                                    .label(run_state_label(&run.state)),
+                            ),
                     )
                     .child(
                         div()

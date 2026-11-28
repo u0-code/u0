@@ -7,7 +7,7 @@
 use std::time::SystemTime;
 
 use gpui::component::{Sizable as _, input::Input, kbd::Kbd, scroll::ScrollableElement as _};
-use gpui::{AnyElement, Context, Div, Pixels, SharedString, Window, div, prelude::*, px, rgb};
+use gpui::{AnyElement, Context, Div, Pixels, SharedString, Window, div, prelude::*, px};
 use u0ui::{
     components::{
         alert::{AlertAction, AlertVariant},
@@ -712,16 +712,7 @@ impl Desk {
             ColorRole::LayerHover01
         });
         let badge = self.tab_badge(tab).map(|(n, tone)| {
-            let (bg, fg) = match tone {
-                SettingsBadgeTone::Warning => (
-                    theme::role(ColorRole::SupportWarning),
-                    rgb(0x0016_1616).into(),
-                ),
-                // On dark, the lighter red of error text, as the board's
-                // badges: the support red is hard to read there.
-                _ if theme::is_light() => (theme::role(ColorRole::SupportError), gpui::white()),
-                _ => (theme::role(ColorRole::TextError), rgb(0x0016_1616).into()),
-            };
+            let (bg, fg) = tone.colors();
             Badge::new(n.to_string()).size(BadgeSize::Sm).colors(bg, fg)
         });
         let label = tab.title();
@@ -1198,24 +1189,14 @@ impl Desk {
             .child(control)
     }
 
-    pub(super) fn storage(&self, faces: &Faces, cx: &mut Context<Self>) -> SGroup {
+    pub(super) fn storage(&self, cx: &mut Context<Self>) -> SGroup {
         use crate::tidy::Tidy;
+        use u0ui::u0::diagnostics::{StorageBreakdown, StorageItem, StorageTexts};
         let free = self.pages.sizes.free_bytes;
-        let mut items: Vec<(SharedString, AnyElement)> = (self.pages.sizes.buckets.iter())
-            .enumerate()
-            .map(|(n, b)| {
-                let size = match b.cleanable {
-                    Some(c) if c > 0 => crate::tr_with(
-                        "%{size} · %{freed} can be freed",
-                        &[
-                            ("size", &crate::tidy::shown(b.bytes)),
-                            ("freed", &crate::tidy::shown(c)),
-                        ],
-                    )
-                    .to_string(),
-                    _ => crate::tidy::shown(b.bytes),
-                };
-                let detail = if free > 0 && b.label == "Worktrees" {
+        let can_tidy = self.store_refused(self.pages.on).is_none();
+        let storage_items: Vec<StorageItem> = (self.pages.sizes.buckets.iter())
+            .map(|b| {
+                let mut detail = if free > 0 && b.label == "Worktrees" {
                     crate::tr_with(
                         "%{detail} · %{free} free",
                         &[("detail", &b.detail), ("free", &crate::tidy::shown(free))],
@@ -1224,42 +1205,66 @@ impl Desk {
                 } else {
                     b.detail.clone()
                 };
-                SRow::new(SharedString::from(format!("storage-{n}")), b.label.clone())
-                    .description(detail)
-                    .control(ui::fine(faces, size))
-                    .into_search_row()
+                if let Some(c) = b.cleanable.filter(|&c| c > 0) {
+                    detail = format!(
+                        "{detail} · {}",
+                        crate::tr_with(
+                            "%{size} · %{freed} can be freed",
+                            &[
+                                ("size", &crate::tidy::shown(b.bytes)),
+                                ("freed", &crate::tidy::shown(c)),
+                            ],
+                        )
+                    );
+                }
+                let mut item = StorageItem::new(b.label.clone(), detail, b.bytes as f64);
+                let tidy_label = match b.label.as_str() {
+                    "Worktrees"
+                    | "Thread database"
+                    | "Checkpoints"
+                    | "Snapshots and attachments"
+                        if can_tidy && b.cleanable.is_some_and(|c| c > 0) =>
+                    {
+                        Some(crate::tr("Remove"))
+                    }
+                    _ => None,
+                };
+                if let Some(t) = tidy_label {
+                    item = item.tidy(t);
+                }
+                item
             })
             .collect();
-        if self.store_refused(self.pages.on).is_none() {
-            let button = |id: &'static str, label: &'static str, what: Tidy| {
-                super::srow::button(id, crate::tr(label), Weight::Secondary)
-                    .on_click(cx.listener(move |this, _, _, cx| this.tidy(what, cx)))
-            };
+        let desk = cx.entity();
+        let mut breakdown = StorageBreakdown::new("storage-breakdown", storage_items)
+            .texts(StorageTexts {
+                kept: crate::tr("Kept"),
+                ..StorageTexts::default()
+            })
+            .on_tidy(move |label, _, cx| {
+                let what = match label.as_ref() {
+                    "Worktrees" => Some(Tidy::Worktrees),
+                    "Thread database" => Some(Tidy::Records),
+                    "Checkpoints" => Some(Tidy::Checkpoints),
+                    "Snapshots and attachments" => Some(Tidy::Snapshots),
+                    _ => None,
+                };
+                if let Some(what) = what {
+                    desk.update(cx, |this, cx| this.tidy(what, cx));
+                }
+            });
+        if free > 0 {
+            breakdown = breakdown.total(free as f64);
+        }
+        let mut items = vec![whole_row(
+            "storage-breakdown-row",
+            "storage worktrees records checkpoints snapshots tidy",
+            breakdown,
+        )];
+        if let Some(tidied) = self.pages.tidied.clone() {
             items.push(
-                SRow::new("storage-tidy", crate::tr("Tidy"))
-                    .description(self.pages.tidied.clone().unwrap_or_default())
-                    .stacked()
-                    .control(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap(px(8.))
-                            .child(button(
-                                "tidy-records",
-                                "Remove records no thread keeps",
-                                Tidy::Records,
-                            ))
-                            .child(button(
-                                "tidy-worktrees",
-                                "Remove worktrees no thread works in",
-                                Tidy::Worktrees,
-                            ))
-                            .child(button(
-                                "tidy-checkpoints",
-                                "Remove checkpoints of earlier runs",
-                                Tidy::Checkpoints,
-                            )),
-                    )
+                SRow::new("storage-tidied", crate::tr("Tidy"))
+                    .description(tidied)
                     .into_search_row(),
             );
         }
