@@ -298,7 +298,11 @@ impl Desk {
         let close_desk = desk.clone();
         let mut strip = RightPanelTabs::new("column-tab-bar", tabs)
             .value(active_id)
-            .max_visible(if self.panes.whole { 6 } else { 3 })
+            .max_visible(match (self.panes.whole, self.right_over) {
+                (true, _) => 6,
+                (false, true) => 2,
+                (false, false) => 3,
+            })
             .labels(
                 crate::keys::hint(cx, "Open another tab", "open_surface"),
                 crate::tr("Close {}"),

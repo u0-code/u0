@@ -101,7 +101,8 @@ fn top() -> Div {
 
 /// Which pane of the split the column is for (`SplitSideChat`): a 38px
 /// band on `background`, its dot in `border-interactive`, "Inspecting" in
-/// 12px `text-secondary` and the title semibold in `text-primary`.
+/// 12px `text-secondary` and the title semibold in `text-primary`; the
+/// caller adds the layout controls at its end.
 fn inspecting(faces: &Faces, title: &str) -> Div {
     let said = crate::tr_with("Inspecting %{title}", &[("title", &title)]).to_string();
     let bold = said.find(title).map(|at| {
@@ -230,7 +231,7 @@ impl Desk {
         let inspecting = self
             .split
             .is_some()
-            .then(|| inspecting(faces, s.shown_title()));
+            .then(|| inspecting(faces, s.shown_title()).child(self.layout_controls(cx)));
         let head = div()
             .flex()
             .flex_col()

@@ -76,7 +76,8 @@ The thread is the same for every agent:
 
 ### The top bar
 
-Beside the title, the bar names the thread's project, its branch and the
+The bar runs over the thread and the right column, which starts under
+it. Beside the title, the bar names the thread's project, its branch and the
 server it runs on, and **Needs you** while it waits for an answer.
 Click the title to rename the thread. Its menu has **Rename**, **Pin**,
 **Settle**, **Snooze…**, **Open beside** (placing two threads side by side, or

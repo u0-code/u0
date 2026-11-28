@@ -298,12 +298,12 @@ impl Desk {
                 });
             });
 
-        ui::title_bar(true)
-            .child(div().flex_1().min_w(px(0.)).child(crumbs))
+        let right = div()
             .when_some(need_link, |d, link| d.child(link).child(vsep()))
             .when_some(others, |d, row| d.child(row).child(vsep()))
             .child(history_menu)
-            .child(close_btn)
+            .child(close_btn);
+        self.around_box(ui::title_bar(true), div().child(crumbs), right, cx)
     }
 
     /// 36px `.rc-bar`: inline `Select` (`Changes`), file count, `DiffStat` with bar,

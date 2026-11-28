@@ -21,25 +21,8 @@ impl Desk {
     /// The bar over the middle (`TitleBar` + thread/page header).
     pub(crate) fn topbar(&self, faces: &Faces, left_shown: bool, cx: &mut Context<Self>) -> Div {
         let bar = ui::title_bar(!left_shown);
-        // The title side and the buttons' side, each as wide as the other,
-        // the command box between them (`CommandBox`). The title side
-        // narrows, its title cut short, before the box leaves the middle;
-        // the buttons' side keeps its buttons.
-        let mut left = div()
-            .flex()
-            .flex_1()
-            .flex_basis(px(0.))
-            .min_w(px(0.))
-            .overflow_hidden()
-            .items_center()
-            .gap(px(8.));
-        let mut right = div()
-            .flex()
-            .flex_1()
-            .flex_basis(px(0.))
-            .justify_end()
-            .items_center()
-            .gap(px(8.));
+        let mut left = div();
+        let mut right = div();
         // Folded away, the sidebar leaves its toggle and New thread at the
         // bar's start, where its head stood.
         if !left_shown {
@@ -140,24 +123,53 @@ impl Desk {
                         },
                     );
                 }
-                right = right.child(self.layout_controls(left_shown, cx));
+                right = right.child(self.layout_controls(cx));
             }
             Page::Forge(_) => (left, right) = self.forge_topbar(left, right, cx),
             Page::Workflows => (left, right) = self.workflows_topbar(left, right, cx),
             Page::Usage => (left, right) = self.usage_topbar(left, right, cx),
         }
-        // Centred while there is room, else narrowed, at last to its
-        // magnifier.
-        bar.child(left)
-            .child(
-                div()
-                    .flex()
-                    .flex_shrink_1()
-                    .flex_basis(px(COMMAND_BOX_MOST))
-                    .min_w(px(COMMAND_BOX_LEAST))
-                    .child(self.command_box(cx)),
-            )
-            .child(right)
+        self.around_box(bar, left, right, cx)
+    }
+
+    /// `bar` with its title side and its buttons' side, each as wide as
+    /// the other, the command box between them (`CommandBox`): centred
+    /// while there is room, else narrowed, at last to its magnifier. The
+    /// title side narrows, its title cut short, before the box leaves the
+    /// middle; the buttons' side keeps its buttons.
+    pub(crate) fn around_box(
+        &self,
+        bar: Div,
+        left: Div,
+        right: Div,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        bar.child(
+            left.flex()
+                .flex_1()
+                .flex_basis(px(0.))
+                .min_w(px(0.))
+                .overflow_hidden()
+                .items_center()
+                .gap(px(8.)),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_shrink_1()
+                .flex_basis(px(COMMAND_BOX_MOST))
+                .min_w(px(COMMAND_BOX_LEAST))
+                .child(self.command_box(cx)),
+        )
+        .child(
+            right
+                .flex()
+                .flex_1()
+                .flex_basis(px(0.))
+                .justify_end()
+                .items_center()
+                .gap(px(8.)),
+        )
     }
 
     /// The thread's title, where it is (its project, branch and server)
@@ -241,22 +253,19 @@ impl Desk {
                 .size(ButtonSize::Sm)
                 .icon(u0ui::Icon::carbon(u0ui::icons::CarbonIcon::Commit))
                 .on_click(move |_, window, cx| {
-                    desk.update(cx, |this, cx| {
-                        this.open_surface(crate::desk::Surface::Diff, cx);
-                        if !this.review.committing {
-                            this.toggle_commit(window, cx);
-                        }
-                    });
+                    desk.update(cx, |this, cx| this.commit_all(window, cx));
                 }),
         )
     }
 
-    /// The sidebar, the terminal and the right column, each shown or not.
-    fn layout_controls(&self, left_shown: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The sidebar, the terminal and the right column, each lit while it
+    /// shows (`PanelLayoutControls`): the top bar's, and the side chat's
+    /// Inspecting bar's.
+    pub(crate) fn layout_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
         use u0ui::t3::shell::{LayoutPanel, PanelLayoutControls};
         let desk = cx.entity();
         PanelLayoutControls::new("layout")
-            .sidebar(left_shown)
+            .sidebar(self.left_shown)
             .terminal(self.drawer.open)
             .right_panel(self.panes.right && self.session().is_some())
             .labels([

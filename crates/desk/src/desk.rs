@@ -335,6 +335,12 @@ pub struct Desk {
     /// Where the session's column was laid out last, in the window: what
     /// opens from the composer stays in it.
     pub column: gpui::Bounds<gpui::Pixels>,
+    /// Whether the sidebar was drawn last, beside the thread or over it:
+    /// the layout controls light for it.
+    pub left_shown: bool,
+    /// Whether the right column was drawn last over the thread, for want of
+    /// room beside it: its tab row shows fewer tabs (`WindowSizes`).
+    pub right_over: bool,
     /// When ⌘ went down alone, and whether it has been held long enough
     /// for the sessions' numbers to show.
     pub command_down: Option<std::time::Instant>,
@@ -691,6 +697,8 @@ impl Desk {
             side_order: Vec::new(),
             settled_shown: 0,
             column: gpui::Bounds::default(),
+            left_shown: false,
+            right_over: false,
             command_down: None,
             numbers_shown: false,
             held: HashMap::new(),
@@ -1809,6 +1817,15 @@ impl Desk {
         cx.notify();
     }
 
+    /// The commit form opened on all the session's changes (the top bar's
+    /// `Commit N files`, the palette's Commit).
+    pub fn commit_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_changes(crate::git::Scope::All, cx);
+        if !self.review.committing {
+            self.toggle_commit(window, cx);
+        }
+    }
+
     /// Widen the right column over the thread, or give the thread back.
     pub fn toggle_whole(&mut self, cx: &mut Context<Self>) {
         self.panes.whole = !self.panes.whole;
@@ -2305,6 +2322,8 @@ impl Render for Desk {
             self.panes.left_over = false;
         }
         let left_shown = left_beside || left_over;
+        self.left_shown = left_shown;
+        self.right_over = right_shown && !right_beside && !whole;
         let rail_room = if right_shown && self.split.is_some() {
             40.
         } else {
@@ -2336,44 +2355,7 @@ impl Render for Desk {
                 )
             })
             .flatten();
-        let middle = if let Some(split_div) = split_middle {
-            split_div
-        } else {
-            let middle = div()
-                .relative()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w(px(0.))
-                .h_full()
-                // Nothing in it paints over the columns beside it.
-                .overflow_hidden()
-                // Your picture, faint under the thread and what is beside it.
-                .children(self.settings.backdrop.clone().map(|path| {
-                    gpui::img(path)
-                        .absolute()
-                        .size_full()
-                        .object_fit(gpui::ObjectFit::Cover)
-                        .opacity(0.16)
-                }))
-                .child(self.topbar(&faces, left_shown, cx))
-                .children(self.thread_banners(&faces, cx));
-
-            match self.page.clone() {
-                Page::Thread => {
-                    let column = self.settings.width.column(pane);
-                    middle
-                        .children(self.guest_thread_header(&faces, column))
-                        .child(self.thread(&faces, column, window, cx))
-                        .child(self.composer(&faces, column, window, cx))
-                        .children(self.drawer(&faces, cell, cx))
-                }
-                Page::Forge(_) => middle.child(self.forge_page(&faces, cx)),
-                Page::Workflows => middle.child(self.workflows_page(window, cx)),
-                Page::Usage => middle.child(self.usage_page(cx)),
-            }
-        };
-        let right = match &self.page {
+        let mut right = match &self.page {
             Page::Thread if whole => Some(self.aside(&faces, cell, cx).flex_1()),
             Page::Thread if right_beside => {
                 Some(self.aside(&faces, cell, cx).w(px(self.right_width())))
@@ -2384,9 +2366,75 @@ impl Render for Desk {
             )),
             _ => None,
         };
-        let split_rail = (self.page == Page::Thread && right_beside)
+        let mut split_rail = (self.page == Page::Thread && right_beside)
             .then(|| self.split_rail(cx))
             .flatten();
+        let middle = match split_middle {
+            // A split's panes keep bars of their own: the column beside
+            // them runs the window's height (`SplitSideChat`).
+            Some(split_div) => (!whole).then_some(split_div),
+            // The review has its own bar (`ReviewCommit`).
+            None if review_whole => None,
+            // The top bar spans the thread and the column, both under it
+            // (`Main`).
+            None => {
+                let thread = (!whole).then(|| {
+                    let middle = div()
+                        .relative()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .h_full()
+                        // Nothing in it paints over the columns beside it.
+                        .overflow_hidden()
+                        .children(self.thread_banners(&faces, cx));
+                    match self.page.clone() {
+                        Page::Thread => {
+                            let column = self.settings.width.column(pane);
+                            middle
+                                .children(self.guest_thread_header(&faces, column))
+                                .child(self.thread(&faces, column, window, cx))
+                                .child(self.composer(&faces, column, window, cx))
+                                .children(self.drawer(&faces, cell, cx))
+                        }
+                        Page::Forge(_) => middle.child(self.forge_page(&faces, cx)),
+                        Page::Workflows => middle.child(self.workflows_page(window, cx)),
+                        Page::Usage => middle.child(self.usage_page(cx)),
+                    }
+                });
+                Some(
+                    div()
+                        .relative()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .h_full()
+                        .overflow_hidden()
+                        // Your picture, faint under the thread and what is
+                        // beside it.
+                        .children(self.settings.backdrop.clone().map(|path| {
+                            gpui::img(path)
+                                .absolute()
+                                .size_full()
+                                .object_fit(gpui::ObjectFit::Cover)
+                                .opacity(0.16)
+                        }))
+                        .child(self.topbar(&faces, left_shown, cx))
+                        .child(
+                            div()
+                                .relative()
+                                .flex()
+                                .flex_1()
+                                .min_h(px(0.))
+                                .children(thread)
+                                .children(right.take())
+                                .children(split_rail.take()),
+                        ),
+                )
+            }
+        };
         fonts::with_fallbacks(div())
             .relative()
             .flex()
@@ -2437,7 +2485,7 @@ impl Render for Desk {
             .when(left_beside, |d| {
                 d.child(self.sidebar(&faces, lights, left, window, cx))
             })
-            .when(!whole, |d| d.child(middle))
+            .children(middle)
             .children(right)
             .children(split_rail)
             .when(left_over, |d| {
@@ -2574,18 +2622,24 @@ fn over_left(column: gpui::Div) -> gpui::Div {
         .shadow_lg()
 }
 
-/// The right column opened over the thread below the 38px unified title bar
-/// (`WindowSizes` `.wsb-over`), leaving the title bar's panel toggles free.
+/// The right column opened over the thread, under the top bar it shares
+/// (`WindowSizes` `.wsb-over`: its shadow, no edge), leaving the bar's
+/// layout controls free.
 fn over_right(column: gpui::Div) -> gpui::Div {
     column
         .absolute()
-        .top(px(TOPBAR))
+        .top_0()
         .bottom_0()
         .right_0()
         .bg(u0ui::theme::color(u0ui::tokens::ColorRole::Layer01))
-        .border_l_1()
-        .border_color(theme::border())
-        .shadow_lg()
+        .border_l_0()
+        .shadow(vec![gpui::BoxShadow {
+            color: gpui::hsla(0., 0., 0., 0.3),
+            offset: gpui::point(px(-2.), px(0.)),
+            blur_radius: px(6.),
+            spread_radius: px(0.),
+            inset: false,
+        }])
 }
 
 /// The editors u0 can open a file in, by their command, and their

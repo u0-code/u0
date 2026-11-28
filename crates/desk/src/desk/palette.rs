@@ -1185,12 +1185,7 @@ impl Desk {
             Act::SendComments => {
                 self.send_comments(window, cx);
             }
-            Act::Commit => {
-                self.show_changes(crate::git::Scope::All, cx);
-                if !self.review.committing {
-                    self.toggle_commit(window, cx);
-                }
-            }
+            Act::Commit => self.commit_all(window, cx),
         }
         cx.notify();
     }
