@@ -23,10 +23,12 @@ impl Desk {
         let bar = ui::title_bar(!left_shown);
         let mut left = div();
         let mut right = div();
-        // Folded away, the sidebar leaves its toggle and New thread at the
-        // bar's start, where its head stood.
+        // Folded away, the sidebar leaves New thread at the bar's start,
+        // where its head stood, and its toggle where the bar has no layout
+        // buttons to show it.
         if !left_shown {
-            left = left.child(Self::sidebar_folded(cx));
+            let laid_out = self.page == Page::Thread && self.guest_machine().is_none();
+            left = left.child(Self::sidebar_folded(!laid_out, cx));
         }
         if !matches!(
             self.page,

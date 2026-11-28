@@ -77,10 +77,12 @@ copy** to go on apart.
 
 ### The sidebar
 
-**Hide the sidebar** (⌘B, or **View › Toggle Sidebar**), the button
-before Back in its head, folds it away; dragging its edge to the
-left does too. Hidden, **Show the sidebar** and **New thread** stand
-there at the start of the bar over the thread, the palette (⌘K) still
+The first of the three buttons at the right of the bar over a thread
+(⌘B, or **View › Toggle Sidebar**) folds the sidebar away; dragging its
+edge to the left does too. Hidden, **New thread** stands at the start of
+the bar, the same button brings the sidebar back, and on a page with no
+such buttons (Pull requests, Issues, Workflows, Usage) **Show the
+sidebar** stands beside New thread instead. The palette (⌘K) still
 finds every thread, and dragging from the window's left edge brings
 the sidebar back. u0 opens with it as you left it. In a window too
 narrow for it beside the thread, ⌘B opens it over the thread.
