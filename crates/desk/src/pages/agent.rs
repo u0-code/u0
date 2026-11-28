@@ -103,6 +103,7 @@ impl Desk {
     /// The agent `id` on `host`, as Settings › Agents › its name shows it.
     pub(super) fn agent_tab(
         &self,
+        _query: &str,
         faces: &Faces,
         host: Host,
         id: &str,
@@ -129,11 +130,20 @@ impl Desk {
                 .child(self.agent_command(faces, host, id, cx))
                 .child(self.agent_models(faces, host, id, cx)),
         };
+        let scroll_id = SharedString::from(format!(
+            "agent-page-{}-{id}-{}",
+            host.0, self.pages.scroll_gen
+        ));
+        let inner_scroll_id = SharedString::from(format!(
+            "agent-scroll-{}-{id}-{}",
+            host.0, self.pages.scroll_gen
+        ));
         div()
-            .id("agent-page")
+            .id(scroll_id)
             .flex_1()
             .min_h(px(0.))
             .overflow_y_scrollbar()
+            .id(inner_scroll_id)
             .pt(px(24.))
             .px(px(32.))
             .pb(px(48.))

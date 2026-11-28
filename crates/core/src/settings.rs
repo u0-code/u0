@@ -511,6 +511,45 @@ pub struct Settings {
     /// Preview: open forwarded dev servers on a paired phone.
     #[serde(default)]
     pub phone_dev_server: bool,
+    /// Spacing density across lists, panels and settings.
+    #[serde(default)]
+    pub density: Density,
+    /// Interface font family.
+    #[serde(default)]
+    pub ui_font: UiFont,
+    /// Base interface and chat text size in pixels.
+    #[serde(default = "fourteen_u16")]
+    pub text_size: u16,
+    /// Code and diff font size in pixels.
+    #[serde(default = "thirteen_u16")]
+    pub code_size: u16,
+    /// Use distinct fonts for prompts, code and terminals.
+    #[serde(default = "yes")]
+    pub separate_fonts: bool,
+    /// Font used in the composer when separate fonts are enabled.
+    #[serde(default)]
+    pub prompt_font: PromptFont,
+    /// Font used in terminals when separate fonts are enabled.
+    #[serde(default)]
+    pub terminal_font: TerminalFont,
+    /// Width of Mermaid diagrams and wide Markdown tables in replies.
+    #[serde(default)]
+    pub diagram_width: DiagramWidth,
+    /// Where a thread's details appear.
+    #[serde(default)]
+    pub thread_details: ThreadDetails,
+    /// How reasoning effort appears in the composer and thread.
+    #[serde(default)]
+    pub effort_display: EffortDisplay,
+    /// How mentioned files and pull requests appear in the composer.
+    #[serde(default)]
+    pub composer_context: ComposerContext,
+    /// Animate panel transitions when Reduce motion is not active.
+    #[serde(default = "yes")]
+    pub panel_animations: bool,
+    /// Sidebar material opacity in percent when glass is enabled.
+    #[serde(default = "eighty_u8")]
+    pub glass_opacity: u8,
 }
 
 /// A view of the PRs or Issues page you saved: its name, which page, the
@@ -782,6 +821,8 @@ pub enum DevServerOpen {
 pub struct Snapshots {
     #[serde(default = "yes")]
     pub shortcut: bool,
+    #[serde(default = "default_snapshot_keys")]
+    pub keys: String,
     #[serde(default)]
     pub include_text: bool,
     #[serde(default)]
@@ -798,6 +839,7 @@ impl Default for Snapshots {
     fn default() -> Self {
         Self {
             shortcut: true,
+            keys: default_snapshot_keys(),
             include_text: false,
             never_capture: Vec::new(),
             sound: false,
@@ -805,6 +847,10 @@ impl Default for Snapshots {
             animations: true,
         }
     }
+}
+
+fn default_snapshot_keys() -> String {
+    "⌃+⇧+⌘+W".into()
 }
 
 /// What a new worktree checks out from by default.
@@ -1101,6 +1147,85 @@ pub enum Motion {
     Full,
 }
 
+/// How tightly controls, rows and panels are packed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Density {
+    #[default]
+    Comfortable,
+    Compact,
+}
+
+/// Interface font family.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiFont {
+    #[default]
+    PlexSans,
+    System,
+    Inter,
+}
+
+/// Prompt composer font when separate fonts are enabled.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptFont {
+    #[default]
+    Interface,
+    PlexSerif,
+    PlexMono,
+}
+
+/// Terminal font when separate fonts are enabled.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalFont {
+    #[default]
+    CodeFont,
+    Menlo,
+    FiraCode,
+}
+
+/// Width of Mermaid diagrams and wide Markdown tables in replies.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiagramWidth {
+    #[default]
+    ChatWidth,
+    Wide,
+    Full,
+}
+
+/// Where a thread's details are shown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadDetails {
+    #[default]
+    RightPanel,
+    OnHover,
+    Hidden,
+}
+
+/// How reasoning effort is displayed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EffortDisplay {
+    #[default]
+    Bars,
+    Word,
+    BarsAndWord,
+    Hidden,
+}
+
+/// How files and pull requests mentioned in the composer are shown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComposerContext {
+    #[default]
+    Chips,
+    PlainText,
+}
+
 /// How wide the thread reads.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1200,6 +1325,18 @@ fn fortnight() -> u16 {
 
 fn natural() -> u16 {
     100
+}
+
+fn fourteen_u16() -> u16 {
+    14
+}
+
+fn thirteen_u16() -> u16 {
+    13
+}
+
+fn eighty_u8() -> u8 {
+    80
 }
 
 /// The size after `now` among `SCALES`, larger or smaller; `now` at either
@@ -1452,6 +1589,19 @@ impl Default for Settings {
             phone_confirm: false,
             phone_live_activities: false,
             phone_dev_server: false,
+            density: Density::default(),
+            ui_font: UiFont::default(),
+            text_size: fourteen_u16(),
+            code_size: thirteen_u16(),
+            separate_fonts: true,
+            prompt_font: PromptFont::default(),
+            terminal_font: TerminalFont::default(),
+            diagram_width: DiagramWidth::default(),
+            thread_details: ThreadDetails::default(),
+            effort_display: EffortDisplay::default(),
+            composer_context: ComposerContext::default(),
+            panel_animations: true,
+            glass_opacity: eighty_u8(),
         }
     }
 }

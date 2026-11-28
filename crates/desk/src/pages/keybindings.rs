@@ -10,7 +10,7 @@ use u0ui::{
     components::{
         Button, ButtonSize, ButtonVariant, Input, InputGroup, InputGroupAddon, InputGroupInput,
         Select,
-        alert::{AlertAction, AlertVariant},
+        alert::{Alert, AlertAction, AlertVariant},
         form::FieldSize,
         list_box::ListItem,
     },
@@ -24,9 +24,9 @@ use u0ui::{
     u0::primitives::{KeyRecorder, key_recorder::keystroke},
 };
 
-use super::srow::carbon_page_with_tail;
+use super::srow::{SGroup, SRow, carbon_page_with_tail};
 use crate::{
-    desk::{Desk, banners::banner},
+    desk::Desk,
     fonts::{Faces, Weighted as _},
     keys::{self, Bound, Keys},
     theme, ui,
@@ -115,6 +115,32 @@ impl Desk {
             );
         }
         let desk = cx.entity();
+        let ipad_group = SGroup::new(
+            crate::tr("Keyboard focus and iPad"),
+            vec![
+                SRow::new(
+                    "keys-ipad-hardware",
+                    crate::tr("Hardware keyboard on iPad (later)"),
+                )
+                .description(crate::tr(
+                    "For the u0 iPad app: the same bindings when an iPad has a keyboard attached.",
+                ))
+                .disabled(true)
+                .switch(true, |_, _, _| {}),
+            ],
+        )
+        .description(crate::tr(
+            "F6 moves between sidebar, thread, composer and right panel; ⇧F6 goes back. The iPad row is for the u0 iPad app, later.",
+        ));
+        let q = query.trim().to_lowercase();
+        let show_ipad = q.is_empty()
+            || "keyboard focus and ipad hardware keyboard on ipad".contains(&q)
+            || crate::tr("Keyboard focus and iPad")
+                .to_lowercase()
+                .contains(&q)
+            || crate::tr("Hardware keyboard on iPad (later)")
+                .to_lowercase()
+                .contains(&q);
         let tail = div()
             .flex()
             .flex_col()
@@ -156,13 +182,14 @@ impl Desk {
                             });
                         }),
                 ),
-            );
+            )
+            .when(show_ipad, |d| {
+                d.pt(px(24.)).children(ipad_group.into_section(""))
+            });
         carbon_page_with_tail(
-            "settings-keybindings",
+            self.page_id("settings-keybindings"),
             super::Tab::Keybindings.title(),
-            crate::tr(
-                "Every shortcut, where it works, and your own in keybindings.json. F6 and ⇧F6 move the keys between the parts of the window.",
-            ),
+            crate::tr("Every shortcut, where it works, and your own in keybindings.json."),
             self.carbon_settings_banner(super::Tab::Keybindings, cx),
             Vec::new(),
             Some(tail.into_any_element()),
@@ -171,8 +198,8 @@ impl Desk {
         )
     }
 
-    /// What clashes, said once above the table, with a way to see only
-    /// those.
+    /// What clashes, said once above the table, with a direct `"Unbind …"`
+    /// action and no Copy button.
     fn clash_alert(all: &[Bound], cx: &mut Context<Self>) -> Option<AnyElement> {
         let clashing: Vec<&Bound> = all
             .iter()
@@ -180,29 +207,42 @@ impl Desk {
             .collect();
         let first = clashing.first()?;
         let other = keys::clash(all, first)?;
+        let target = other.name;
+        let off = keys::every_key_of(cx, target);
         let desk = cx.entity();
-        let show = AlertAction::new(crate::tr("Show them")).on_click(move |_, cx| {
+        let unbind = AlertAction::new(crate::tr_with(
+            "Unbind %{what}",
+            &[("what", &crate::tr(other.does))],
+        ))
+        .on_click(move |_, cx| {
+            let off = off.clone();
             desk.update(cx, |d, cx| {
-                d.pages.keys_show = Show::Clashing;
+                d.set_keys(target, Keys::Off(off));
                 cx.notify();
             });
         });
-        let n = clashing.len().to_string();
-        Some(banner(
-            "keys-clash",
-            AlertVariant::Warning,
-            crate::tr_with("%{n} shortcuts clash", &[("n", &n)]),
-            crate::tr_with(
-                "“%{one}” and “%{other}” have %{keys} in the same place, so only one of them runs. The last bound wins; change one of them.",
-                &[
-                    ("one", &crate::tr(first.does)),
-                    ("other", &crate::tr(other.does)),
-                    ("keys", &first.keys.replace('+', "")),
-                ],
-            ),
-            None,
-            Some(show),
-        ))
+        let title = if clashing.len() <= 2 {
+            crate::tr("1 shortcut has a problem")
+        } else {
+            let n = clashing.len().to_string();
+            crate::tr_with("%{n} shortcuts clash", &[("n", &n)])
+        };
+        Some(
+            Alert::new("keys-clash")
+                .variant(AlertVariant::Warning)
+                .full_width(true)
+                .title(title)
+                .words(crate::tr_with(
+                    "“%{one}” and “%{other}” have %{keys} in the same place, so only one of them runs. Change or unbind one of them.",
+                    &[
+                        ("one", &crate::tr(first.does)),
+                        ("other", &crate::tr(other.does)),
+                        ("keys", &first.keys.replace('+', "")),
+                    ],
+                ))
+                .action(unbind)
+                .into_any_element(),
+        )
     }
 
     /// The search, which actions show, and the file.
@@ -319,7 +359,6 @@ impl Desk {
         let when_typed = self.pages.keys_when.read(cx).value().trim().to_owned();
         let when_reads =
             when_typed.is_empty() || gpui::KeyBindingContextPredicate::parse(&when_typed).is_ok();
-        // Where it is to hold, as the keymap writes it, to be compared.
         let when = (!when_typed.is_empty()).then(|| {
             gpui::KeyBindingContextPredicate::parse(&when_typed)
                 .map_or_else(|_| when_typed.clone(), |p| p.to_string())

@@ -1,78 +1,136 @@
 //! Settings a project holds otherwise than everywhere else, as t3code's
-//! project overrides: the banner atop a page that says which project its
-//! choices are set for, and an `SRow` set there (`Settings::hold`) or
-//! everywhere, with `Overridden` + `Set by … · Global value: … · Reset`.
+//! project overrides: the `ScopeHeader` bar atop `Threads` and `Worktrees`
+//! that says which project its choices are set for, and an `SRow` set there
+//! (`Settings::hold`) or everywhere, with `Overridden` + `Set by … · Global
+//! value: … · Reset`.
 
 use std::path::PathBuf;
 
-use gpui::component::{Selectable as _, menu::PopupMenu};
-use gpui::{Context, Div, SharedString, div, prelude::*, px};
-use u0ui::tokens::ColorRole;
+use gpui::{Context, SharedString, div, prelude::*};
+use u0ui::u0::settings::{ScopeHeader, ScopeHeaderTexts};
 
-use super::srow::SRow;
+use super::{Tab, srow::SRow};
 use crate::{
-    desk::{Desk, Place, Popup},
+    desk::{Desk, Place},
     fonts::Faces,
     settings::Settings,
-    theme, ui,
 };
 
 impl Desk {
-    /// Carbon `layer-01` scope bar atop pages with project-overridable settings
-    /// (`New threads`, `Worktrees`, `Threads`, `Source control`).
-    pub(super) fn scope_banner(&self, faces: &Faces, cx: &mut Context<Self>) -> Div {
-        let shown = self.pages.scope.as_ref().map_or_else(
-            || crate::tr("All projects").to_string(),
-            |p| self.project_name(&Place::new(self.pages.on, p.clone())),
-        );
-        let trigger = ui::opener("settings-scope")
-            .selected(self.popup == Popup::Scope)
-            .child(ui::icon("folder", 14.))
-            .child(shown);
-        let menu = self.menu(
-            Popup::Scope,
-            trigger,
-            |d, menu, desk, _| {
-                let pick = |label: String, to: Option<PathBuf>| {
-                    let on = d.pages.scope == to;
-                    Desk::menu_item(desk, label, move |this, _, cx| {
-                        this.pages.scope.clone_from(&to);
-                        cx.notify();
-                    })
-                    .checked(on)
-                };
-                let all = pick(crate::tr("All projects").to_string(), None);
-                (d.edited().folders.iter())
-                    .map(|f| {
-                        let p = Place::new(d.pages.on, f.clone());
-                        pick(d.project_name(&p), Some(f.clone()))
-                    })
-                    .fold(menu.min_w(px(260.)).item(all), PopupMenu::item)
-            },
-            cx,
-        );
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(12.))
-            .px(px(20.))
-            .py(px(12.))
-            .bg(theme::role(ColorRole::Layer01))
-            .child(
-                ui::text(faces, crate::tr("Applying to"))
-                    .text_size(px(crate::style::CAPTION))
-                    .text_color(theme::text2()),
-            )
-            .child(menu)
-            .child(ui::fine(
-                faces,
-                crate::tr(if self.pages.scope.is_some() {
-                    "Choices that say “This project” are its own; the rest hold everywhere."
-                } else {
-                    "Choose a project to give it choices of its own."
+    /// Overrides summary on `Threads` and `Worktrees` for `ScopeHeader::aside`.
+    fn scope_override_aside(&self) -> (SharedString, Option<PathBuf>) {
+        let keys: &[&str] = match self.pages.tab {
+            Tab::Threads => &["settle_days", "resume_at_reset"],
+            Tab::Worktrees => &[
+                "submodules",
+                "branch_prefix",
+                "branch_kind",
+                "branch_template",
+                "worktree_from",
+                "copy_untracked",
+                "worktree_cleanup",
+                "keep_dirty_worktrees",
+                "tidy_after",
+            ],
+            _ => &[],
+        };
+        let mut overriding: Vec<(PathBuf, String, usize)> = Vec::new();
+        for folder in &self.edited().folders {
+            let Some(prefs) = self.edited().prefs.get(folder) else {
+                continue;
+            };
+            let count = prefs
+                .over
+                .keys()
+                .filter(|k| keys.contains(&k.as_str()))
+                .count();
+            if count > 0 {
+                let name = self.project_name(&Place::new(self.pages.on, folder.clone()));
+                overriding.push((folder.clone(), name, count));
+            }
+        }
+        match overriding.as_slice() {
+            [] => (crate::tr("No project overrides these"), None),
+            [(folder, name, 1)] => (
+                crate::tr_with("%{project} overrides 1 setting", &[("project", name)]),
+                Some(folder.clone()),
+            ),
+            [(folder, name, count)] => (
+                crate::tr_with(
+                    "%{project} overrides %{count} settings",
+                    &[("project", name), ("count", &count.to_string())],
+                ),
+                Some(folder.clone()),
+            ),
+            [(first, _, _), ..] => (
+                crate::tr_with(
+                    "%{count} projects override these",
+                    &[("count", &overriding.len().to_string())],
+                ),
+                Some(first.clone()),
+            ),
+        }
+    }
+
+    /// Carbon `ScopeHeader` bar atop pages with project-overridable settings
+    /// (`Threads`, `Worktrees`).
+    pub(super) fn scope_banner(&self, _faces: &Faces, cx: &mut Context<Self>) -> gpui::Div {
+        let projects: Vec<(PathBuf, SharedString)> = self
+            .edited()
+            .folders
+            .iter()
+            .map(|f| {
+                let p = Place::new(self.pages.on, f.clone());
+                (f.clone(), SharedString::from(self.project_name(&p)))
+            })
+            .collect();
+        let selected = self.pages.scope.as_ref().and_then(|path| {
+            projects
+                .iter()
+                .find(|(f, _)| f == path)
+                .map(|(_, name)| name.clone())
+        });
+        let names: Vec<SharedString> = projects.iter().map(|(_, n)| n.clone()).collect();
+        let (aside, jump_folder) = self.scope_override_aside();
+        let desk_pick = cx.entity();
+        let desk_jump = cx.entity();
+        let mut header = ScopeHeader::new("settings-scope")
+            .page(true)
+            .scope(selected)
+            .projects(names)
+            .aside(aside)
+            .texts(ScopeHeaderTexts {
+                applying_to: crate::tr("Project"),
+                global: crate::tr("All projects (global)"),
+                note: std::rc::Rc::new(|s| {
+                    crate::tr_with(
+                        "Values you change here override the global setting for %{project} only.",
+                        &[("project", &s)],
+                    )
                 }),
-            ))
+            })
+            .on_scope_change(move |picked, _, cx| {
+                let target = picked.and_then(|label| {
+                    projects
+                        .iter()
+                        .find(|(_, name)| *name == label)
+                        .map(|(path, _)| path.clone())
+                });
+                desk_pick.update(cx, |this, cx| {
+                    this.pages.scope = target;
+                    cx.notify();
+                });
+            });
+        if let Some(folder) = jump_folder {
+            header = header.on_aside(move |_, cx| {
+                let folder = folder.clone();
+                desk_jump.update(cx, |this, cx| {
+                    this.pages.scope = Some(folder);
+                    cx.notify();
+                });
+            });
+        }
+        div().child(header)
     }
 
     /// Project-overridable Carbon `SRow`: reads `Settings::of(project)`, writes

@@ -8,7 +8,7 @@ use super::{
     Tab,
     srow::{SGroup, carbon_page},
 };
-use crate::{desk::Desk, fonts::Faces};
+use crate::{desk::Desk, fonts::Faces, settings::Settings};
 
 impl Desk {
     /// Carbon `Threads` page.
@@ -19,6 +19,29 @@ impl Desk {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let scoped = self.pages.scope.is_some();
+        let def_snoozes = Settings::default().snoozes;
+        let changed_snoozes = self.settings.snoozes != def_snoozes;
+        let desk_reset = cx.entity();
+        let snooze_row = self
+            .local_srow(
+                "snoozes",
+                crate::tr("Snooze presets"),
+                crate::tr("Comma-separated, as typed in Custom…: 1h, tomorrow, next week."),
+            )
+            .disabled(scoped)
+            .modified(changed_snoozes, move |window, cx| {
+                let joined = def_snoozes.join(", ");
+                desk_reset.update(cx, |this, cx| {
+                    this.settings.snoozes.clone_from(&def_snoozes);
+                    this.pages
+                        .snoozes
+                        .update(cx, |i, cx| i.set_value(joined, window, cx));
+                    this.save_settings();
+                    cx.notify();
+                });
+            })
+            .text_input(&self.pages.snoozes, faces, false);
+
         let groups = vec![
             SGroup::new(
                 crate::tr("Settling and archiving"),
@@ -74,6 +97,7 @@ impl Desk {
                         cx,
                     )
                     .disabled(scoped),
+                    snooze_row,
                 ],
             )
             .description(crate::tr(

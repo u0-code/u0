@@ -12,6 +12,7 @@ mod flows;
 pub(crate) mod forge;
 mod hosts;
 pub(crate) mod keybindings;
+mod labs;
 mod looks;
 pub(crate) mod pairing;
 pub(crate) mod pr;
@@ -21,6 +22,7 @@ mod scope;
 mod secrets;
 mod settings;
 mod simulators;
+mod snapshots;
 mod srow;
 mod tasks;
 mod telemetry;
@@ -57,10 +59,6 @@ pub struct Pages {
     pub settings_search: Entity<InputState>,
     pub agent_search: Entity<InputState>,
     pub prefix: Entity<InputState>,
-    /// The first port of this Mac a dev server on another is brought to.
-    pub forward_port: Entity<InputState>,
-    /// Settings › Diffs & pull requests: the change its preview shows.
-    pub diff_preview: Entity<gpui::component::diff::DiffState>,
     /// The untracked files copied into a new worktree, as you write them.
     pub copy_untracked: Entity<InputState>,
     /// Your snooze presets as you write them, commas between.
@@ -167,6 +165,23 @@ pub struct Pages {
     /// send, as the server last showed it.
     pub level: Entity<gpui::component::slider::SliderState>,
     pub sent: [Option<String>; 4],
+    /// Incremented on tab/agent/machine change so each page opens at top.
+    pub(super) scroll_gen: u64,
+    /// Selected step (0..=3) in Settings › Voice › Preview.
+    pub(super) voice_preview_tab: usize,
+    /// Feedback shown after clicking Test microphone in Settings › Voice.
+    pub(super) voice_test: Option<String>,
+    /// Inline editor toggle and input for `snapshots.never_capture`.
+    pub(super) snap_never_editing: bool,
+    pub(super) snap_never_input: Entity<InputState>,
+    /// Current telemetry level selected in Settings › Telemetry (`SteppedSlider`).
+    pub(super) telemetry_level: crate::telemetry::Level,
+    /// Whether the Settings › Telemetry batch preview block is expanded.
+    pub(super) telemetry_preview_open: bool,
+    /// Whether the Settings › Telemetry "Install id reset" alert is shown.
+    pub(super) telemetry_reset_alert: bool,
+    /// Focus handle on General › Confirmations for the managed alert jump button.
+    pub(super) confirmations_focus: gpui::FocusHandle,
 }
 
 impl Pages {
@@ -175,13 +190,28 @@ impl Pages {
             cx.new(|cx| InputState::new(window, cx).placeholder(crate::tr(placeholder)))
         };
         let settings_search = field("Search settings", window, cx);
-        // What is looked for is found among the pages, not behind an agent's.
-        cx.subscribe(&settings_search, |this, input, _: &InputEvent, cx| {
-            if !input.read(cx).value().is_empty() {
-                this.pages.agent = None;
-            }
-            cx.notify();
-        })
+        // What is looked for is found among the pages, not behind an agent's;
+        // if the active tab has no hits, advance to the first matching tab.
+        cx.subscribe_in(
+            &settings_search,
+            window,
+            |this, input, _: &InputEvent, window, cx| {
+                let query = input.read(cx).value().trim().to_owned();
+                if !query.is_empty() {
+                    this.pages.agent = None;
+                    if !this.settings_tab_matches(this.pages.tab, &query, cx)
+                        && let Some(first) = Tab::NAV_ORDER
+                            .into_iter()
+                            .find(|&t| this.settings_tab_matches(t, &query, cx))
+                    {
+                        this.pages.tab = first;
+                        this.pages.scroll_gen = this.pages.scroll_gen.wrapping_add(1);
+                        this.tab_shown(first, window, cx);
+                    }
+                }
+                cx.notify();
+            },
+        )
         .detach();
         let agent_search = field("Search the ACP registry", window, cx);
         cx.subscribe(&agent_search, |_, _, _: &InputEvent, cx| cx.notify())
@@ -240,21 +270,25 @@ impl Pages {
             }
         })
         .detach();
-        let forward_port = cx
-            .new(|cx| InputState::new(window, cx).default_value(settings.forward_port.to_string()));
-        cx.subscribe(&forward_port, |this, input, e: &InputEvent, cx| {
-            if let InputEvent::Change = e
-                && let Ok(port) = input.read(cx).value().trim().parse::<u16>()
-                && port >= 1024
-            {
-                this.settings.forward_port = port;
+        let keys_search = field("Search commands, or type keys like ⌘J", window, cx);
+        cx.subscribe(&keys_search, |_, _, _: &InputEvent, cx| cx.notify())
+            .detach();
+        let snap_never_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(crate::tr("1Password, Keychain Access"))
+                .default_value(settings.snapshots.never_capture.join(", "))
+        });
+        cx.subscribe(&snap_never_input, |this, input, e: &InputEvent, cx| {
+            if let InputEvent::Change = e {
+                this.settings.snapshots.never_capture = (input.read(cx).value().split(','))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect();
                 this.save_settings();
             }
         })
         .detach();
-        let keys_search = field("Search commands, or type keys like ⌘J", window, cx);
-        cx.subscribe(&keys_search, |_, _, _: &InputEvent, cx| cx.notify())
-            .detach();
         let keys_when = cx.new(|cx| InputState::new(window, cx));
         cx.subscribe(&keys_when, |_, _, _: &InputEvent, cx| cx.notify())
             .detach();
@@ -264,10 +298,8 @@ impl Pages {
             settings_search,
             agent_search,
             prefix,
-            diff_preview: diffs::preview(cx),
             copy_untracked,
             snoozes,
-            forward_port,
             keys_search,
             keys_show: crate::pages::keybindings::Show::All,
             editing_keys: None,
@@ -289,7 +321,7 @@ impl Pages {
             period: Some(7),
             usage_project: None,
             usage_host: None,
-            agents: Folder::default(),
+            agents: Folder,
             scope: None,
             forges: Vec::new(),
             secret_providers: Vec::new(),
@@ -329,6 +361,15 @@ impl Pages {
                 cx,
             ),
             sent: Default::default(),
+            scroll_gen: 0,
+            voice_preview_tab: 0,
+            voice_test: None,
+            snap_never_editing: false,
+            snap_never_input,
+            telemetry_level: settings.telemetry.unwrap_or(crate::telemetry::Level::Usage),
+            telemetry_preview_open: false,
+            telemetry_reset_alert: false,
+            confirmations_focus: cx.focus_handle(),
             pair_link: field("u0://pair?host=…", window, cx),
             pairing: false,
             grant: crate::access::Grant::default(),

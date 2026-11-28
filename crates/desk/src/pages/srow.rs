@@ -15,6 +15,7 @@ use u0ui::{
     components::{
         badge::{Badge, BadgeSize, BadgeVariant},
         button::{Button, ButtonSize, ButtonVariant},
+        empty::{Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle},
         form::FieldSize,
         input::Input as CarbonInput,
         list_box::ListItem,
@@ -29,11 +30,7 @@ use u0ui::{
     tokens::ColorRole,
 };
 
-use crate::{
-    desk::Desk,
-    fonts::{Faces, Weighted as _},
-    theme, ui,
-};
+use crate::{desk::Desk, fonts::Faces, theme, ui};
 
 type ResetHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -114,12 +111,17 @@ impl SRow {
     /// prefix before `-`): when locked, marks the row `managed` and records who
     /// locked it; when defaulted, shows who set the policy default.
     pub fn policy_key(mut self, key: &str) -> Self {
+        let dotted = key.replace('-', ".");
         let prefix = key.split_once('-').map_or(key, |(k, _)| k);
-        if let Some(by) = crate::policy::locked(key).or_else(|| crate::policy::locked(prefix)) {
+        if let Some(by) = crate::policy::locked(key)
+            .or_else(|| crate::policy::locked(&dotted))
+            .or_else(|| crate::policy::locked(prefix))
+        {
             self.managed = true;
             self.policy = Some(crate::tr_with("Managed by %{by}", &[("by", &by)]));
-        } else if let Some((by, _)) =
-            crate::policy::default_of(key).or_else(|| crate::policy::default_of(prefix))
+        } else if let Some((by, _)) = crate::policy::default_of(key)
+            .or_else(|| crate::policy::default_of(&dotted))
+            .or_else(|| crate::policy::default_of(prefix))
         {
             self.policy = Some(crate::tr_with(
                 "Default from %{by}’s policy",
@@ -660,7 +662,7 @@ impl SGroup {
         self
     }
 
-    fn into_section(self, query: &str) -> Option<AnyElement> {
+    pub(super) fn into_section(self, query: &str) -> Option<AnyElement> {
         let q = query.to_lowercase();
         let group_hit = !q.is_empty()
             && (self.title.to_lowercase().contains(&q)
@@ -689,7 +691,7 @@ impl SGroup {
                     .into_any_element(),
             );
         }
-        let mut sec = SettingsSection::new(self.title);
+        let mut sec = SettingsSection::new(self.title).divided(false);
         if let Some(d) = self.desc {
             sec = sec.description(d);
         }
@@ -700,7 +702,7 @@ impl SGroup {
 
 /// Scrollable 720px-centered Carbon settings page (`SetGeneral` / `SetAppearance`
 /// layout): `WorkspacePageHeader`, optional top banner, and `SettingsSection`s
-/// 32px apart.
+/// 40px apart.
 pub fn carbon_page(
     id: impl Into<SharedString>,
     title: SharedString,
@@ -727,7 +729,7 @@ pub fn carbon_page_with_tail(
     groups: Vec<SGroup>,
     tail: Option<AnyElement>,
     query: &str,
-    faces: &Faces,
+    _faces: &Faces,
 ) -> AnyElement {
     let sections: Vec<AnyElement> = groups
         .into_iter()
@@ -735,6 +737,7 @@ pub fn carbon_page_with_tail(
         .collect();
     let empty = sections.is_empty() && tail.is_none() && !query.is_empty();
     let id: SharedString = id.into();
+    let scroll_id = SharedString::from(format!("settings-page-scroll-{id}"));
     div()
         .id(id.clone())
         .flex_1()
@@ -749,38 +752,38 @@ pub fn carbon_page_with_tail(
                 .mx_auto()
                 .flex()
                 .flex_col()
-                .gap(px(32.))
+                .gap(px(40.))
                 .child(
                     WorkspacePageHeader::new((ElementId::from(id), "head"), title)
+                        .settings(true)
                         .description(lede),
                 )
                 .children(banner)
                 .children(sections)
                 .children(tail)
                 .when(empty, |d| {
+                    let media = EmptyMedia::new();
+                    let icon_color = media.icon_color();
                     d.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.))
-                            .py(px(24.))
-                            .child(
-                                ui::text(faces, crate::tr("No matching settings"))
-                                    .text_size(px(crate::style::BODY))
-                                    .weight(gpui::FontWeight::SEMIBOLD),
-                            )
-                            .child(
-                                ui::text(
-                                    faces,
-                                    crate::tr("Try another word, or clear the search."),
+                        Empty::new().child(
+                            EmptyHeader::new()
+                                .child(
+                                    media.child(
+                                        CarbonGlyph::carbon(CarbonIcon::Search)
+                                            .size_length(px(32.))
+                                            .color(icon_color),
+                                    ),
                                 )
-                                .text_size(px(crate::style::CAPTION))
-                                .text_color(theme::text2()),
-                            ),
+                                .child(EmptyTitle::new(crate::tr("No matching settings")))
+                                .child(EmptyDescription::new(crate::tr(
+                                    "Try another word, or clear the search.",
+                                ))),
+                        ),
                     )
                 }),
         )
         // gpui-kit's scroll area, as the settings' page list (see there).
         .overflow_y_scrollbar()
+        .id(scroll_id)
         .into_any_element()
 }

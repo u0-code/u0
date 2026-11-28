@@ -3,15 +3,20 @@
 //! from a card; a search over them and over Open VSX; the writer asked
 //! for one; VS Code and gpui-kit themes imported, a new one made.
 
-use gpui::component::{Sizable as _, input::Input};
 use gpui::{
     AnyElement, App, Context, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, Styled as _, div, prelude::FluentBuilder as _, px,
 };
 use u0ui::{
-    components::button::{Button as CarbonButton, ButtonSize, ButtonVariant},
+    components::{
+        button::{Button as CarbonButton, ButtonSize, ButtonVariant},
+        form::FieldSize,
+        input::Input as CarbonInput,
+        input_group::{AddonAlign, InputGroup, InputGroupAddon, InputGroupInput},
+    },
     icons::{CarbonIcon, Icon as CarbonGlyph},
     t3::workspace::ThemeCard,
+    theme::LayerLevel,
     tokens::{CarbonTheme, ColorRole},
 };
 
@@ -202,76 +207,58 @@ impl Desk {
         let desk_vscode = cx.entity();
         let desk_kit = cx.entity();
         let desk_new = cx.entity();
-        // The search keeps room to read what is typed; the buttons go
-        // under it where a language's words leave too little.
-        let toolbar = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(8.))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w(px(220.))
-                    .items_center()
-                    .gap(px(8.))
-                    .h(px(32.))
-                    .px(px(10.))
-                    .bg(theme::role(ColorRole::Field01))
-                    .border_b_1()
-                    .border_color(theme::role(ColorRole::BorderStrong01))
-                    .child(
-                        CarbonGlyph::carbon(CarbonIcon::Search)
-                            .size_length(px(16.))
-                            .color(theme::role(ColorRole::IconSecondary))
-                            .flex_none(),
-                    )
-                    .child(
-                        div().flex_1().min_w(px(0.)).child(
-                            Input::new(&self.pages.theme_search)
-                                .appearance(false)
-                                .small()
-                                .cleanable(true),
-                        ),
+        let toolbar =
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .w_full()
+                .child(
+                    div().flex_1().min_w(px(140.)).child(
+                        InputGroup::new("theme-search")
+                            .layer(LayerLevel::One)
+                            .addon(InputGroupAddon::new().align(AddonAlign::InlineStart).child(
+                                CarbonGlyph::carbon(CarbonIcon::Search).size_length(px(16.)),
+                            ))
+                            .input(
+                                InputGroupInput::new(&self.pages.theme_search)
+                                    .placeholder(crate::tr("Search themes and Open VSX")),
+                            ),
                     ),
-            )
-            .child(
-                CarbonButton::new("theme-ask", crate::tr("Ask an agent"))
-                    .variant(ButtonVariant::Ghost)
-                    .size(ButtonSize::Sm)
-                    .on_click(move |_, window, cx| {
-                        desk_ask.update(cx, |this, cx| this.toggle_theme_ask(window, cx));
-                    }),
-            )
-            .child(
-                CarbonButton::new("theme-import-vscode", crate::tr("Import a VS Code theme…"))
-                    .variant(ButtonVariant::Tertiary)
-                    .size(ButtonSize::Sm)
-                    .on_click(move |_, window, cx| {
-                        desk_vscode.update(cx, |_, cx| Desk::import_theme(window, cx));
-                    }),
-            )
-            .child(
-                CarbonButton::new(
-                    "theme-import-kit",
-                    crate::tr("Import a gpui-kit theme JSON…"),
                 )
-                .variant(ButtonVariant::Ghost)
-                .size(ButtonSize::Sm)
-                .on_click(move |_, window, cx| {
-                    desk_kit.update(cx, |_, cx| Desk::import_kit_theme(window, cx));
-                }),
-            )
-            .child(
-                CarbonButton::new("theme-new", crate::tr("New theme"))
-                    .variant(ButtonVariant::Tertiary)
-                    .size(ButtonSize::Sm)
-                    .icon(CarbonIcon::Add)
-                    .on_click(move |_, _, cx| {
-                        desk_new.update(cx, Desk::new_custom_theme);
-                    }),
-            );
+                .child(
+                    CarbonButton::new("theme-ask", crate::tr("Ask an agent"))
+                        .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::Sm)
+                        .on_click(move |_, window, cx| {
+                            desk_ask.update(cx, |this, cx| this.toggle_theme_ask(window, cx));
+                        }),
+                )
+                .child(
+                    CarbonButton::new("theme-import-vscode", crate::tr("Import VS Code…"))
+                        .variant(ButtonVariant::Tertiary)
+                        .size(ButtonSize::Sm)
+                        .on_click(move |_, window, cx| {
+                            desk_vscode.update(cx, |_, cx| Desk::import_theme(window, cx));
+                        }),
+                )
+                .child(
+                    CarbonButton::new("theme-import-kit", crate::tr("Import JSON…"))
+                        .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::Sm)
+                        .on_click(move |_, window, cx| {
+                            desk_kit.update(cx, |_, cx| Desk::import_kit_theme(window, cx));
+                        }),
+                )
+                .child(
+                    CarbonButton::new("theme-new", crate::tr("New theme"))
+                        .variant(ButtonVariant::Tertiary)
+                        .size(ButtonSize::Sm)
+                        .icon(CarbonIcon::Add)
+                        .on_click(move |_, _, cx| {
+                            desk_new.update(cx, Desk::new_custom_theme);
+                        }),
+                );
 
         let mut grid_rows: Vec<Div> = Vec::new();
         let mut iter = visible.into_iter();
@@ -286,16 +273,9 @@ impl Desk {
                 break;
             }
             while row_items.len() < 3 {
-                row_items.push(div().w(px(208.)).flex_none().into_any_element());
+                row_items.push(div().flex_1().min_w(px(0.)).into_any_element());
             }
-            grid_rows.push(
-                div()
-                    .flex()
-                    .w_full()
-                    .justify_between()
-                    .gap(px(16.))
-                    .children(row_items),
-            );
+            grid_rows.push(div().flex().w_full().gap(px(16.)).children(row_items));
         }
 
         let refused: Vec<AnyElement> = self
@@ -398,10 +378,11 @@ impl Desk {
                 .items_center()
                 .gap(px(8.))
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .child(Input::new(input).small()),
+                    div().flex_1().min_w(px(0.)).child(
+                        CarbonInput::new("theme-ask-input", input)
+                            .layer(LayerLevel::One)
+                            .size(FieldSize::Sm),
+                    ),
                 )
                 .child(
                     CarbonButton::new("theme-ask-send", crate::tr("Ask"))
@@ -541,7 +522,8 @@ impl Desk {
         div()
             .group(group_name.clone())
             .relative()
-            .flex_none()
+            .flex_1()
+            .min_w(px(0.))
             .child(theme_card)
             .child(
                 div()

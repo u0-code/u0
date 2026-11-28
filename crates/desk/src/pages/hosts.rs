@@ -22,8 +22,6 @@ impl Desk {
         faces: &Faces,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        // A token holds everywhere: with a project chosen, it is not changed.
-        let scoped = self.pages.scope.is_some();
         let hosts: Vec<SRow> = Host::ALL
             .into_iter()
             .enumerate()
@@ -47,7 +45,7 @@ impl Desk {
                 SRow::new(SharedString::from(format!("forge-host-{n}")), host.name())
                     .description(about)
                     .unreadable(self.edited_unreadable())
-                    .disabled(scoped || self.edited_offline())
+                    .disabled(self.edited_offline())
                     .control(self.token_field(n, cx))
             })
             .collect();
@@ -85,10 +83,7 @@ impl Desk {
             "settings-source-control",
             Tab::SourceControl.title(),
             crate::tr("Accounts for pull requests and issues, and what a merge keeps."),
-            Some(
-                self.scoped_banners(Tab::SourceControl, faces, cx)
-                    .into_any_element(),
-            ),
+            self.carbon_settings_banner(Tab::SourceControl, cx),
             groups,
             query,
             faces,

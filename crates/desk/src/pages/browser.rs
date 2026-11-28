@@ -1,20 +1,20 @@
-//! The Browser tab (the `SetBrowser` board): where a page you open shows,
-//! which browser of yours "Open in your browser" uses, and the website
-//! data the Preview tab's pages kept.
+//! The Browser tab (`SetBrowser.dc.html`): where a page you open shows,
+//! which browser of yours "Open in your browser" uses, dev servers and
+//! port forwarding, and the website data the Preview tab kept.
 
 use std::path::PathBuf;
 
-use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, SharedString, prelude::*, rems};
 use u0ui::{
-    components::{Button, ButtonSize, ButtonVariant, form::FieldSize, input::Input as CarbonInput},
-    theme::LayerLevel,
+    components::{Button, ButtonSize, ButtonVariant},
+    u0::primitives::Stepper,
 };
 
 use super::srow::{SGroup, SRow, carbon_page};
 use crate::{
     desk::Desk,
     fonts::Faces,
-    settings::{PagesIn, Settings},
+    settings::{DevServerOpen, PagesIn, Settings},
     ui,
 };
 
@@ -27,47 +27,140 @@ impl Desk {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let defaults = Settings::default();
-        let any_managed = ["open_pages", "cmd_click_urls", "browser"]
-            .into_iter()
-            .any(|k| crate::policy::locked(k).is_some());
+        let any_managed = [
+            "open_pages",
+            "cmd_click_urls",
+            "browser",
+            "dev_server",
+            "forward_port",
+        ]
+        .into_iter()
+        .any(|k| crate::policy::locked(k).is_some());
         let banner = self
             .carbon_settings_banner(super::Tab::Browser, cx)
             .or_else(|| any_managed.then(super::prefs::managed_banner));
         let forward_locked = self.settings_readonly(crate::hub::Host::HERE);
+        let (desk_port, desk_port_reset) = (cx.entity(), cx.entity());
+        let port_now = self.settings.forward_port;
+        let port_def = defaults.forward_port;
+        let forward_row = self
+            .local_srow(
+                "forward_port",
+                crate::tr("First port for forwarding"),
+                crate::tr("Forwarded ports on this Mac start here; a port in use takes the next."),
+            )
+            .keywords(["port", "forward", "localhost"])
+            .modified(port_now != port_def, move |_, cx| {
+                desk_port_reset.update(cx, |this, cx| {
+                    this.settings.forward_port = port_def;
+                    this.save_settings();
+                    cx.notify();
+                });
+            })
+            .control(
+                Stepper::new("forward-port-stepper")
+                    .value(f64::from(port_now))
+                    .min(1024.)
+                    .max(65535.)
+                    .step(1.)
+                    .width(rems(8.5))
+                    .disabled(forward_locked)
+                    .on_value_change(move |v, _, cx| {
+                        let port = v.round().clamp(1024., 65535.) as u16;
+                        desk_port.update(cx, |this, cx| {
+                            this.settings.forward_port = port;
+                            this.save_settings();
+                            cx.notify();
+                        });
+                    }),
+            );
+        let forwarded_note = SRow::new(
+            "dev-servers-remote",
+            crate::tr("Dev servers on another Mac"),
+        )
+        .description(crate::tr(
+            "Its port comes to this Mac over its own link; Preview and your browser load it from 127.0.0.1.",
+        ))
+        .control(
+            ui::fine_mono(
+                faces,
+                format!("127.0.0.1:{}", self.settings.forward_port),
+            )
+            .text_color(crate::theme::text2()),
+        );
+        let desk_agents = cx.entity();
+        let agents_row = SRow::new(
+            "browser-agents-tools",
+            crate::tr("Agents' browser tools"),
+        )
+        .description(crate::tr(
+            "Set in each agent's own config (its MCP servers), not in u0. Agents never drive Preview.",
+        ))
+        .button(
+            crate::tr("Open Agents"),
+            ButtonVariant::Tertiary,
+            move |window, cx| {
+                desk_agents.update(cx, |this, cx| {
+                    this.pick_settings_tab(super::Tab::Agents, window, cx);
+                });
+            },
+        );
         let mut groups = vec![
-            SGroup::new(crate::tr("Pages"), self.pages_rows(faces, &defaults, cx)),
+            SGroup::new(crate::tr("Pages"), self.pages_rows(faces, &defaults, cx)).description(
+                crate::tr(
+                    "A dev server's address, a link, a local HTML file: whatever you open, from a reply, the terminal, Files or ⌘K.",
+                ),
+            ),
+            SGroup::new(crate::tr("Your browser"), self.browsers(cx)).description(crate::tr(
+                "Found on this Mac. The one picked is what Open in your browser opens, from Preview and everywhere else.",
+            )),
             SGroup::new(
                 crate::tr("Dev servers"),
                 vec![
-                    self.local_srow(
-                        "forward_port",
-                        crate::tr("First port for forwarding"),
-                        crate::tr("Another Mac's dev server opens here on it, or the next free."),
-                    )
-                    .keywords(["port", "forward", "localhost"])
-                    .control(
-                        div().w(px(120.)).font_family(faces.mono.clone()).child(
-                            CarbonInput::new("forward-port", &self.pages.forward_port)
-                                .layer(LayerLevel::Two)
-                                .size(FieldSize::Sm)
-                                .disabled(forward_locked),
-                        ),
+                    self.global_select_srow(
+                        "dev_server",
+                        "When a dev server starts",
+                        "Its address and port show in Details › Servers either way.",
+                        [
+                            ("Show it in Preview", DevServerOpen::Show),
+                            ("Open it in your browser", DevServerOpen::Open),
+                            ("Do nothing", DevServerOpen::Ignore),
+                        ],
+                        self.settings.dev_server,
+                        defaults.dev_server,
+                        |s, v| s.dev_server = v,
+                        false,
+                        cx,
                     ),
+                    forwarded_note,
+                    forward_row,
                 ],
-            ),
-            SGroup::new(crate::tr("Your browser"), self.browsers(faces, cx)),
+            )
+            .description(crate::tr(
+                "A dev server a terminal or an agent starts. Details › Servers and the drawer list them.",
+            )),
         ];
         #[cfg(target_os = "macos")]
         {
-            groups.push(SGroup::new(
-                crate::tr("Preview's data"),
-                vec![self.website_data()],
-            ));
+            groups.push(
+                SGroup::new(crate::tr("Preview's data"), vec![self.website_data()]).description(
+                    crate::tr(
+                        "Cookies, storage and cache the pages you opened kept, in a store of u0's own, apart from your browser's.",
+                    ),
+                ),
+            );
         }
+        groups.push(
+            SGroup::new(crate::tr("Agents"), vec![agents_row]).description(crate::tr(
+                "An agent that needs a browser uses a tool of its own (for example Playwright) and the browser that tool starts.",
+            )),
+        );
         carbon_page(
-            "settings-browser",
+            self.page_id("settings-browser"),
             super::Tab::Browser.title(),
-            crate::tr("Dev servers, links and HTML files open in u0's web view or your browser."),
+            crate::tr(
+                "Where a page you open shows: in u0's Preview, beside the thread, or in a browser of yours.",
+            ),
             banner,
             groups,
             query,
@@ -132,8 +225,9 @@ impl Desk {
     }
 
     /// The browsers on this Mac, as the settings dialog opened: the
-    /// system's default first, then each other, the one in use said so.
-    fn browsers(&self, faces: &Faces, cx: &mut Context<Self>) -> Vec<SRow> {
+    /// system's default first, then each other; active browser states
+    /// "In use" in its subtitle.
+    fn browsers(&self, cx: &mut Context<Self>) -> Vec<SRow> {
         let name = |app: &PathBuf| {
             app.file_stem()
                 .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
@@ -147,7 +241,6 @@ impl Desk {
             },
             crate::tr("What macOS opens links with"),
             None,
-            faces,
             cx,
         )];
         for (n, b) in self.browsers.iter().filter(|b| !b.default).enumerate() {
@@ -156,7 +249,6 @@ impl Desk {
                 name(&b.app).into(),
                 Desk::shown(&b.app).into(),
                 Some(b.app.clone()),
-                faces,
                 cx,
             ));
         }
@@ -171,15 +263,24 @@ impl Desk {
         title: SharedString,
         about: SharedString,
         app: Option<PathBuf>,
-        faces: &Faces,
         cx: &mut Context<Self>,
     ) -> SRow {
+        let active = self.settings.browser == app;
+        let line = if active {
+            if app.is_none() {
+                crate::tr("In use: what macOS opens links with")
+            } else {
+                crate::tr_with("In use · %{path}", &[("path", &about)])
+            }
+        } else {
+            about
+        };
         let row = SRow::new(SharedString::from(format!("browser-{n}")), title)
-            .description(about)
+            .description(line)
             .policy_key("browser")
             .unreadable(self.settings_refused.is_some());
-        if self.settings.browser == app {
-            return row.control(ui::text(faces, crate::tr("In use")));
+        if active {
+            return row;
         }
         let desk = cx.entity();
         row.button(

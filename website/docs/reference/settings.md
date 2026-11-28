@@ -148,8 +148,21 @@ Each entry of `prefs`:
 | `contrast` | bool | `false` | Draw less important text and edges stronger. |
 | `glass` | bool | `false` | Let the desktop show through the window, blurred. |
 | `motion` | `"system"`, `"reduce"`, `"full"` | `"system"` | Motion in the window: as macOS's Reduce motion says, cut down (panels fade instead of sliding), or in full. |
+| `panel_animations` | bool | `true` | Animate panel transitions when Reduce motion is not active. |
+| `glass_opacity` | number | `80` | Sidebar material opacity in percent when glass is enabled. |
+| `density` | `"comfortable"`, `"compact"` | `"comfortable"` | Row height and spacing in lists, panels and settings. **Appearance › Layout › Density**. |
+| `ui_font` | `"plex_sans"`, `"system"`, `"inter"` | `"plex_sans"` | Interface font family. |
+| `text_size` | number | `14` | Interface and chat text size in px. |
+| `code_size` | number | `13` | Code and diff text size in px. |
+| `separate_fonts` | bool | `true` | Use different fonts for prompts, code and terminals. |
+| `prompt_font` | `"interface"`, `"plex_serif"`, `"plex_mono"` | `"interface"` | Font for the prompt composer when `separate_fonts` is on. |
+| `terminal_font` | `"code_font"`, `"menlo"`, `"fira_code"` | `"code_font"` | Font for terminals when `separate_fonts` is on. |
 | `mono` | `"plex_mono"`, `"jet_brains"`, `"sf_mono"`, `"menlo"` | `"plex_mono"` | The font for code and numbers. |
 | `width` | `"comfortable"`, `"wide"`, `"full"` | `"comfortable"` | How wide the thread and composer read (720 pt, 880 pt, or the whole pane). |
+| `diagram_width` | `"chat_width"`, `"wide"`, `"full"` | `"chat_width"` | Width of Mermaid diagrams and wide Markdown tables in replies. |
+| `thread_details` | `"right_panel"`, `"on_hover"`, `"hidden"` | `"right_panel"` | Where a thread's details are shown. |
+| `effort_display` | `"bars"`, `"word"`, `"bars_and_word"`, `"hidden"` | `"bars"` | How reasoning effort appears. |
+| `composer_context` | `"chips"`, `"plain_text"` | `"chips"` | How files and pull requests you mention appear in the composer. |
 | `blue_orange` | bool | `false` | Lines added and removed in blue and orange, not green and red. **Diffs & pull requests › Diff colors**. |
 | `twelve` | bool | `false` | Times on a twelve-hour clock. **General › Language and time › Time format**. |
 | `language` | `"en"`, `"zh-CN"`, `"de"`, `"es"`, `"fr"`, `"ja"`, `"ko"`, `"pt-BR"`, `"ru"`, `"sv"` or `null` | `null` | The window's language. `null`: the system's where u0 has it, else English. **General › Language and time**. |
@@ -253,7 +266,7 @@ writes for you (titles, branch names, commit messages, pull requests):
 | `cmd_click_urls` | bool | `true` | `⌘`-clicking a terminal URL opens it where pages open; `⌥⌘`-click, in your browser. |
 | `dev_server` | `"show"`, `"open"`, `"ignore"` | `"show"` | What happens when a dev server starts. |
 | `forward_port` | number | `41873` | First local port used when forwarding a remote dev server. **Browser › Dev servers › First port for forwarding**. |
-| `snapshots` | `{shortcut, include_text, never_capture, sound, flash, animations}` | see defaults | Desktop window snapshot capture and feedback settings. |
+| `snapshots` | `{shortcut, keys, include_text, never_capture, sound, flash, animations}` | see defaults | Desktop window snapshot capture and feedback settings. |
 | `use_devices` | bool | `true` | Offer the Devices tab in the right column. **Simulators & devices › Use devices**. |
 | `agent_devices` | `"ask"`, `"off"` | `"ask"` | Whether agents may use the devices through u0's tools: each act asked in its thread, or not at all. **Simulators & devices › Agents can use devices**. |
 | `local_simulators` | bool | `true` | An agent may start a device. **Simulators & devices › Agents start devices**. |

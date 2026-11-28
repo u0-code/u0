@@ -6,16 +6,19 @@
 
 use std::time::SystemTime;
 
-use gpui::component::{Sizable as _, input::Input, kbd::Kbd, scroll::ScrollableElement as _};
-use gpui::{AnyElement, Context, Div, Pixels, SharedString, Window, div, prelude::*, px};
+use gpui::component::{Sizable as _, kbd::Kbd, scroll::ScrollableElement as _};
+use gpui::{
+    AnyElement, Context, Div, Pixels, SharedString, Window, div, linear_color_stop,
+    linear_gradient, prelude::*, px,
+};
 use u0ui::{
     components::{
         alert::{AlertAction, AlertVariant},
         badge::{Badge, BadgeSize},
-        breadcrumb::{Breadcrumb, BreadcrumbItem, BreadcrumbSize},
         button::{Button as CarbonButton, ButtonSize, ButtonVariant},
-        empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle},
+        empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle},
         form::FieldSize,
+        input_group::{AddonAlign, InputGroup, InputGroupAddon, InputGroupInput},
         list_box::ListItem,
         select::{Select, SelectType},
         spinner::{Spinner, SpinnerSize},
@@ -43,29 +46,18 @@ pub fn height(window: &Window) -> Pixels {
     (window.viewport_size().height - px(80.)).min(px(crate::style::SETTINGS_DIALOG_MAX_HEIGHT))
 }
 
-/// The settings sidebar's Agents folder: the agents under the Agents row.
+/// State placeholder kept on `Pages` for callers across `desk` (`Tab::Agents`
+/// instances now render flat directly under `Agents` in the sidebar).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct Folder {
-    open: bool,
-}
+pub struct Folder;
 
 impl Folder {
-    /// The settings show `tab`, by whatever route: the Agents page opens
-    /// the folder on the agents it is the page of.
-    pub fn shown(&mut self, tab: Tab) {
-        self.open |= tab == Tab::Agents;
-    }
-
-    /// Opened or closed by its chevron.
-    pub fn toggle(&mut self) {
-        self.open = !self.open;
-    }
-
-    /// Whether the agents show: the folder open, or a search typed, which
-    /// shows the agents it matches.
-    pub fn shows(self, searching: bool) -> bool {
-        self.open || searching
-    }
+    /// Kept for `Desk::tab_shown`; agents list flatly below `Agents`.
+    #[allow(
+        clippy::unused_self,
+        reason = "no-op stub kept for Desk::tab_shown in desk.rs while agents list flatly"
+    )]
+    pub fn shown(&mut self, _tab: Tab) {}
 }
 
 /// A tab of the settings.
@@ -76,12 +68,14 @@ pub enum Tab {
     Chat,
     Browser,
     Voice,
+    Snapshots,
     NewThreads,
     Writing,
     Agents,
     Archive,
     Keybindings,
     Usage,
+    Labs,
     About,
     Projects,
     SourceControl,
@@ -99,7 +93,7 @@ pub enum Tab {
 
 impl Tab {
     /// Each tab, in canonical index order.
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 26] = [
         Self::General,
         Self::Devices,
         Self::Appearance,
@@ -108,6 +102,7 @@ impl Tab {
         Self::Keybindings,
         Self::Browser,
         Self::Voice,
+        Self::Snapshots,
         Self::Projects,
         Self::SourceControl,
         Self::Worktrees,
@@ -123,10 +118,12 @@ impl Tab {
         Self::Usage,
         Self::Diagnostics,
         Self::Telemetry,
+        Self::Labs,
         Self::About,
     ];
 
-    const APP_TABS: [Self; 7] = [
+    /// Every tab in sidebar display order (for cross-page search auto-advance).
+    pub(super) const NAV_ORDER: [Self; 26] = [
         Self::General,
         Self::Appearance,
         Self::Chat,
@@ -134,6 +131,36 @@ impl Tab {
         Self::Keybindings,
         Self::Browser,
         Self::Voice,
+        Self::Snapshots,
+        Self::Agents,
+        Self::NewThreads,
+        Self::Writing,
+        Self::Tasks,
+        Self::Workflows,
+        Self::Threads,
+        Self::Archive,
+        Self::Usage,
+        Self::Projects,
+        Self::SourceControl,
+        Self::Worktrees,
+        Self::Simulators,
+        Self::Devices,
+        Self::Secrets,
+        Self::Diagnostics,
+        Self::Telemetry,
+        Self::Labs,
+        Self::About,
+    ];
+
+    const APP_TABS: [Self; 8] = [
+        Self::General,
+        Self::Appearance,
+        Self::Chat,
+        Self::Diffs,
+        Self::Keybindings,
+        Self::Browser,
+        Self::Voice,
+        Self::Snapshots,
     ];
 
     const MACHINE_GROUPS: [(&'static str, &'static [Self]); 4] = [
@@ -163,7 +190,7 @@ impl Tab {
         ("Upkeep", &[Self::Diagnostics]),
     ];
 
-    const U0_TABS: [Self; 2] = [Self::Telemetry, Self::About];
+    const U0_TABS: [Self; 3] = [Self::Telemetry, Self::Labs, Self::About];
 
     /// Its page heading, in your language.
     pub fn title(self) -> SharedString {
@@ -173,6 +200,7 @@ impl Tab {
             Self::Chat => "Chat",
             Self::Browser => "Browser",
             Self::Voice => "Voice",
+            Self::Snapshots => "Snapshots",
             Self::NewThreads => "New threads",
             Self::Writing => "Writing",
             Self::Agents => "Agents",
@@ -180,6 +208,7 @@ impl Tab {
             Self::Keybindings => "Keybindings",
             Self::Projects => "Projects",
             Self::Usage => "Usage",
+            Self::Labs => "Labs",
             Self::About => "About",
             Self::SourceControl => "Source control & issues",
             Self::Diagnostics => "Maintenance & diagnostics",
@@ -203,12 +232,13 @@ impl Tab {
             Self::Chat => CarbonIcon::Chat,
             Self::Browser => CarbonIcon::Globe,
             Self::Voice => CarbonIcon::Microphone,
+            Self::Snapshots => CarbonIcon::Camera,
             Self::Keybindings => CarbonIcon::Keyboard,
             Self::Agents => CarbonIcon::Bot,
             Self::NewThreads => CarbonIcon::Add,
             Self::Writing => CarbonIcon::Edit,
             Self::Tasks => CarbonIcon::Calendar,
-            Self::Workflows => CarbonIcon::Flow,
+            Self::Workflows => CarbonIcon::Tree,
             Self::Archive => CarbonIcon::Archive,
             Self::Usage => CarbonIcon::ChartBar,
             Self::Projects => CarbonIcon::Folder,
@@ -221,6 +251,7 @@ impl Tab {
             Self::Diffs => CarbonIcon::PullRequest,
             Self::Simulators => CarbonIcon::Mobile,
             Self::Secrets => CarbonIcon::Password,
+            Self::Labs => CarbonIcon::Idea,
             Self::About => CarbonIcon::Information,
         }
     }
@@ -232,6 +263,7 @@ impl Tab {
             Self::Chat => "reply",
             Self::Browser => "globe",
             Self::Voice => "mic",
+            Self::Snapshots => "camera",
             Self::NewThreads => "plus",
             Self::Writing => "pencil",
             Self::Agents => "plug",
@@ -239,6 +271,7 @@ impl Tab {
             Self::Keybindings => "keyboard",
             Self::Projects => "folder",
             Self::Usage => "gauge",
+            Self::Labs => "bulb",
             Self::About => "u0",
             Self::SourceControl => "branch",
             Self::Diagnostics => "text-search",
@@ -264,14 +297,362 @@ impl Tab {
                 | Self::Diffs
                 | Self::Browser
                 | Self::Voice
+                | Self::Snapshots
                 | Self::Keybindings
                 | Self::Telemetry
+                | Self::Labs
                 | Self::About
         )
+    }
+
+    /// Searchable keywords for cross-page search in the Settings sidebar.
+    fn search_terms(self) -> &'static [&'static str] {
+        match self {
+            Self::General => &[
+                "Sidebar",
+                "Project grouping",
+                "By project",
+                "By machine",
+                "Flat",
+                "Project order",
+                "Thread order",
+                "Working section",
+                "Notifications",
+                "Thread notifications",
+                "In-app notifications",
+                "Files",
+                "Files open in",
+                "Reveal in",
+                "Finder",
+                "Language and time",
+                "Language",
+                "Time format",
+                "Confirmations",
+                "Unpin confirmation",
+                "Archive confirmation",
+                "Delete confirmation",
+                "Terminal close confirmation",
+                "Quit shortcut",
+            ],
+            Self::Appearance => &[
+                "Mode",
+                "Color scheme",
+                "Light theme",
+                "Dark theme",
+                "Contrast",
+                "Fonts",
+                "Interface font",
+                "Text size",
+                "Window zoom",
+                "Code font",
+                "Code size",
+                "Separate fonts",
+                "Prompt font",
+                "Terminal font",
+                "Terminal text",
+                "Word wrap",
+                "Layout",
+                "Density",
+                "Compact",
+                "Comfortable",
+                "Chat width",
+                "Diagram and table width",
+                "Thread details",
+                "Effort display",
+                "Composer context",
+                "Render math",
+                "Motion and effects",
+                "Reduce motion",
+                "Panel animations",
+                "Glass",
+                "Glass opacity",
+                "Background image",
+                "Themes",
+                "Open VSX",
+                "Carbon",
+            ],
+            Self::Chat => &[
+                "Composer",
+                "Rich text composer",
+                "Send shortcut",
+                "What you send waits, or steers",
+                "Steer",
+                "Check spelling as you type",
+                "Show skills in slash menu",
+                "Transcript",
+                "Transcript view",
+                "Open subagents and side chats in",
+                "Screen reader",
+                "Screen reader announcements",
+                "Screen reader window title",
+            ],
+            Self::Diffs => &[
+                "Diffs",
+                "Diff colors",
+                "Diff layout",
+                "Context lines",
+                "Highlight changed words",
+                "Default diff file state",
+                "Hide whitespace changes",
+                "Hide test files",
+                "Pull request view",
+                "Open pull requests in u0",
+                "Open pull requests and changes panels proactively",
+            ],
+            Self::Keybindings => &[
+                "Shortcuts",
+                "Command",
+                "Keys",
+                "When",
+                "keybindings.json",
+                "Keyboard focus and iPad",
+                "Hardware keyboard",
+                "F6",
+            ],
+            Self::Browser => &[
+                "Pages",
+                "Open pages in",
+                "Preview",
+                "Web engine",
+                "WebKit",
+                "⌘-click",
+                "Your browser",
+                "Safari",
+                "Dev servers",
+                "When a dev server starts",
+                "Dev servers on another Mac",
+                "First port for forwarding",
+                "Preview's data",
+                "Website data",
+                "Agents' browser tools",
+            ],
+            Self::Voice => &[
+                "Permissions",
+                "Speech Recognition",
+                "Preview",
+                "Dictation",
+                "Recognizer",
+                "Language",
+                "Microphone",
+                "Test microphone",
+                "Dictation key",
+                "How the key works",
+                "Show words while you speak",
+                "Cleanup",
+                "Remove filler words",
+                "Fillers",
+                "Tidy with the Writer",
+                "Writer",
+                "Correction cue",
+                "Dictionary",
+            ],
+            Self::Snapshots => &[
+                "Screen recording",
+                "Accessibility",
+                "Capture",
+                "Snapshot shortcut",
+                "Take a snapshot",
+                "Include app text",
+                "Never capture",
+                "Feedback",
+                "Capture sound",
+                "Capture flash",
+                "Capture animations",
+            ],
+            Self::Agents => &[
+                "Enabled",
+                "Instances",
+                "Custom agent",
+                "ACP registry",
+                "Models",
+                "Health and threads",
+                "Health check",
+                "Compact idle threads",
+                "Agents outside u0 may act",
+                "Key for agents outside u0",
+                "Add u0 to an agent",
+            ],
+            Self::NewThreads => &[
+                "Everywhere",
+                "Default agent",
+                "Default model",
+                "Default mode",
+                "A new thread works",
+                "A worktree starts from",
+                "Per project",
+            ],
+            Self::Writing => &[
+                "The writer",
+                "Writer",
+                "Model",
+                "Suggest what to say next",
+                "Your instructions",
+                "Titles",
+                "Worktree branches",
+                "Commit messages",
+                "Pull requests",
+                "Review guides",
+                "Dictation, cleaned up",
+            ],
+            Self::Tasks => &["Scheduled tasks", "Schedule", "Cron", "Webhook", "Prompt"],
+            Self::Workflows => &["Workflows", "Steps", "Skipped runs", "Agent", "Shell"],
+            Self::Threads => &[
+                "Settling and archiving",
+                "Archive settled threads",
+                "Usage limits",
+                "Snooze options",
+                "Snooze until limits reset",
+                "Stream replies",
+                "Ask before git push",
+            ],
+            Self::Archive => &["Archived threads", "Archived projects", "Restore", "Delete"],
+            Self::Usage => &["Usage", "Tokens", "Spend", "Cost", "Activity"],
+            Self::Projects => &[
+                "New and cloned projects",
+                "Projects folder",
+                "Host folders",
+                "Project actions",
+                "u0.json",
+                "Linear",
+                "Environment variables",
+            ],
+            Self::SourceControl => &[
+                "Hosts",
+                "GitHub",
+                "GitLab",
+                "Bitbucket",
+                "Azure DevOps",
+                "Linear",
+                "Token",
+                "Pulling and merging",
+                "Fetch",
+                "Auto pull",
+                "Commit style",
+                "Draft pull request",
+                "Merge method",
+                "Sign commits",
+                "Git hooks",
+            ],
+            Self::Worktrees => &[
+                "Branch names",
+                "Branch prefix",
+                "Branch template",
+                "Copy untracked files",
+                "Submodules",
+                "Worktrees folder",
+                "Cleanup",
+                "Excluded submodules",
+            ],
+            Self::Simulators => &[
+                "Simulators",
+                "Emulators",
+                "iOS",
+                "Android",
+                "AXe",
+                "Device tools",
+                "Simlock",
+                "Max simulators",
+            ],
+            Self::Devices => &[
+                "This Mac",
+                "Share this Mac",
+                "Listening",
+                "Tunnel",
+                "Cloudflare",
+                "Tailscale",
+                "Paired devices",
+                "Pairing link",
+                "Other Macs",
+            ],
+            Self::Secrets => &["Keychain", "1Password", "Secrets", "Tokens"],
+            Self::Diagnostics => &[
+                "Build",
+                "Power",
+                "Keep the Mac awake",
+                "Background service",
+                "Background activity",
+                "Continue after restart",
+                "Processes",
+                "What u0 keeps",
+                "Storage",
+                "Logs",
+            ],
+            Self::Telemetry => &[
+                "Telemetry",
+                "What u0 tells",
+                "Off",
+                "Basic",
+                "Usage",
+                "Detailed",
+                "OTLP",
+                "Install id",
+                "Show what is sent",
+            ],
+            Self::Labs => &[
+                "Preview",
+                "Two-line project rows",
+                "Agent feedback",
+                "Fast worktree checkout",
+                "Simlock device pools",
+                "Share pull request state",
+            ],
+            Self::About => &[
+                "Updates",
+                "Version",
+                "Update track",
+                "Release notes",
+                "Agent CLIs",
+                "Get u0 elsewhere",
+                "u0 command",
+                "Mobile app",
+                "Welcome page",
+                "Files and logs",
+                "Keep logs",
+                "Support and privacy",
+                "Privacy policy",
+                "Open source licenses",
+            ],
+        }
     }
 }
 
 impl Desk {
+    /// Scroll-resetting page id for settings pages.
+    pub(super) fn page_id(&self, base: &str) -> SharedString {
+        format!("{base}-{}", self.pages.scroll_gen).into()
+    }
+
+    /// Whether `tab` (or any of its indexed settings/agents/commands) matches `query`.
+    pub(super) fn settings_tab_matches(&self, tab: Tab, query: &str, cx: &gpui::App) -> bool {
+        let q = query.trim().to_lowercase();
+        if q.is_empty() {
+            return true;
+        }
+        if tab.title().to_lowercase().contains(&q)
+            || tab.search_terms().iter().any(|term| {
+                term.to_lowercase().contains(&q) || crate::tr(term).to_lowercase().contains(&q)
+            })
+        {
+            return true;
+        }
+        if tab == Tab::Agents {
+            return self
+                .slots_on(self.pages.on)
+                .any(|slot| self.name_of(&slot.entry.id).to_lowercase().contains(&q))
+                || self.registry.agents.iter().any(|a| {
+                    a.name.to_lowercase().contains(&q) || a.id.to_lowercase().contains(&q)
+                });
+        }
+        if tab == Tab::Keybindings {
+            return crate::keys::bound(cx, &self.keys_yours).iter().any(|b| {
+                crate::tr(b.does).to_lowercase().contains(&q)
+                    || b.name.to_lowercase().contains(&q)
+                    || b.keys.to_lowercase().contains(&q)
+            });
+        }
+        false
+    }
+
     /// Select `tab` inside the open settings dialog.
     pub(crate) fn pick_settings_tab(
         &mut self,
@@ -279,15 +660,10 @@ impl Desk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Usage and Workflows are pages of the window: picked here, the
-        // settings close onto them, as their keys and the palette do.
-        if matches!(tab, Tab::Usage | Tab::Workflows) {
-            self.open_tab(tab, window, cx);
-            return;
-        }
         if self.pages.tab != tab || self.pages.agent.is_some() {
             self.pages.tab = tab;
             self.pages.agent = None;
+            self.pages.scroll_gen = self.pages.scroll_gen.wrapping_add(1);
             self.tab_shown(tab, window, cx);
             cx.notify();
         }
@@ -341,7 +717,11 @@ impl Desk {
     }
 
     /// Carbon `1080×820` settings dialog shell (`SettingsSidebar` + right pane).
-    pub(crate) fn settings_dialog(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn settings_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let query = self
             .pages
             .settings_search
@@ -352,26 +732,18 @@ impl Desk {
 
         let faces = crate::fonts::faces(cx).clone();
         let nav = self.settings_sidebar(&faces, &query, cx);
-        // Telemetry is the server's, though listed under u0; About is the
-        // same wherever it is read.
-        let scope_hint = if self.pages.tab.is_per_machine() || self.pages.tab == Tab::Telemetry {
-            let mname = self
-                .machine(self.pages.on)
-                .map_or_else(|| crate::tr("This Mac").to_string(), |m| m.name.clone());
-            crate::tr_with(
-                "Machine: %{name} · ⌘, opens settings, Esc closes them",
-                &[("name", &mname)],
-            )
-        } else if self.pages.tab == Tab::About {
-            crate::tr("u0 · the same on every machine")
-        } else {
-            crate::tr("This app · ⌘, opens settings, Esc closes them")
-        };
+        let mname = self
+            .machine(self.pages.on)
+            .map_or_else(|| crate::tr("This Mac").to_string(), |m| m.name.clone());
+        let agent = (self.pages.tab == Tab::Agents)
+            .then(|| self.pages.agent.clone())
+            .flatten();
+        let any_match = query.is_empty()
+            || Tab::NAV_ORDER
+                .into_iter()
+                .any(|t| self.settings_tab_matches(t, &query, cx));
         let desk_close = cx.entity();
-        let crumb = self.pages.agent.clone().map(|id| {
-            let machine = self
-                .machine(self.pages.on)
-                .map_or_else(|| crate::tr("This Mac").to_string(), |m| m.name.clone());
+        let header_left: AnyElement = if let Some(id) = &agent {
             let desk = cx.entity();
             div()
                 .flex()
@@ -379,33 +751,87 @@ impl Desk {
                 .min_w(px(0.))
                 .items_center()
                 .gap(px(4.))
+                .text_size(px(crate::style::CAPTION))
+                .line_height(px(16.))
+                .text_color(theme::text2())
                 .child(
-                    Breadcrumb::new("agent-crumb")
-                        .size(BreadcrumbSize::Sm)
-                        .no_trailing_slash(true)
-                        .item(BreadcrumbItem::new(Tab::Agents.title()).on_click(
-                            move |window, cx| {
-                                desk.update(cx, |this, cx| {
-                                    this.pick_settings_tab(Tab::Agents, window, cx);
-                                });
-                            },
-                        ))
-                        .item(BreadcrumbItem::new(self.name_of(&id)).current(true)),
+                    div()
+                        .id("settings-crumb-agents")
+                        .cursor_pointer()
+                        .hover(gpui::Styled::underline)
+                        .on_click(move |_, window, cx| {
+                            desk.update(cx, |this, cx| {
+                                this.pick_settings_tab(Tab::Agents, window, cx);
+                            });
+                        })
+                        .child(Tab::Agents.title()),
                 )
+                .child("›")
                 .child(
-                    ui::text(
-                        &faces,
-                        format!(
-                            "· {}",
-                            crate::tr_with("on %{machine}", &[("machine", &machine)])
-                        ),
-                    )
-                    .flex_none()
-                    .text_size(px(crate::style::CAPTION))
-                    .line_height(px(16.))
-                    .text_color(theme::text2()),
+                    ui::text(&faces, self.name_of(id))
+                        .weight(gpui::FontWeight::SEMIBOLD)
+                        .text_size(px(crate::style::CAPTION))
+                        .line_height(px(16.))
+                        .text_color(theme::text()),
                 )
-        });
+                .child(format!(
+                    "· {}",
+                    crate::tr_with("on %{machine}", &[("machine", &mname)])
+                ))
+                .into_any_element()
+        } else if self.pages.tab == Tab::Archive {
+            ui::text(
+                &faces,
+                crate::tr("Every machine · archived threads and projects"),
+            )
+            .flex_1()
+            .min_w(px(0.))
+            .truncate()
+            .text_size(px(crate::style::CAPTION))
+            .line_height(px(16.))
+            .text_color(theme::text2())
+            .into_any_element()
+        } else if matches!(self.pages.tab, Tab::Telemetry | Tab::Labs | Tab::About) {
+            ui::text(&faces, crate::tr("u0 · the same on every machine"))
+                .flex_1()
+                .min_w(px(0.))
+                .truncate()
+                .text_size(px(crate::style::CAPTION))
+                .line_height(px(16.))
+                .text_color(theme::text2())
+                .into_any_element()
+        } else if self.pages.tab.is_per_machine() {
+            div()
+                .flex()
+                .flex_1()
+                .min_w(px(0.))
+                .items_center()
+                .gap(px(4.))
+                .text_size(px(crate::style::CAPTION))
+                .line_height(px(16.))
+                .text_color(theme::text2())
+                .child(crate::tr("Applies to"))
+                .child(
+                    ui::text(&faces, mname.clone())
+                        .weight(gpui::FontWeight::SEMIBOLD)
+                        .text_size(px(crate::style::CAPTION))
+                        .line_height(px(16.))
+                        .text_color(theme::text()),
+                )
+                .into_any_element()
+        } else {
+            ui::text(
+                &faces,
+                crate::tr("This app · ⌘, opens settings, Esc closes them"),
+            )
+            .flex_1()
+            .min_w(px(0.))
+            .truncate()
+            .text_size(px(crate::style::CAPTION))
+            .line_height(px(16.))
+            .text_color(theme::text2())
+            .into_any_element()
+        };
         let top_bar = div()
             .flex()
             .flex_none()
@@ -417,17 +843,7 @@ impl Desk {
             .border_b_1()
             .border_color(theme::border())
             .bg(theme::bg())
-            .child(crumb.unwrap_or_else(|| {
-                div().flex().flex_1().min_w(px(0.)).child(
-                    ui::text(&faces, scope_hint)
-                        .flex_1()
-                        .min_w(px(0.))
-                        .truncate()
-                        .text_size(px(crate::style::CAPTION))
-                        .line_height(px(16.))
-                        .text_color(theme::text2()),
-                )
-            }))
+            .child(header_left)
             .child(
                 CarbonButton::new("close-settings", crate::tr("Close settings (Esc)"))
                     .variant(ButtonVariant::Ghost)
@@ -439,14 +855,59 @@ impl Desk {
                     }),
             );
 
-        let agent = (self.pages.tab == Tab::Agents)
-            .then(|| self.pages.agent.clone())
-            .flatten();
-        let body: AnyElement = if let Some(id) = agent {
-            self.agent_tab(&faces, self.pages.on, &id, cx)
+        let body: AnyElement = if !any_match {
+            let desk_clear = cx.entity();
+            let media = EmptyMedia::new();
+            let icon_color = media.icon_color();
+            div()
+                .flex_1()
+                .min_h(px(0.))
+                .pt(px(24.))
+                .px(px(32.))
+                .child(
+                    div().w_full().max_w(px(720.)).mx_auto().child(
+                        Empty::new()
+                            .child(
+                                EmptyHeader::new()
+                                    .child(
+                                        media.child(
+                                            CarbonGlyph::carbon(CarbonIcon::Search)
+                                                .size_length(px(32.))
+                                                .color(icon_color),
+                                        ),
+                                    )
+                                    .child(EmptyTitle::new(crate::tr("No matching settings")))
+                                    .child(EmptyDescription::new(crate::tr(
+                                        "Try another word, or clear the search.",
+                                    ))),
+                            )
+                            .child(
+                                EmptyContent::new().child(
+                                    CarbonButton::new(
+                                        "settings-clear-search",
+                                        crate::tr("Clear search"),
+                                    )
+                                    .variant(ButtonVariant::Tertiary)
+                                    .size(ButtonSize::Sm)
+                                    .on_click(
+                                        move |_, window, cx| {
+                                            desk_clear.update(cx, |this, cx| {
+                                                this.pages.settings_search.update(cx, |i, cx| {
+                                                    i.set_value("", window, cx);
+                                                });
+                                                cx.notify();
+                                            });
+                                        },
+                                    ),
+                                ),
+                            ),
+                    ),
+                )
+                .into_any_element()
+        } else if let Some(id) = agent {
+            self.agent_tab(&query, &faces, self.pages.on, &id, cx)
         } else {
-            self.carbon_tab(self.pages.tab, &query, &faces, cx)
-                .unwrap_or_else(|| div().into_any_element())
+            self.carbon_tab(self.pages.tab, &query, &faces, window, cx)
         };
 
         div()
@@ -485,13 +946,11 @@ impl Desk {
             })
             .filter(|(_, name)| q.is_empty() || name.to_lowercase().contains(&q))
             .collect();
-        let tab_matches = |tab: Tab| {
-            q.is_empty()
-                || tab.title().to_lowercase().contains(&q)
-                || tab == self.pages.tab
-                // The folder's head stands over the agents a search finds.
-                || (tab == Tab::Agents && !agent_names.is_empty())
-        };
+        let matched: Vec<Tab> = Tab::NAV_ORDER
+            .into_iter()
+            .filter(|&t| self.settings_tab_matches(t, &q, cx))
+            .collect();
+        let tab_matches = |tab: Tab| matched.contains(&tab);
 
         let group_head = |label: SharedString| {
             ui::text(faces, label)
@@ -537,6 +996,7 @@ impl Desk {
                         this.pages.agent = None;
                         this.pages.project = None;
                         this.pages.scope = None;
+                        this.pages.scroll_gen = this.pages.scroll_gen.wrapping_add(1);
                         this.tab_shown(this.pages.tab, window, cx);
                         cx.notify();
                     });
@@ -548,14 +1008,12 @@ impl Desk {
             let mut rows: Vec<AnyElement> = Vec::new();
             for &tab in tabs {
                 if tab_matches(tab) {
-                    let row = self.settings_nav_row(faces, tab, true, cx);
-                    rows.push(if tab == Tab::Agents {
-                        self.agents_folder(row, !q.is_empty(), cx)
-                    } else {
-                        row.into_any_element()
-                    });
+                    rows.push(
+                        self.settings_nav_row(faces, tab, true, cx)
+                            .into_any_element(),
+                    );
                 }
-                if tab == Tab::Agents && self.pages.agents.shows(!q.is_empty()) {
+                if tab == Tab::Agents {
                     for (id, name) in agent_names.iter().cloned() {
                         rows.push(self.settings_agent_nav_row(faces, self.pages.on, id, name, cx));
                     }
@@ -583,13 +1041,51 @@ impl Desk {
             })
             .collect();
 
+        let desk_clear_nav = cx.entity();
+        let search_input = InputGroup::new("settings-search")
+            .layer(LayerLevel::Two)
+            .addon(
+                InputGroupAddon::new().child(
+                    CarbonGlyph::carbon(CarbonIcon::Search)
+                        .size_length(px(16.))
+                        .color(theme::role(ColorRole::IconSecondary)),
+                ),
+            )
+            .input(
+                InputGroupInput::new(&self.pages.settings_search)
+                    .placeholder(crate::tr("Search settings")),
+            )
+            .when(!q.is_empty(), |g| {
+                g.addon(
+                    InputGroupAddon::new().align(AddonAlign::InlineEnd).child(
+                        CarbonButton::new("settings-search-clear", crate::tr("Clear search"))
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Sm)
+                            .icon(CarbonIcon::Close)
+                            .icon_only(true)
+                            .on_click(move |_, window, cx| {
+                                desk_clear_nav.update(cx, |this, cx| {
+                                    this.pages
+                                        .settings_search
+                                        .update(cx, |i, cx| i.set_value("", window, cx));
+                                    cx.notify();
+                                });
+                            }),
+                    ),
+                )
+            });
+
+        let nav_bg = theme::role(ColorRole::Layer01);
+        let nav_clear = nav_bg.opacity(0.);
+        let empty_nav = app_items.is_empty() && machine_groups.is_empty() && u0_items.is_empty();
+
         div()
             .flex()
             .flex_col()
             .flex_none()
             .w(px(crate::style::SETTINGS_NAV_WIDTH))
             .h_full()
-            .bg(theme::role(ColorRole::Layer01))
+            .bg(nav_bg)
             .border_r_1()
             .border_color(theme::border())
             .overflow_hidden()
@@ -608,88 +1104,107 @@ impl Desk {
                             .text_color(theme::text()),
                     ),
             )
-            .child(
-                div().flex_none().px(px(8.)).pb(px(16.)).child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .h(px(32.))
-                        .px(px(8.))
-                        .bg(theme::role(ColorRole::Field02))
-                        .border_b_1()
-                        .border_color(theme::role(ColorRole::BorderStrong01))
-                        .child(
-                            CarbonGlyph::carbon(CarbonIcon::Search)
-                                .size_length(px(16.))
-                                .color(theme::role(ColorRole::IconSecondary))
-                                .flex_none(),
-                        )
-                        .child(
-                            div().flex_1().min_w(px(0.)).child(
-                                Input::new(&self.pages.settings_search)
-                                    .appearance(false)
-                                    .cleanable(true),
-                            ),
-                        ),
-                ),
-            )
+            .child(div().flex_none().px(px(8.)).pb(px(16.)).child(search_input))
             .child(
                 div()
-                    .id("settings-nav-scroll")
+                    .relative()
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_h(px(0.))
-                    .pt(px(4.))
-                    .pb(px(24.))
-                    .when(!app_items.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .child(group_head(crate::tr("This app")))
-                                .children(app_items),
-                        )
-                    })
-                    .when(!machine_groups.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .my(px(20.))
-                                .pt(px(12.))
-                                .pb(px(16.))
-                                .bg(theme::role(ColorRole::Layer02))
-                                .border_t_1()
-                                .border_b_1()
-                                .border_color(theme::border())
-                                .child(div().px(px(16.)).pb(px(4.)).child(machine_select))
-                                .child(
-                                    ui::text(
-                                        faces,
-                                        crate::tr("Each page here is set per machine."),
-                                    )
-                                    .px(px(16.))
-                                    .pb(px(16.))
-                                    .text_size(px(crate::style::CAPTION))
-                                    .line_height(px(16.))
-                                    .text_color(theme::text2()),
+                    .child(
+                        div()
+                            .id("settings-nav-scroll")
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h(px(0.))
+                            .pt(px(4.))
+                            .pb(px(24.))
+                            .when(empty_nav, |d| {
+                                d.child(
+                                    ui::text(faces, crate::tr("No matching pages"))
+                                        .px(px(16.))
+                                        .py(px(12.))
+                                        .text_size(px(crate::style::CAPTION))
+                                        .text_color(theme::text2()),
                                 )
-                                .children(machine_groups),
-                        )
-                    })
-                    .when(!u0_items.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .child(group_head(crate::tr("u0")))
-                                .children(u0_items),
-                        )
-                    })
-                    // gpui-kit's scroll area: a bare `overflow_y_scroll`
-                    // here grows as tall as its pages under GPUI Fast, and
-                    // the dialog clips Devices, Diagnostics and the rest.
-                    .overflow_y_scrollbar(),
+                            })
+                            .when(!app_items.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .child(group_head(crate::tr("This app")))
+                                        .children(app_items),
+                                )
+                            })
+                            .when(!machine_groups.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .my(px(20.))
+                                        .pt(px(12.))
+                                        .pb(px(16.))
+                                        .bg(theme::role(ColorRole::Layer02))
+                                        .border_t_1()
+                                        .border_b_1()
+                                        .border_color(theme::border())
+                                        .child(
+                                            div().px(px(16.)).pb(px(4.)).child(
+                                                div()
+                                                    .w(px(148.))
+                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                    .child(machine_select),
+                                            ),
+                                        )
+                                        .child(
+                                            ui::text(
+                                                faces,
+                                                crate::tr("Each page here is set per machine."),
+                                            )
+                                            .px(px(16.))
+                                            .pb(px(16.))
+                                            .text_size(px(crate::style::CAPTION))
+                                            .line_height(px(16.))
+                                            .text_color(theme::text2()),
+                                        )
+                                        .children(machine_groups),
+                                )
+                            })
+                            .when(!u0_items.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .child(group_head(crate::tr("u0")))
+                                        .children(u0_items),
+                                )
+                            })
+                            // gpui-kit's scroll area: a bare `overflow_y_scroll`
+                            // here grows as tall as its pages under GPUI Fast, and
+                            // the dialog clips Devices, Diagnostics and the rest.
+                            .overflow_y_scrollbar(),
+                    )
+                    .child(div().absolute().top_0().left_0().right_0().h(px(12.)).bg(
+                        linear_gradient(
+                            180.,
+                            linear_color_stop(nav_bg, 0.),
+                            linear_color_stop(nav_clear, 1.),
+                        ),
+                    ))
+                    .child(
+                        div()
+                            .absolute()
+                            .bottom_0()
+                            .left_0()
+                            .right_0()
+                            .h(px(16.))
+                            .bg(linear_gradient(
+                                0.,
+                                linear_color_stop(nav_bg, 0.),
+                                linear_color_stop(nav_clear, 1.),
+                            )),
+                    ),
             )
     }
 
@@ -723,11 +1238,9 @@ impl Desk {
             .items_center()
             .gap(px(12.))
             .w_full()
-            .h(px(32.))
-            // Right, half the left: the longest label, "Maintenance &
-            // diagnostics", fits when it is the page shown (semibold).
-            .pl(px(16.))
-            .pr(px(8.))
+            .min_h(px(32.))
+            .py(px(6.))
+            .px(px(16.))
             .cursor_pointer()
             .when(active, |d| {
                 d.bg(selected_bg).child(
@@ -755,8 +1268,8 @@ impl Desk {
                 ui::text(faces, label)
                     .flex_1()
                     .min_w(px(0.))
-                    .truncate()
                     .text_size(px(crate::style::BODY))
+                    .line_height(px(18.))
                     .weight(if active {
                         gpui::FontWeight::SEMIBOLD
                     } else {
@@ -772,46 +1285,6 @@ impl Desk {
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.pick_settings_tab(tab, window, cx);
             }))
-    }
-
-    /// The Agents row as a folder: a chevron that opens it on its agents,
-    /// and closes it again. It says what is shown: while a search shows
-    /// the agents it finds, it is open, and waits for the search to end.
-    fn agents_folder(
-        &self,
-        row: gpui::Stateful<Div>,
-        searching: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let open = self.pages.agents.shows(searching);
-        let desk = cx.entity();
-        row.child(
-            CarbonButton::new(
-                "snav-agents-folder",
-                crate::tr(if open {
-                    "Hide the agents"
-                } else {
-                    "Show the agents"
-                }),
-            )
-            .variant(ButtonVariant::Ghost)
-            .size(ButtonSize::Sm)
-            .icon(if open {
-                CarbonIcon::ChevronDown
-            } else {
-                CarbonIcon::ChevronRight
-            })
-            .icon_only(true)
-            .disabled(searching)
-            .on_click(move |_, _, cx| {
-                cx.stop_propagation();
-                desk.update(cx, |this, cx| {
-                    this.pages.agents.toggle();
-                    cx.notify();
-                });
-            }),
-        )
-        .into_any_element()
     }
 
     fn settings_agent_nav_row(
@@ -836,10 +1309,9 @@ impl Desk {
             .items_center()
             .gap(px(12.))
             .w_full()
-            .h(px(32.))
-            // Inside the folder: its mark under the folder's label.
-            .pl(px(44.))
-            .pr(px(16.))
+            .min_h(px(32.))
+            .py(px(6.))
+            .px(px(16.))
             .cursor_pointer()
             .when(active, |d| {
                 d.bg(theme::role(ColorRole::LayerSelected02)).child(
@@ -853,13 +1325,18 @@ impl Desk {
                 )
             })
             .when(!active, |d| d.hover(move |s| s.bg(hover_bg)))
-            .child(ui::mark(faces, &self.mark_of(&id), 16.))
+            .child(
+                CarbonGlyph::carbon(CarbonIcon::Chip)
+                    .size_length(px(16.))
+                    .color(ink)
+                    .flex_none(),
+            )
             .child(
                 ui::text(faces, name)
                     .flex_1()
                     .min_w(px(0.))
-                    .truncate()
                     .text_size(px(crate::style::BODY))
+                    .line_height(px(18.))
                     .weight(if active {
                         gpui::FontWeight::SEMIBOLD
                     } else {
@@ -1045,9 +1522,19 @@ impl Desk {
         head.push(whole_row(
             "agent-search-row",
             "search",
-            Input::new(&self.pages.agent_search)
-                .small()
-                .prefix(ui::icon("search", 14.).text_color(theme::faint())),
+            InputGroup::new("agent-search")
+                .layer(LayerLevel::Two)
+                .addon(
+                    InputGroupAddon::new().child(
+                        CarbonGlyph::carbon(CarbonIcon::Search)
+                            .size_length(px(16.))
+                            .color(theme::role(ColorRole::IconSecondary)),
+                    ),
+                )
+                .input(
+                    InputGroupInput::new(&self.pages.agent_search)
+                        .placeholder(crate::tr("Search the ACP registry")),
+                ),
         ));
         let rows: Vec<(SharedString, AnyElement)> = agents
             .into_iter()
@@ -1399,25 +1886,6 @@ impl Desk {
 
 #[cfg(test)]
 mod tests {
-    use super::{Folder, Tab};
-
-    #[test]
-    fn the_agents_folder_opens_as_the_agents_page_shows_and_as_a_search_finds() {
-        let mut folder = Folder::default();
-        assert!(!folder.shows(false), "it starts closed");
-        folder.shown(Tab::General);
-        assert!(!folder.shows(false), "another page leaves it closed");
-        assert!(folder.shows(true), "a search shows the agents it finds");
-        folder.shown(Tab::Agents);
-        assert!(folder.shows(false), "the Agents page opens it");
-        folder.toggle();
-        assert!(!folder.shows(false), "its chevron closes it");
-        folder.shown(Tab::Devices);
-        assert!(!folder.shows(false), "and it stays closed on another page");
-        folder.shown(Tab::Agents);
-        assert!(folder.shows(false), "until the Agents page shows again");
-    }
-
     /// Under GPUI Fast a bare `overflow_y_scroll` column in the dialog's row
     /// is laid out as tall as what it holds, so it never scrolls: the dialog
     /// clipped the page list below Source control, and Devices, where a

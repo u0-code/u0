@@ -138,8 +138,21 @@ u0 把设置保存在其主目录（`~/.u0`，或 `U0_HOME`）中的 `settings.j
 | `contrast` | bool | `false` | 把次要文字和边框画得更明显。 |
 | `glass` | bool | `false` | 让桌面以模糊效果透过窗口显示。 |
 | `motion` | `"system"`、`"reduce"`、`"full"` | `"system"` | 窗口里的动效：跟随 macOS 的“减弱动态效果”，始终减弱（面板淡入而不滑动），或完整显示。 |
+| `panel_animations` | bool | `true` | 未开启减弱动态效果时为面板过渡添加动画。 |
+| `glass_opacity` | 数字 | `80` | 开启毛玻璃效果时侧边栏材质的不透明度百分比。 |
+| `density` | `"comfortable"`、`"compact"` | `"comfortable"` | 列表、面板和设置中的行高与间距密度。**外观 › 布局 › 密度**。 |
+| `ui_font` | `"plex_sans"`、`"system"`、`"inter"` | `"plex_sans"` | 界面字体系列。 |
+| `text_size` | 数字 | `14` | 界面和对话文本大小（px）。 |
+| `code_size` | 数字 | `13` | 代码和差异文本大小（px）。 |
+| `separate_fonts` | bool | `true` | 为提示词、代码和终端使用不同字体。 |
+| `prompt_font` | `"interface"`、`"plex_serif"`、`"plex_mono"` | `"interface"` | 开启 `separate_fonts` 时输入框使用的字体。 |
+| `terminal_font` | `"code_font"`、`"menlo"`、`"fira_code"` | `"code_font"` | 开启 `separate_fonts` 时终端使用的字体。 |
 | `mono` | `"plex_mono"`、`"jet_brains"`、`"sf_mono"`、`"menlo"` | `"plex_mono"` | 代码和数字使用的字体。 |
 | `width` | `"comfortable"`、`"wide"`、`"full"` | `"comfortable"` | 对话和输入框的显示宽度（720 pt、880 pt，或整个面板）。 |
+| `diagram_width` | `"chat_width"`、`"wide"`、`"full"` | `"chat_width"` | 回复中 Mermaid 图表和宽 Markdown 表格的宽度。 |
+| `thread_details` | `"right_panel"`、`"on_hover"`、`"hidden"` | `"right_panel"` | 线程详情的显示位置。 |
+| `effort_display` | `"bars"`、`"word"`、`"bars_and_word"`、`"hidden"` | `"bars"` | 推理强度的显示方式。 |
+| `composer_context` | `"chips"`、`"plain_text"` | `"chips"` | 输入框中引用的文件和拉取请求的显示方式。 |
 | `blue_orange` | bool | `false` | 新增和删除的行用蓝色和橙色显示，而不是绿色和红色。**差异与拉取请求 › 差异颜色**。 |
 | `twelve` | bool | `false` | 时间使用十二小时制。**通用 › 语言和时间 › 时间格式**。 |
 | `language` | `"en"`、`"zh-CN"`、`"de"`、`"es"`、`"fr"`、`"ja"`、`"ko"`、`"pt-BR"`、`"ru"`、`"sv"` 或 `null` | `null` | 窗口的语言。`null`：如果 u0 支持系统语言则使用系统语言，否则使用英语。**通用 › 语言和时间**。 |
@@ -223,7 +236,7 @@ u0 把设置保存在其主目录（`~/.u0`，或 `U0_HOME`）中的 `settings.j
 | `cmd_click_urls` | bool | `true` | 按住 `⌘` 点击终端打印的地址时在网页打开的位置打开；按住 `⌥⌘` 点击则在你的浏览器中打开。 |
 | `dev_server` | `"show"`、`"open"`、`"ignore"` | `"show"` | 开发服务器启动时的处理方式。 |
 | `forward_port` | 数字 | `41873` | 转发远程开发服务器端口时的起始本地端口。**浏览器 › 开发服务器 › 转发的起始端口**。 |
-| `snapshots` | `{shortcut, include_text, never_capture, sound, flash, animations}` | 见默认值 | 桌面窗口快照捕获与反馈设置。 |
+| `snapshots` | `{shortcut, keys, include_text, never_capture, sound, flash, animations}` | 见默认值 | 桌面窗口快照捕获与反馈设置。 |
 | `use_devices` | bool | `true` | 在右栏提供设备标签页。**模拟器与设备 › 使用设备**。 |
 | `agent_devices` | `"ask"`、`"off"` | `"ask"` | 智能体能否通过 u0 的工具使用设备：每次操作都在线程中询问，或完全不能。**模拟器与设备 › 智能体可以使用设备**。 |
 | `local_simulators` | bool | `true` | 智能体可以启动设备。**模拟器与设备 › 智能体启动设备**。 |

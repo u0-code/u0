@@ -1,17 +1,42 @@
-//! The settings that are u0's own, a tab each (`General`, `New threads`,
-//! `Chat`, `About`) row by row (`SRow`) inside `carbon_page`.
+//! The settings that are u0's own (`General`, `New threads`, `Chat`, plus
+//! routing for `Snapshots`, `Labs`, `Usage` and `Workflows`) row by row
+//! (`SRow`) inside `carbon_page`.
 
-use gpui::{AnyElement, Context, IntoElement as _, SharedString};
-use u0ui::components::{alert::AlertVariant, button::ButtonVariant};
+use gpui::{
+    AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    SharedString, Styled as _, Window, div, px,
+};
+use u0ui::components::alert::{Alert, AlertAction, AlertVariant};
 
-use super::srow::{SGroup, SRow, carbon_page, whole_row};
+use super::srow::{SGroup, SRow, carbon_page};
 use crate::{
     desk::Desk,
     fonts::Faces,
     hub::Host,
-    settings::{Notify, Quit, Settings},
-    ui,
+    settings::{
+        Announcements, Notify, ProjectGrouping, ProjectOrder, Quit, SendKey, Settings, Sort,
+        SubagentPlace, View,
+    },
 };
+
+/// Carbon `Alert` saying which keys an organization's policy locks (no Copy button).
+pub(super) fn managed_banner() -> AnyElement {
+    let body = crate::policy::organization().map_or_else(
+        || crate::tr("Some settings are locked by policy and cannot be changed here."),
+        |org| {
+            crate::tr_with(
+                "Some settings are locked by %{org} and cannot be changed here.",
+                &[("org", &org)],
+            )
+        },
+    );
+    Alert::new("settings-managed-section")
+        .variant(AlertVariant::Info)
+        .full_width(true)
+        .title(crate::tr("Managed by policy"))
+        .words(body)
+        .into_any_element()
+}
 
 impl Desk {
     /// Whether the settings file currently edited did not read (`unreadable`
@@ -67,43 +92,207 @@ impl Desk {
         tab: super::Tab,
         query: &str,
         faces: &Faces,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> AnyElement {
         use super::Tab;
         let defaults = Settings::default();
         match tab {
             Tab::General => {
-                let any_managed = [
-                    "project_order",
-                    "sort",
-                    "working_section",
-                    "notify",
-                    "awake",
-                    "editor",
-                    "language",
-                    "twelve",
-                    "snoozes",
-                    "fetch_every",
-                    "check_agents",
-                    "confirm",
+                let locked_names: Vec<SharedString> = [
+                    ("project_grouping", "Project grouping"),
+                    ("project_order", "Project order"),
+                    ("sort", "Thread order"),
+                    ("working_section", "Working section"),
+                    ("notify", "Thread notifications"),
+                    ("in_app_notify", "In-app notifications"),
+                    ("editor", "Files open in"),
+                    ("language", "Language"),
+                    ("twelve", "Time format"),
+                    ("confirm-unpin", "Unpin confirmation"),
+                    ("confirm-archive", "Archive confirmation"),
+                    ("confirm.delete", "Delete confirmation"),
+                    ("confirm-terminal", "Terminal close confirmation"),
+                    ("confirm.quit", "Quit shortcut"),
                 ]
                 .into_iter()
-                .any(|k| crate::policy::locked(k).is_some());
-                let banner = self
-                    .carbon_settings_banner(tab, cx)
-                    .or_else(|| any_managed.then(managed_banner));
+                .filter_map(|(k, label)| crate::policy::locked(k).map(|_| crate::tr(label)))
+                .collect();
+                let banner = self.carbon_settings_banner(tab, cx).or_else(|| {
+                    (!locked_names.is_empty()).then(|| {
+                        let names = locked_names
+                            .iter()
+                            .map(AsRef::as_ref)
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let focus = self.pages.confirmations_focus.clone();
+                        Alert::new("general-managed-alert")
+                            .variant(AlertVariant::Info)
+                            .full_width(true)
+                            .title(crate::tr("Some settings are managed"))
+                            .words(crate::tr_with(
+                                "Your organization sets %{names}. Locked rows show their value and cannot be changed here.",
+                                &[("names", &names)],
+                            ))
+                            .action(
+                                AlertAction::new(crate::tr("Go to Confirmations")).on_click(
+                                    move |window, cx| {
+                                        focus.focus(window, cx);
+                                    },
+                                ),
+                            )
+                            .into_any_element()
+                    })
+                });
+                let notify_choice = if self.settings.notify == Notify::Off {
+                    2u8
+                } else {
+                    u8::from(self.settings.notify_on.finished)
+                };
+                let notify_def = if defaults.notify == Notify::Off {
+                    2u8
+                } else {
+                    u8::from(defaults.notify_on.finished)
+                };
+                let (desk_notify_pick, desk_notify_reset) = (cx.entity(), cx.entity());
+                let notify_row = self
+                    .local_srow(
+                        "notify",
+                        crate::tr("Thread notifications"),
+                        crate::tr("System notifications from threads you are not looking at."),
+                    )
+                    .modified(notify_choice != notify_def, move |_, cx| {
+                        desk_notify_reset.update(cx, |this, cx| {
+                            this.settings.notify = defaults.notify;
+                            this.settings.notify_on = defaults.notify_on.clone();
+                            this.save_settings();
+                            cx.notify();
+                        });
+                    })
+                    .select(
+                        [
+                            (crate::tr("When a thread needs me"), 0u8),
+                            (crate::tr("Needs me or finishes"), 1u8),
+                            (crate::tr("Off"), 2u8),
+                        ],
+                        &notify_choice,
+                        move |picked, _, cx| {
+                            desk_notify_pick.update(cx, |this, cx| {
+                                match picked {
+                                    0 => {
+                                        if this.settings.notify == Notify::Off {
+                                            this.settings.notify = Notify::Banner;
+                                        }
+                                        this.settings.notify_on.finished = false;
+                                        this.settings.notify_on.failed = true;
+                                        this.settings.notify_on.asks = true;
+                                    }
+                                    1 => {
+                                        if this.settings.notify == Notify::Off {
+                                            this.settings.notify = Notify::Banner;
+                                        }
+                                        this.settings.notify_on.finished = true;
+                                        this.settings.notify_on.failed = true;
+                                        this.settings.notify_on.asks = true;
+                                    }
+                                    _ => {
+                                        this.settings.notify = Notify::Off;
+                                    }
+                                }
+                                this.save_settings();
+                                cx.notify();
+                            });
+                        },
+                    );
+                let in_app_checked = self.settings.in_app_notify;
+                let in_app_def = defaults.in_app_notify;
+                let (desk_in_app, desk_in_app_reset) = (cx.entity(), cx.entity());
+                let in_app_row = self
+                    .local_srow(
+                        "in_app_notify",
+                        crate::tr("In-app notifications"),
+                        crate::tr("Toasts for threads you are not looking at."),
+                    )
+                    .modified(in_app_checked != in_app_def, move |_, cx| {
+                        desk_in_app_reset.update(cx, |this, cx| {
+                            this.settings.in_app_notify = in_app_def;
+                            this.save_settings();
+                            cx.notify();
+                        });
+                    })
+                    .switch(in_app_checked, move |on, _, cx| {
+                        desk_in_app.update(cx, |this, cx| {
+                            this.settings.in_app_notify = on;
+                            this.save_settings();
+                            cx.notify();
+                        });
+                    });
+                let (desk_working, desk_working_reset) = (cx.entity(), cx.entity());
+                let working_checked = self.settings.working_section;
+                let working_def = defaults.working_section;
+                let working_row = self
+                    .local_srow(
+                        "working_section",
+                        crate::tr("Working section"),
+                        crate::tr("Keep threads that are running or need you at the top."),
+                    )
+                    .modified(working_checked != working_def, move |_, cx| {
+                        desk_working_reset.update(cx, |this, cx| {
+                            this.settings.working_section = working_def;
+                            this.save_settings();
+                            this.settings_took(cx);
+                            cx.notify();
+                        });
+                    })
+                    .switch(working_checked, move |on, _, cx| {
+                        desk_working.update(cx, |this, cx| {
+                            this.settings.working_section = on;
+                            this.save_settings();
+                            this.settings_took(cx);
+                            cx.notify();
+                        });
+                    });
+                let reveal_row = SRow::new("reveal-in", crate::tr("Reveal in"))
+                    .description(crate::tr("Opens a file selected in its folder."))
+                    .control(
+                        div()
+                            .text_size(px(crate::style::BODY))
+                            .line_height(px(20.))
+                            .text_color(crate::theme::text2())
+                            .child(crate::tr("Finder")),
+                    );
+                let confirmations_anchor = div()
+                    .track_focus(&self.pages.confirmations_focus)
+                    .h(px(0.))
+                    .w_full()
+                    .into_any_element();
                 let groups = vec![
                     SGroup::new(
                         crate::tr("Sidebar"),
                         vec![
+                            self.global_segmented_srow(
+                                "project_grouping",
+                                "Project grouping",
+                                "Under their project, under the machine they run on, or as one list.",
+                                [
+                                    ("By project", ProjectGrouping::ByProject),
+                                    ("By machine", ProjectGrouping::ByMachine),
+                                    ("Flat", ProjectGrouping::Flat),
+                                ],
+                                self.settings.project_grouping,
+                                defaults.project_grouping,
+                                |s, v| s.project_grouping = v,
+                                false,
+                                cx,
+                            ),
                             self.global_select_srow(
                                 "project_order",
                                 "Project order",
                                 "Manual keeps the order you drag in Projects.",
                                 [
-                                    ("Manual", crate::settings::ProjectOrder::Manual),
-                                    ("Activity", crate::settings::ProjectOrder::Activity),
-                                    ("Name", crate::settings::ProjectOrder::Name),
+                                    ("Manual", ProjectOrder::Manual),
+                                    ("Recent activity", ProjectOrder::Activity),
+                                    ("Name", ProjectOrder::Name),
                                 ],
                                 self.settings.project_order,
                                 defaults.project_order,
@@ -114,12 +303,12 @@ impl Desk {
                             self.global_select_srow(
                                 "sort",
                                 "Thread order",
-                                "A project's threads; pinned ones stay on top.",
+                                "A project's threads: by your last message, anything happening, when each began, or name. Pinned ones stay on top.",
                                 [
-                                    ("Your last message", crate::settings::Sort::Used),
-                                    ("Activity", crate::settings::Sort::Updated),
-                                    ("Began", crate::settings::Sort::Begun),
-                                    ("Name", crate::settings::Sort::Name),
+                                    ("Your last message", Sort::Used),
+                                    ("Activity", Sort::Updated),
+                                    ("Began", Sort::Begun),
+                                    ("Name", Sort::Name),
                                 ],
                                 self.settings.sort,
                                 defaults.sort,
@@ -127,114 +316,14 @@ impl Desk {
                                 false,
                                 cx,
                             ),
-                            self.global_segmented_srow(
-                                "working_section",
-                                "Needs you",
-                                "Threads that wait on you, above the projects.",
-                                [("On top", true), ("In their project", false)],
-                                self.settings.working_section,
-                                defaults.working_section,
-                                |s, v| s.working_section = v,
-                                false,
-                                cx,
-                            ),
-                            {
-                                let desk_reset = cx.entity();
-                                let def_snoozes = defaults.snoozes.clone();
-                                let changed = self.settings.snoozes != def_snoozes;
-                                self.local_srow(
-                                    "snoozes",
-                                    crate::tr("Snooze for"),
-                                    crate::tr(
-                                        "Comma-separated, as typed in Custom…: 1h, 5pm, tomorrow.",
-                                    ),
-                                )
-                                .modified(changed, move |window, cx| {
-                                    let joined = def_snoozes.join(", ");
-                                    desk_reset.update(cx, |this, cx| {
-                                        this.settings.snoozes.clone_from(&def_snoozes);
-                                        this.pages
-                                            .snoozes
-                                            .update(cx, |i, cx| i.set_value(joined, window, cx));
-                                        this.save_settings();
-                                        cx.notify();
-                                    });
-                                })
-                                .text_input(&self.pages.snoozes, faces, false)
-                            },
+                            working_row,
                         ],
                     )
                     .description(crate::tr("How projects and threads are ordered.")),
-                    SGroup::new(
-                        crate::tr("Notifications"),
-                        vec![
-                            self.global_select_srow(
-                                "notify",
-                                "Thread notifications",
-                                "From threads you are not looking at.",
-                                [
-                                    ("Off", Notify::Off),
-                                    ("Notify", Notify::Banner),
-                                    ("Notify and sound", Notify::BannerAndSound),
-                                ],
-                                self.settings.notify,
-                                defaults.notify,
-                                |s, v| s.notify = v,
-                                false,
-                                cx,
-                            ),
-                            self.told_srow(
-                                "notify-finished",
-                                "A turn finished",
-                                "Its answer is in.",
-                                |n| &mut n.finished,
-                                cx,
-                            ),
-                            self.told_srow(
-                                "notify-failed",
-                                "A turn failed or was stopped",
-                                "It ended in an error, or you stopped it.",
-                                |n| &mut n.failed,
-                                cx,
-                            ),
-                            self.told_srow(
-                                "notify-asks",
-                                "An agent asks before it goes on",
-                                "A permission or a question waits on you.",
-                                |n| &mut n.asks,
-                                cx,
-                            ),
-                            {
-                                let now = self.settings.awake;
-                                let def = defaults.awake;
-                                let desk_set = cx.entity();
-                                let desk_reset = cx.entity();
-                                self.local_srow(
-                                    "awake",
-                                    crate::tr("Keep the Mac awake while an agent works"),
-                                    crate::tr("The display may still sleep."),
-                                )
-                                .modified(now != def, move |_, cx| {
-                                    desk_reset.update(cx, |this, cx| {
-                                        this.settings.awake = def;
-                                        this.save_settings();
-                                        this.stay_awake();
-                                        cx.notify();
-                                    });
-                                })
-                                .switch(now, move |on, _, cx| {
-                                    desk_set.update(cx, |this, cx| {
-                                        this.settings.awake = on;
-                                        this.save_settings();
-                                        this.stay_awake();
-                                        cx.notify();
-                                    });
-                                })
-                            },
-                        ],
-                    )
-                    .description(crate::tr("When u0 tells you a thread needs you.")),
-                    SGroup::new(crate::tr("Files"), vec![self.editor_srow(cx)]),
+                    SGroup::new(crate::tr("Notifications"), vec![notify_row, in_app_row])
+                        .description(crate::tr("When u0 tells you a thread needs you.")),
+                    SGroup::new(crate::tr("Files"), vec![self.editor_srow(cx), reveal_row])
+                        .description(crate::tr("Where Open in your editor opens a file.")),
                     SGroup::new(
                         crate::tr("Language and time"),
                         vec![
@@ -243,7 +332,7 @@ impl Desk {
                                 "twelve",
                                 "Time format",
                                 "When a message was said, and what u0 says of times.",
-                                [("24-hour", false), ("12-hour", true)],
+                                [("12-hour", true), ("24-hour", false)],
                                 self.settings.twelve,
                                 defaults.twelve,
                                 |s, v| s.twelve = v,
@@ -251,78 +340,47 @@ impl Desk {
                                 cx,
                             ),
                         ],
-                    ),
-                    SGroup::new(
-                        crate::tr("In the background"),
-                        vec![
-                            self.global_select_srow(
-                                "fetch_every",
-                                "Fetch each project's remote every",
-                                "Keeps branches and pull requests current; pulls projects set to pull.",
-                                [
-                                    ("Minute", Some(1)),
-                                    ("5 minutes", Some(5)),
-                                    ("15 minutes", Some(15)),
-                                    ("Never", None),
-                                ],
-                                self.settings.fetch_every,
-                                defaults.fetch_every,
-                                |s, v| s.fetch_every = v,
-                                false,
-                                cx,
-                            ),
-                            self.global_segmented_srow(
-                                "check_agents",
-                                "Look for agents' new versions",
-                                "An agent that stops working is updated from the ACP registry.",
-                                [("Each hour", true), ("Never", false)],
-                                self.settings.check_agents,
-                                defaults.check_agents,
-                                |s, v| s.check_agents = v,
-                                false,
-                                cx,
-                            ),
-                        ],
-                    ),
+                    )
+                    .description(crate::tr("Interface language and how times are shown.")),
                     SGroup::new(
                         crate::tr("Confirmations"),
                         vec![
                             self.asks_srow(
                                 "confirm-unpin",
-                                "Unpin",
+                                "Unpin confirmation",
                                 "Ask before a thread is unpinned.",
                                 |c| &mut c.unpin,
                                 cx,
                             ),
                             self.asks_srow(
                                 "confirm-archive",
-                                "Archive",
+                                "Archive confirmation",
                                 "Ask before a thread is archived.",
                                 |c| &mut c.archive,
                                 cx,
                             ),
                             self.asks_srow(
                                 "confirm-delete",
-                                "Delete",
+                                "Delete confirmation",
                                 "Ask before a thread and what was said in it are deleted.",
                                 |c| &mut c.delete,
                                 cx,
                             ),
                             self.asks_srow(
                                 "confirm-terminal",
-                                "Close a terminal",
-                                "Ask before a terminal is closed with something running in it.",
+                                "Terminal close confirmation",
+                                "Ask when a terminal still has a running process.",
                                 |c| &mut c.terminal,
                                 cx,
                             ),
-                            self.global_segmented_srow(
+                            self.global_select_srow(
                                 "confirm-quit",
-                                "Quit with ⌘Q",
-                                "Quit in the menu always quits at once.",
+                                "Quit shortcut",
+                                "What ⌘Q does while agents are working.",
                                 [
-                                    ("Hold", Quit::Hold),
-                                    ("Double press", Quit::Double),
-                                    ("Direct", Quit::Direct),
+                                    ("Hold ⌘Q to quit", Quit::Hold),
+                                    ("Press ⌘Q twice", Quit::Double),
+                                    ("Quit at once", Quit::Direct),
                                 ],
                                 self.settings.confirm.quit,
                                 defaults.confirm.quit,
@@ -331,20 +389,23 @@ impl Desk {
                                 cx,
                             ),
                         ],
-                    ),
+                    )
+                    .description(crate::tr("Ask before actions that are hard to undo."))
+                    .lead(confirmations_anchor),
                 ];
-                Some(carbon_page(
-                    "settings-general",
+                carbon_page(
+                    self.page_id("settings-general"),
                     tab.title(),
-                    crate::tr("The sidebar, notifications, files, language and confirmations."),
+                    crate::tr(
+                        "Sidebar, notifications, files, language and confirmations for this app.",
+                    ),
                     banner,
                     groups,
                     query,
                     faces,
-                ))
+                )
             }
             Tab::NewThreads => {
-                let scoped = self.pages.scope.is_some();
                 let mut groups = vec![
                     self.everywhere_group(cx),
                     SGroup::new(
@@ -357,45 +418,62 @@ impl Desk {
                             self.settings.worktree,
                             defaults.worktree,
                             |s, v| s.worktree = v,
-                            scoped,
+                            false,
                             cx,
                         )],
                     ),
                 ];
                 groups.extend(self.per_project_group(cx));
-                Some(carbon_page(
-                    "settings-new-threads",
+                carbon_page(
+                    self.page_id("settings-new-threads"),
                     tab.title(),
                     crate::tr(
                         "What a new thread begins with, until you change it on the composer.",
                     ),
-                    Some(self.scoped_banners(tab, faces, cx).into_any_element()),
+                    self.carbon_settings_banner(tab, cx),
                     groups,
                     query,
                     faces,
-                ))
+                )
             }
-            Tab::Chat => Some(self.chat_tab(query, faces, cx)),
-            Tab::Browser => Some(self.browser_tab(query, faces, cx)),
-            Tab::Writing => Some(self.writing_tab(query, faces, cx)),
-            Tab::Agents => Some(self.agents_tab(query, faces, cx)),
-            Tab::Archive => Some(self.archive_tab(query, faces, cx)),
-            Tab::Projects => Some(self.projects_tab(query, faces, cx)),
-            Tab::SourceControl => Some(self.source_control_tab(query, faces, cx)),
-            Tab::Devices => Some(self.devices_tab(query, faces, cx)),
-            Tab::Diagnostics => Some(self.diagnostics_tab(query, faces, cx)),
-            Tab::Tasks => Some(self.tasks_tab(query, faces, cx)),
-            Tab::Telemetry => Some(self.telemetry_tab(query, faces, cx)),
-            Tab::About => Some(self.about_tab(query, faces, cx)),
-            Tab::Worktrees => Some(self.worktrees_tab(query, faces, cx)),
-            Tab::Threads => Some(self.threads_tab(query, faces, cx)),
-            Tab::Diffs => Some(self.diffs_tab(query, faces, cx)),
-            Tab::Simulators => Some(self.simulators_tab(query, faces, cx)),
-            Tab::Secrets => Some(self.secrets_tab(query, faces, cx)),
-            Tab::Appearance => Some(self.appearance_tab(query, faces, cx)),
-            Tab::Keybindings => Some(self.keybindings_tab(query, faces, cx)),
-            Tab::Voice => Some(self.voice_tab(query, faces, cx)),
-            Tab::Usage | Tab::Workflows => None,
+            Tab::Chat => self.chat_tab(query, faces, cx),
+            Tab::Browser => self.browser_tab(query, faces, cx),
+            Tab::Snapshots => self.snapshots_tab(query, faces, cx),
+            Tab::Writing => self.writing_tab(query, faces, cx),
+            Tab::Agents => self.agents_tab(query, faces, cx),
+            Tab::Archive => self.archive_tab(query, faces, cx),
+            Tab::Projects => self.projects_tab(query, faces, cx),
+            Tab::SourceControl => self.source_control_tab(query, faces, cx),
+            Tab::Diagnostics => self.diagnostics_tab(query, faces, cx),
+            Tab::Devices => self.devices_tab(query, faces, cx),
+            Tab::Tasks => self.tasks_tab(query, faces, cx),
+            Tab::Workflows => div()
+                .id(self.page_id("settings-workflows"))
+                .flex_1()
+                .min_h(px(0.))
+                .flex()
+                .flex_col()
+                .child(self.workflows_page(window, cx))
+                .into_any_element(),
+            Tab::Usage => div()
+                .id(self.page_id("settings-usage"))
+                .flex_1()
+                .min_h(px(0.))
+                .flex()
+                .flex_col()
+                .child(self.usage_page(cx))
+                .into_any_element(),
+            Tab::Telemetry => self.telemetry_tab(query, faces, cx),
+            Tab::Labs => self.labs_tab(query, faces, cx),
+            Tab::About => self.about_tab(query, faces, cx),
+            Tab::Worktrees => self.worktrees_tab(query, faces, cx),
+            Tab::Threads => self.threads_tab(query, faces, cx),
+            Tab::Diffs => self.diffs_tab(query, faces, cx),
+            Tab::Simulators => self.simulators_tab(query, faces, cx),
+            Tab::Secrets => self.secrets_tab(query, faces, cx),
+            Tab::Appearance => self.appearance_tab(query, faces, cx),
+            Tab::Keybindings => self.keybindings_tab(query, faces, cx),
+            Tab::Voice => self.voice_tab(query, faces, cx),
         }
     }
 
@@ -477,34 +555,36 @@ impl Desk {
             })
     }
 
-    fn told_srow(
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "a switch setting row binds its key, copy, current/default values and setter"
+    )]
+    pub(super) fn global_switch_srow(
         &self,
         id: &'static str,
-        name: &'static str,
+        title: &'static str,
         about: &'static str,
-        of: fn(&mut crate::settings::NotifyOn) -> &mut bool,
+        now: bool,
+        default_val: bool,
+        set: fn(&mut Settings, bool),
         cx: &mut Context<Self>,
     ) -> SRow {
-        let mut copy = self.settings.notify_on.clone();
-        let mut def_copy = Settings::default().notify_on;
-        let now = *of(&mut copy);
-        let def = *of(&mut def_copy);
-        let off = self.settings.notify == Notify::Off;
-        let desk_set = cx.entity();
+        let desk_pick = cx.entity();
         let desk_reset = cx.entity();
-        self.local_srow(id, crate::tr(name), crate::tr(about))
-            .disabled(off)
-            .modified(now != def, move |_, cx| {
+        self.local_srow(id, crate::tr(title), crate::tr(about))
+            .modified(now != default_val, move |_, cx| {
                 desk_reset.update(cx, |this, cx| {
-                    *of(&mut this.settings.notify_on) = def;
+                    set(&mut this.settings, default_val);
                     this.save_settings();
+                    this.settings_took(cx);
                     cx.notify();
                 });
             })
             .switch(now, move |on, _, cx| {
-                desk_set.update(cx, |this, cx| {
-                    *of(&mut this.settings.notify_on) = on;
+                desk_pick.update(cx, |this, cx| {
+                    set(&mut this.settings, on);
                     this.save_settings();
+                    this.settings_took(cx);
                     cx.notify();
                 });
             })
@@ -600,28 +680,51 @@ impl Desk {
 
     fn chat_tab(&self, query: &str, faces: &Faces, cx: &mut Context<Self>) -> AnyElement {
         let defaults = Settings::default();
-        let any_managed = ["send", "steer", "spell_check", "view", "paragraphs", "math"]
-            .into_iter()
-            .any(|k| crate::policy::locked(k).is_some());
+        let any_managed = [
+            "rich_composer",
+            "send",
+            "steer",
+            "spell_check",
+            "slash_skills",
+            "view",
+            "open_subagents",
+            "announcements",
+            "title_status",
+        ]
+        .into_iter()
+        .any(|k| crate::policy::locked(k).is_some());
         let banner = self
             .carbon_settings_banner(super::Tab::Chat, cx)
             .or_else(|| any_managed.then(managed_banner));
         let desk_spell = cx.entity();
         let desk_spell_reset = cx.entity();
+        let send_now = if self.settings.send == SendKey::Command {
+            SendKey::Command
+        } else {
+            SendKey::Return
+        };
         let groups = vec![
             SGroup::new(
                 crate::tr("Composer"),
                 vec![
+                    self.global_switch_srow(
+                        "rich_composer",
+                        "Rich text composer",
+                        "Formatting, code blocks and inline chips while you type. Off gives a plain text box.",
+                        self.settings.rich_composer,
+                        defaults.rich_composer,
+                        |s, v| s.rich_composer = v,
+                        cx,
+                    ),
                     self.global_segmented_srow(
                         "send",
                         "Send shortcut",
-                        "Where ↵ does not send, it adds a new line.",
+                        "⇧↵ always adds a new line.",
                         [
-                            ("↵ sends", crate::settings::SendKey::Return),
-                            ("⌘↵ once multiline", crate::settings::SendKey::Multiline),
-                            ("⌘↵ sends", crate::settings::SendKey::Command),
+                            ("↵ sends", SendKey::Return),
+                            ("⌘↵ sends", SendKey::Command),
                         ],
-                        self.settings.send,
+                        send_now,
                         defaults.send,
                         |s, v| s.send = v,
                         false,
@@ -630,7 +733,7 @@ impl Desk {
                     self.global_segmented_srow(
                         "steer",
                         "What you send waits, or steers",
-                        "Waiting sends it once the turn ends; Steer says it now.",
+                        "Waiting sends it once the turn ends; Steer stops the turn and says it now.",
                         [("Waits its turn", false), ("Steer", true)],
                         self.settings.steer,
                         defaults.steer,
@@ -662,6 +765,15 @@ impl Desk {
                             cx.notify();
                         });
                     }),
+                    self.global_switch_srow(
+                        "slash_skills",
+                        "Show skills in slash menu",
+                        "List provider and repository skills after the built-in commands.",
+                        self.settings.slash_skills,
+                        defaults.slash_skills,
+                        |s, v| s.slash_skills = v,
+                        cx,
+                    ),
                 ],
             )
             .description(crate::tr("How the message box behaves while you write.")),
@@ -673,11 +785,11 @@ impl Desk {
                         "Transcript view (⌃O)",
                         "How much of the agent's work a thread shows; ⌃O goes round them.",
                         [
-                            ("Answers", crate::settings::View::Zen),
-                            ("Quiet", crate::settings::View::Quiet),
-                            ("Normal", crate::settings::View::Normal),
-                            ("Thinking", crate::settings::View::Thinking),
-                            ("Verbose", crate::settings::View::Verbose),
+                            ("Answers only", View::Zen),
+                            ("Calls that went wrong", View::Quiet),
+                            ("Normal", View::Normal),
+                            ("Thinking", View::Thinking),
+                            ("Verbose", View::Verbose),
                         ],
                         self.settings.view,
                         defaults.view,
@@ -685,25 +797,18 @@ impl Desk {
                         false,
                         cx,
                     ),
-                    self.global_segmented_srow(
-                        "paragraphs",
-                        "An answer streams in",
-                        "A paragraph at a time holds each back until it is whole.",
-                        [("Word by word", false), ("A paragraph at a time", true)],
-                        self.settings.paragraphs,
-                        defaults.paragraphs,
-                        |s, v| s.paragraphs = v,
-                        false,
-                        cx,
-                    ),
-                    self.global_segmented_srow(
-                        "math",
-                        "Math",
-                        "TeX in what an agent says, $…$ and $$…$$, set as formulas.",
-                        [("As written", false), ("Set as formulas", true)],
-                        self.settings.math,
-                        defaults.math,
-                        |s, v| s.math = v,
+                    self.global_select_srow(
+                        "open_subagents",
+                        "Open subagents and side chats in",
+                        "Where a subagent card or side chat opens.",
+                        [
+                            ("Right panel", SubagentPlace::RightPanel),
+                            ("Split beside the thread", SubagentPlace::Split),
+                            ("New window", SubagentPlace::NewWindow),
+                        ],
+                        self.settings.open_subagents,
+                        defaults.open_subagents,
+                        |s, v| s.open_subagents = v,
                         false,
                         cx,
                     ),
@@ -712,100 +817,47 @@ impl Desk {
             .description(crate::tr(
                 "What a thread shows between your messages and the replies.",
             )),
+            SGroup::new(
+                crate::tr("Screen reader"),
+                vec![
+                    self.global_select_srow(
+                        "announcements",
+                        "Screen reader announcements",
+                        "Read out replies and threads that need you.",
+                        [
+                            ("Replies and alerts", Announcements::RepliesAndAlerts),
+                            ("Alerts only", Announcements::AlertsOnly),
+                            ("Off", Announcements::Off),
+                        ],
+                        self.settings.announcements,
+                        defaults.announcements,
+                        |s, v| s.announcements = v,
+                        false,
+                        cx,
+                    ),
+                    self.global_switch_srow(
+                        "title_status",
+                        "Screen reader window title",
+                        "Put the thread status in the window title.",
+                        self.settings.title_status,
+                        defaults.title_status,
+                        |s, v| s.title_status = v,
+                        cx,
+                    ),
+                ],
+            )
+            .description(crate::tr(
+                "What a screen reader hears in threads. Motion and contrast are in Appearance.",
+            )),
         ];
         carbon_page(
-            "settings-chat",
+            self.page_id("settings-chat"),
             super::Tab::Chat.title(),
-            crate::tr("The composer, and what the transcript shows."),
+            crate::tr("The composer, what the transcript shows, and what a screen reader hears."),
             banner,
             groups,
             query,
             faces,
         )
     }
-
-    fn about_tab(&self, query: &str, faces: &Faces, cx: &mut Context<Self>) -> AnyElement {
-        let defaults = Settings::default();
-        let home = self.home.clone();
-        let logs = self.home.join("logs");
-        let desk_cmd = cx.entity();
-        let desk_reg = cx.entity();
-        let mac_rows = vec![
-            SRow::new("install-command", crate::tr("The u0 command"))
-                .description(crate::tr(
-                    "u0 <folder> opens a folder as a project. Installed in ~/.local/bin.",
-                ))
-                .button(
-                    crate::tr("Install command"),
-                    ButtonVariant::Tertiary,
-                    move |_, cx| {
-                        desk_cmd.update(cx, |this, _| this.install_command());
-                    },
-                ),
-            SRow::new("show-home", crate::tr("Where u0 keeps its files"))
-                .description(Desk::shown(&self.home))
-                .button(crate::tr("Show"), ButtonVariant::Tertiary, move |_, cx| {
-                    cx.open_with_system(&home);
-                }),
-            SRow::new("show-logs", crate::tr("u0's log"))
-                .description(crate::tr(
-                    "A file a day in logs/: send it with a bug report.",
-                ))
-                .button(crate::tr("Show"), ButtonVariant::Tertiary, move |_, cx| {
-                    cx.open_with_system(&logs);
-                }),
-            self.global_segmented_srow(
-                "log_days",
-                "Keep logs",
-                "The days of log kept; older files go as u0 starts.",
-                [("3 days", 3), ("14 days", 14), ("30 days", 30)],
-                self.settings.log_days,
-                defaults.log_days,
-                |s, v| s.log_days = v,
-                false,
-                cx,
-            ),
-            SRow::new("open-registry", crate::tr("The agents come from"))
-                .description(crate::tr("The ACP registry, read again each hour."))
-                .button(crate::tr("Open"), ButtonVariant::Tertiary, move |_, cx| {
-                    desk_reg.update(cx, |this, cx| {
-                        this.browse("https://agentclientprotocol.com/registry", cx);
-                    });
-                }),
-        ];
-        let channel = match self.settings.channel {
-            crate::update::Channel::Stable => crate::tr("Stable"),
-            crate::update::Channel::Nightly => crate::tr("Nightly"),
-        };
-        let groups = vec![
-            self.updates_group(cx),
-            SGroup::new(crate::tr("u0 on this Mac"), mac_rows),
-            SGroup::of(
-                crate::tr("Get u0 elsewhere"),
-                vec![whole_row(
-                    "about-install-row",
-                    "download linux",
-                    super::pairing::install_u0_elsewhere_card("about-install", faces, cx),
-                )],
-            ),
-        ];
-        carbon_page(
-            "settings-about",
-            super::Tab::About.title(),
-            format!("{} · {channel} · Apache-2.0", crate::update::this_build()).into(),
-            self.carbon_settings_banner(super::Tab::About, cx),
-            groups,
-            query,
-            faces,
-        )
-    }
-}
-
-/// Carbon info `Alert` shown atop pages where at least one control is locked by
-/// organization policy.
-pub(super) fn managed_banner() -> AnyElement {
-    ui::alert("settings-managed", AlertVariant::Info)
-        .title(crate::tr("Some settings are managed"))
-        .words(crate::tr("Locked controls are set by your organization."))
-        .into_any_element()
 }
