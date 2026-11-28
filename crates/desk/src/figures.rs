@@ -20,6 +20,12 @@ use gpui::{
     prelude::*,
     px,
 };
+use u0ui::{
+    components::button::{Button as CarbonButton, ButtonSize, ButtonVariant},
+    icons::{CarbonIcon, Icon as CarbonGlyph},
+    tokens::{ColorRole, TypeStyle},
+    typography::TypeStyled as _,
+};
 
 use crate::{style::PROSE, theme};
 
@@ -114,24 +120,53 @@ fn draw(kind: &Kind, source: &str, colour: gpui::Rgba) -> Result<Drawn, String> 
     })
 }
 
-/// A Mermaid diagram as an SVG, in the dark or the light look as the text
-/// is light or dark.
+/// A Mermaid diagram as an SVG in Carbon tokens (`0px` square nodes,
+/// transparent canvas) for the active light or dark ink.
 fn mermaid(source: &str, colour: gpui::Rgba) -> Result<String, String> {
     let light = colour.r + colour.g + colour.b < 1.5;
-    let theme = if light {
-        mermaid_rs_renderer::Theme::modern()
+    let mut theme = if light {
+        let mut t = mermaid_rs_renderer::Theme::modern();
+        t.primary_color = "#ffffff".into();
+        t.primary_text_color = "#161616".into();
+        t.primary_border_color = "#8d8d8d".into();
+        t.line_color = "#525252".into();
+        t.secondary_color = "#f4f4f4".into();
+        t.tertiary_color = "#e0e0e0".into();
+        t.edge_label_background = "#f4f4f4".into();
+        t.cluster_background = "#f4f4f4".into();
+        t.cluster_border = "#c6c6c6".into();
+        t.text_color = "#161616".into();
+        t
     } else {
-        mermaid_rs_renderer::Theme::dark()
+        let mut t = mermaid_rs_renderer::Theme::dark();
+        t.primary_color = "#262626".into();
+        t.primary_text_color = "#f4f4f4".into();
+        t.primary_border_color = "#6f6f6f".into();
+        t.line_color = "#c6c6c6".into();
+        t.secondary_color = "#393939".into();
+        t.tertiary_color = "#525252".into();
+        t.edge_label_background = "#393939".into();
+        t.cluster_background = "#262626".into();
+        t.cluster_border = "#525252".into();
+        t.text_color = "#f4f4f4".into();
+        t
     };
+    theme.background = "transparent".into();
     let options = mermaid_rs_renderer::RenderOptions {
         theme,
         ..mermaid_rs_renderer::RenderOptions::default()
     };
-    mermaid_rs_renderer::render_with_options(source, options).map_err(|e| e.to_string())
+    let svg =
+        mermaid_rs_renderer::render_with_options(source, options).map_err(|e| e.to_string())?;
+    Ok(svg
+        .replace(r#"rx="6" ry="6""#, r#"rx="0" ry="0""#)
+        .replace(r#"rx="5" ry="5""#, r#"rx="0" ry="0""#)
+        .replace(r#"rx="3" ry="3""#, r#"rx="0" ry="0""#)
+        .replace(r#"rx="2" ry="2""#, r#"rx="0" ry="0""#))
 }
 
-/// A formula as an SVG at prose's size, its glyphs drawn as outlines, and
-/// how far down its baseline is.
+/// A formula as an SVG (`20px` for display math, `PROSE` inline), its
+/// glyphs drawn as outlines, and how far down its baseline is.
 fn tex(source: &str, display: bool, colour: gpui::Rgba) -> Result<(String, f32), String> {
     const PAD: f64 = 1.;
     let nodes = ratex_parser::parse(source).map_err(|e| e.to_string())?;
@@ -150,7 +185,7 @@ fn tex(source: &str, display: bool, colour: gpui::Rgba) -> Result<(String, f32),
         ..ratex_layout::LayoutOptions::default()
     };
     let laid = ratex_layout::layout(&nodes, &options);
-    let size = f64::from(PROSE);
+    let size = if display { 20. } else { f64::from(PROSE) };
     let svg = ratex_svg::render_to_svg(
         &ratex_layout::to_display_list(&laid),
         &ratex_svg::SvgOptions {
@@ -170,16 +205,81 @@ fn size(svg: &str) -> Option<(f32, f32)> {
     Some((tree.size().width(), tree.size().height()))
 }
 
-/// A figure on its own: a diagram scrolls sideways where it is wider than
-/// the thread; one that cannot be drawn is shown as written, under why.
+/// A figure on its own: Mermaid diagrams sit in a `Layer01` card with a
+/// `32px` `LayerAccent01` header (`Flow` + `"Mermaid"` + Copy source), while
+/// display TeX math is centered at `20px` with `16px` vertical padding.
 fn block(figure: &Figure, cx: &App) -> gpui::AnyElement {
     match figure.now() {
-        Ok(d) => div()
-            .id(SharedString::from(format!("figure-{:x}", d.image.id())))
-            .w_full()
-            .overflow_x_scroll()
-            .child(gpui::img(d.image).w(px(d.width)).h(px(d.height)))
-            .into_any_element(),
+        Ok(d) => match figure.kind {
+            Kind::Mermaid => {
+                let id = SharedString::from(format!("figure-{:x}", d.image.id()));
+                let copy_src = figure.source.clone();
+                div()
+                    .w_full()
+                    .bg(theme::role(ColorRole::Layer01))
+                    .border_1()
+                    .border_color(theme::role(ColorRole::BorderSubtle01))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .h(px(32.))
+                            .pl(px(12.))
+                            .pr(px(4.))
+                            .gap(px(8.))
+                            .bg(theme::role(ColorRole::LayerAccent01))
+                            .border_b_1()
+                            .border_color(theme::role(ColorRole::BorderSubtle01))
+                            .child(
+                                CarbonGlyph::carbon(CarbonIcon::Flow)
+                                    .size_length(px(14.))
+                                    .color(theme::role(ColorRole::IconSecondary)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .type_style(TypeStyle::Label01)
+                                    .text_color(theme::role(ColorRole::TextSecondary))
+                                    .child(crate::tr("Mermaid")),
+                            )
+                            .child(
+                                CarbonButton::new(
+                                    SharedString::from(format!("{id}-copy")),
+                                    crate::tr("Copy"),
+                                )
+                                .variant(ButtonVariant::Ghost)
+                                .size(ButtonSize::Sm)
+                                .icon(CarbonIcon::Copy)
+                                .icon_only(true)
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                        copy_src.clone(),
+                                    ));
+                                }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id(id)
+                            .w_full()
+                            .overflow_x_scroll()
+                            .p(px(16.))
+                            .flex()
+                            .justify_center()
+                            .child(gpui::img(d.image).w(px(d.width)).h(px(d.height))),
+                    )
+                    .into_any_element()
+            }
+            Kind::Math { .. } => div()
+                .id(SharedString::from(format!("figure-{:x}", d.image.id())))
+                .w_full()
+                .overflow_x_scroll()
+                .py(px(16.))
+                .flex()
+                .justify_center()
+                .child(gpui::img(d.image).w(px(d.width)).h(px(d.height)))
+                .into_any_element(),
+        },
         Err(why) => {
             // Under the source's own name, so each figure keeps its own.
             let id = gpui::ElementId::Name(format!("figure:{}", figure.source).into());

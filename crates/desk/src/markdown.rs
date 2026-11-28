@@ -9,7 +9,6 @@
 use std::{
     borrow::Cow,
     collections::{HashMap, hash_map::Entry},
-    fmt::Write as _,
     sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError},
 };
 
@@ -20,7 +19,7 @@ use gpui::{
         menu::{ContextMenuExt as _, PopupMenuItem},
         text::{
             MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, RangeHighlight,
-            TableData, TextView, TextViewState, TextViewStyle, markdown_ast::Node,
+            TextView, TextViewState, TextViewStyle, markdown_ast::Node,
         },
     },
     div,
@@ -66,6 +65,7 @@ pub fn render_highlighted(
     // with no scrollbar to say so, and the last column was out of reach.
     let mut table = StyleRefinement::default();
     table.overflow.x = Some(Overflow::Scroll);
+    let table_cell = StyleRefinement::default().border_color(gpui::transparent_black());
     let style = TextViewStyle::default()
         .heading_font_size(|level, _| {
             px(match level {
@@ -75,7 +75,8 @@ pub fn render_highlighted(
             })
         })
         .code_block(code_block)
-        .table(table);
+        .table(table)
+        .table_cell(table_cell);
     let came = came(text);
     let view_id = match came {
         Some(n) => format!("{key}-words-{n}"),
@@ -154,8 +155,7 @@ pub fn render_highlighted(
                 })
                 .code_block_actions(move |block, _, _| {
                     code_actions(&blocks, &block.lang().unwrap_or_default(), &block.code())
-                })
-                .table_actions(|table, _, _| table_actions(table)),
+                }),
         )
 }
 
@@ -450,7 +450,7 @@ impl MarkdownPlugin for Paths {
         div()
             .id(SharedString::from(format!("path-{path}")))
             .px(px(3.))
-            .rounded(px(4.))
+            .rounded(px(0.))
             // The shade the kit sets code on: its accent (`theme::kit`).
             .bg(theme::hover())
             .text_color(theme::link())
@@ -513,23 +513,10 @@ fn code_actions(desk: &WeakEntity<Desk>, lang: &str, code: &str) -> Div {
         )
 }
 
-/// Under a table: copy it as Markdown or as CSV.
-fn table_actions(table: &TableData) -> Div {
-    let copy = |id: &'static str, label: &'static str, text: String| {
-        ui::button(id, crate::tr(label), ui::Weight::Quiet).on_click(move |_, _, cx| {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
-        })
-    };
-    div()
-        .flex()
-        .gap(px(2.))
-        .child(copy("md", "Copy as Markdown", table.markdown.clone()))
-        .child(copy("csv", "Copy as CSV", csv(table)))
-        .child(copy("html", "Copy as HTML", html(table)))
-}
-
 /// A table's words as an HTML table, what HTML gives meaning escaped.
-fn html(table: &TableData) -> String {
+#[cfg(test)]
+fn html(table: &gpui::component::text::TableData) -> String {
+    use std::fmt::Write as _;
     let escape = |c: &str| {
         c.replace('&', "&amp;")
             .replace('<', "&lt;")
@@ -550,7 +537,8 @@ fn html(table: &TableData) -> String {
 }
 
 /// A table's words as CSV, cells quoted where they need it.
-fn csv(table: &TableData) -> String {
+#[cfg(test)]
+fn csv(table: &gpui::component::text::TableData) -> String {
     let row = |cells: &[String]| {
         cells
             .iter()
@@ -573,6 +561,8 @@ fn csv(table: &TableData) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::component::text::TableData;
+    use std::fmt::Write as _;
 
     fn png(side: u8, extra: usize) -> Option<Arc<Picture>> {
         let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0".to_vec();

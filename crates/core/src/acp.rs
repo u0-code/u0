@@ -165,6 +165,7 @@ pub struct Agent {
     /// The number the next question is known by.
     ticket: Arc<AtomicU64>,
     pid: Option<u32>,
+    exit_why: tokio::sync::watch::Receiver<Option<String>>,
 }
 
 impl Agent {
@@ -233,6 +234,7 @@ impl Agent {
         let ticket = Arc::new(AtomicU64::new(1));
         let (form_ticket, own_ticket) = (ticket.clone(), ticket.clone());
         let (connected, connection) = oneshot::channel();
+        let (exit_tx, exit_rx) = tokio::sync::watch::channel(None::<String>);
         let (updates, questions, waiting) = (said.clone(), said.clone(), asked.clone());
         let (forms, form_waiting) = (said.clone(), asked.clone());
         runtime().spawn(async move {
@@ -285,34 +287,64 @@ impl Agent {
             // A program it left behind may hold its standard error open: the
             // reason is waited for a moment, not for ever.
             let tail = tokio::time::timeout(std::time::Duration::from_secs(2), tail).await;
-            let mut why = tail
+            let stderr_text = tail
                 .ok()
                 .and_then(Result::ok)
                 .map(Vec::from)
                 .unwrap_or_default()
                 .join("\n");
-            if why.trim().is_empty() {
-                why = match status.and_then(|s| s.code()) {
-                    Some(code) => format!("it exited with status {code}"),
-                    None => "it was stopped".into(),
-                };
-            }
+            let stderr_trimmed = stderr_text.trim();
+            let why = match (status.and_then(|s| s.code()), stderr_trimmed.is_empty()) {
+                (Some(code), false) if code != 0 => {
+                    format!("ended with code {code}: {stderr_trimmed}")
+                }
+                (_, false) => stderr_trimmed.to_owned(),
+                (Some(code), true) => format!("it exited with status {code}"),
+                (None, true) => "it was stopped".into(),
+            };
+            let _ = exit_tx.send(Some(why.clone()));
             said(Event::Exited { pid, why });
         });
-        let connection = connection
+        let mut startup_exit = exit_rx.clone();
+        let Ok(connection) = connection.await else {
+            let why = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                startup_exit.wait_for(Option::is_some),
+            )
             .await
-            .map_err(|_| Error::internal_error().data("the agent stopped as it started"))?;
+            .ok()
+            .and_then(Result::ok)
+            .and_then(|v| v.clone())
+            .unwrap_or_else(|| "the agent stopped as it started".into());
+            return Err(Error::internal_error().data(why));
+        };
         Ok(Self {
             connection,
             asked,
             ticket: own_ticket,
             pid,
+            exit_why: exit_rx,
         })
     }
 
     /// Ask `request`, and wait for the answer.
     pub async fn request<R: JsonRpcRequest>(&self, request: R) -> Result<R::Response, Error> {
-        self.connection.send_request(request).block_task().await
+        match self.connection.send_request(request).block_task().await {
+            Ok(resp) => Ok(resp),
+            Err(err) => {
+                let mut rx = self.exit_why.clone();
+                if let Ok(Ok(why_ref)) = tokio::time::timeout(
+                    std::time::Duration::from_millis(500),
+                    rx.wait_for(Option::is_some),
+                )
+                .await
+                    && let Some(why) = why_ref.as_ref()
+                {
+                    return Err(Error::internal_error().data(why.clone()));
+                }
+                Err(err)
+            }
+        }
     }
 
     /// Stop the turn going on in a session.
@@ -515,5 +547,18 @@ exit 3"#,
             panic!("expected the agent to exit");
         };
         assert!(why.contains("-32601"), "{why}");
+    }
+
+    #[test]
+    fn handshake_failure_reports_stderr_tail_and_exit_status() {
+        let (agent, _rx) = start("echo 'env: node: No such file or directory' >&2\nexit 127");
+        let err = runtime()
+            .block_on(agent.request(NewSessionRequest::new("/")))
+            .unwrap_err();
+        let detail = format!("{err:?}");
+        assert!(
+            detail.contains("127") && detail.contains("env: node: No such file or directory"),
+            "{detail}"
+        );
     }
 }

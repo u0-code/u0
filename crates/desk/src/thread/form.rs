@@ -10,7 +10,8 @@ use agent_client_protocol::v1::schema::{
     ElicitationPropertySchema, ElicitationSchema, MultiSelectItems,
 };
 use gpui::component::{
-    input::InputState,
+    Sizable as _,
+    input::{Input as KitInput, InputEvent, InputState},
     questionnaire::{
         Questionnaire, QuestionnaireActions, QuestionnaireChoice, QuestionnaireChoiceDefinition,
         QuestionnaireChoices, QuestionnaireDescription, QuestionnaireError, QuestionnaireEvent,
@@ -20,7 +21,13 @@ use gpui::component::{
         QuestionnaireSubmit, QuestionnaireTitle,
     },
 };
-use gpui::{AppContext as _, Context, Window, div, prelude::*, px};
+use gpui::{AppContext as _, Context, FontWeight, SharedString, Window, div, prelude::*, px};
+use u0ui::{
+    components::button::{Button as CarbonButton, ButtonSize, ButtonVariant},
+    icons::{CarbonIcon, Icon as CarbonGlyph},
+    tokens::{ColorRole, TypeStyle},
+    typography::TypeStyled as _,
+};
 
 use crate::{
     acp::Answer,
@@ -254,20 +261,23 @@ impl Desk {
 
     /// Inline card in the thread for an unanswered elicitation (`ThreadQuestions`
     /// board): `RequestCard` for URL elicitations, `UserInputCard` for choice
-    /// questionnaires, and `Questionnaire` for numeric/freeform schemas, while
-    /// leaving the main composer open below.
+    /// questionnaires, Carbon `Layer01` card for freeform `ask_user`, and
+    /// `Questionnaire` for multi-field numeric/freeform schemas, while leaving
+    /// the main composer open below.
     pub(super) fn inline_elicit_card(
         &self,
         faces: &Faces,
         s: &Session,
         e: &Elicit,
+        window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         use u0ui::t3::timeline::{
             InputOption, InputQuestion, RequestCard, UserInputCard, UserInputTexts,
         };
         let (agent, key, id) = (s.meta.agent.clone(), s.key, e.id);
-        let title = crate::tr_with("%{name} asks", &[("name", &self.name_of(&agent))]);
+        let short_name = self.short_name_of(&agent);
+        let title = crate::tr_with("%{name} asks", &[("name", &short_name)]);
         if let Some(url) = e.url.clone() {
             let desk_yes = cx.entity();
             let desk_no = cx.entity();
@@ -397,6 +407,10 @@ impl Desk {
                                     b.default.map(|d| d.to_string()).as_deref()
                                         == Some(val.as_str())
                                 }
+                                ElicitationPropertySchema::Array(a) => a
+                                    .default
+                                    .as_ref()
+                                    .is_some_and(|d| d.iter().any(|x| x == val)),
                                 _ => false,
                             };
                             InputOption::new(label.clone()).default_choice(is_def)
@@ -415,7 +429,7 @@ impl Desk {
                 }),
                 other_placeholder: crate::tr("Something else…"),
                 back: crate::tr("Back"),
-                skip: crate::tr("Decline"),
+                skip: crate::tr("Skip"),
                 next: crate::tr("Next question"),
                 submit_one: crate::tr("Submit answer"),
                 submit_all: crate::tr("Submit answers"),
@@ -467,10 +481,199 @@ impl Desk {
                 })
                 .into_any_element();
         }
+        // Freeform `ask_user` (or single-field text schema): clean Carbon
+        // `Layer01` card matching `#h-ask` on `PermissionCards.dc.html`.
+        let single_prop = e
+            .form
+            .as_ref()
+            .filter(|f| f.properties.len() == 1)
+            .and_then(|f| {
+                f.properties
+                    .iter()
+                    .next()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+            });
+        if let Some(win) = window
+            && (e.form.is_none() || single_prop.is_some())
+        {
+            let default_val = single_prop
+                .as_ref()
+                .and_then(|(_, p)| match p {
+                    ElicitationPropertySchema::String(s) => s.default.clone(),
+                    ElicitationPropertySchema::Number(n) => n.default.map(|v| v.to_string()),
+                    ElicitationPropertySchema::Integer(i) => i.default.map(|v| v.to_string()),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            let input_state = win.use_keyed_state(
+                SharedString::from(format!("ask-user-input-{id}")),
+                cx,
+                |win, cx| {
+                    let st = InputState::new(win, cx).placeholder(crate::tr("Your answer"));
+                    if default_val.is_empty() {
+                        st
+                    } else {
+                        st.default_value(default_val)
+                    }
+                },
+            );
+            let field_name = single_prop
+                .as_ref()
+                .map_or_else(|| "answer".to_owned(), |(k, _)| k.clone());
+            let field_schema = single_prop.map(|(_, p)| p);
+            let submit_freeform = {
+                let agent = agent.clone();
+                let input_state = input_state.clone();
+                let field_name = field_name.clone();
+                let field_schema = field_schema.clone();
+                let desk = cx.entity();
+                move |cx: &mut gpui::App| {
+                    let val_str = input_state.read(cx).value().trim().to_owned();
+                    if val_str.is_empty() {
+                        return;
+                    }
+                    let val = match &field_schema {
+                        Some(ElicitationPropertySchema::Integer(_)) => {
+                            let Ok(n) = val_str.parse::<i64>() else {
+                                return;
+                            };
+                            ElicitationContentValue::Integer(n)
+                        }
+                        Some(ElicitationPropertySchema::Number(_)) => {
+                            let Ok(n) = val_str.parse::<f64>() else {
+                                return;
+                            };
+                            ElicitationContentValue::Number(n)
+                        }
+                        _ => ElicitationContentValue::String(val_str.clone()),
+                    };
+                    let mut out = BTreeMap::new();
+                    out.insert(field_name.clone(), val);
+                    let resp = CreateElicitationResponse::new(ElicitationAction::Accept(
+                        ElicitationAcceptAction::new().content(out),
+                    ));
+                    desk.update(cx, |this, cx| {
+                        this.answer_form(&agent, key, id, Answer::Form(resp), &val_str, cx);
+                    });
+                }
+            };
+            let hooked = win.use_keyed_state(
+                SharedString::from(format!("ask-user-hook-{id}")),
+                cx,
+                |_, _| false,
+            );
+            if !*hooked.read(cx) {
+                hooked.update(cx, |h, _| *h = true);
+                let submit_enter = submit_freeform.clone();
+                cx.subscribe(&input_state, move |_, _, ev: &InputEvent, cx| {
+                    if matches!(ev, InputEvent::PressEnter { .. }) {
+                        submit_enter(cx);
+                    }
+                })
+                .detach();
+            }
+            let decline_agent = agent.clone();
+            let desk_decline = cx.entity();
+            let ask_heading = crate::tr_with("%{name} asks you", &[("name", &short_name)]);
+            return div()
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .w_full()
+                .p(px(16.))
+                .bg(theme::role(ColorRole::Layer01))
+                .border_1()
+                .border_color(theme::role(ColorRole::BorderStrong01))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            CarbonGlyph::carbon(CarbonIcon::Chat)
+                                .size_length(px(16.))
+                                .color(theme::role(ColorRole::IconPrimary))
+                                .flex_none(),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .type_style(TypeStyle::BodyCompact01)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme::role(ColorRole::TextPrimary))
+                                .child(ask_heading),
+                        )
+                        .child(
+                            div()
+                                .type_style(TypeStyle::Label01)
+                                .text_color(theme::role(ColorRole::TextSecondary))
+                                .child("ask_user"),
+                        ),
+                )
+                .child(
+                    div()
+                        .type_style(TypeStyle::Body01)
+                        .text_color(theme::role(ColorRole::TextPrimary))
+                        .child(e.message.clone()),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(32.))
+                        .px(px(12.))
+                        .flex()
+                        .items_center()
+                        .bg(theme::role(ColorRole::Field02))
+                        .border_b_1()
+                        .border_color(theme::role(ColorRole::BorderStrong01))
+                        .child(KitInput::new(&input_state).appearance(false).small()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            CarbonButton::new(
+                                SharedString::from(format!("ask-answer-{id}")),
+                                crate::tr("Answer"),
+                            )
+                            .variant(ButtonVariant::Primary)
+                            .size(ButtonSize::Sm)
+                            .on_click(move |_, _, cx| submit_freeform(cx)),
+                        )
+                        .child(
+                            CarbonButton::new(
+                                SharedString::from(format!("ask-decline-{id}")),
+                                crate::tr("Decline"),
+                            )
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Sm)
+                            .on_click(move |_, _, cx| {
+                                desk_decline.update(cx, |this, cx| {
+                                    let no =
+                                        CreateElicitationResponse::new(ElicitationAction::Decline);
+                                    this.answer_form(
+                                        &decline_agent,
+                                        key,
+                                        id,
+                                        Answer::Form(no),
+                                        &crate::tr("Declined"),
+                                        cx,
+                                    );
+                                });
+                            }),
+                        ),
+                )
+                .into_any_element();
+        }
         let decline = {
             let agent = agent.clone();
-            ui::button("form-decline", crate::tr("Decline"), ui::Weight::Quiet).on_click(
-                cx.listener(move |this, _, _, cx| {
+            CarbonButton::new("form-decline", crate::tr("Decline"))
+                .variant(ButtonVariant::Ghost)
+                .size(ButtonSize::Sm)
+                .on_click(cx.listener(move |this, _, _, cx| {
                     let no = CreateElicitationResponse::new(ElicitationAction::Decline);
                     this.answer_form(
                         &agent,
@@ -480,29 +683,34 @@ impl Desk {
                         &crate::tr("Declined"),
                         cx,
                     );
-                }),
-            )
+                }))
         };
         let panel = div()
             .flex()
             .flex_col()
             .gap(px(10.))
             .w_full()
-            .p(px(14.))
-            .bg(theme::role(u0ui::tokens::ColorRole::Layer01))
+            .p(px(16.))
+            .bg(theme::role(ColorRole::Layer01))
             .border_1()
-            .border_color(theme::role(u0ui::tokens::ColorRole::BorderSubtle01))
+            .border_color(theme::role(ColorRole::BorderStrong01))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(ui::icon("user", 15.).text_color(theme::accent()))
                     .child(
-                        ui::text(faces, title)
+                        CarbonGlyph::carbon(CarbonIcon::Chat)
+                            .size_length(px(16.))
+                            .color(theme::role(ColorRole::IconPrimary)),
+                    )
+                    .child(
+                        div()
                             .flex_1()
-                            .text_size(px(crate::style::CAPTION))
-                            .text_color(theme::faint()),
+                            .type_style(TypeStyle::BodyCompact01)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme::role(ColorRole::TextPrimary))
+                            .child(title),
                     )
                     .child(decline),
             )

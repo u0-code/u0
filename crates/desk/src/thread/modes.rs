@@ -3,13 +3,15 @@
 //! list, whether the agent says its modes as modes or as an option.
 
 use agent_client_protocol::v1::schema::SessionConfigOptionCategory as Category;
-use gpui::component::{
-    Selectable as _,
-    kbd::Kbd,
-    menu::{PopupMenu, PopupMenuItem},
-    popover::Popover,
+use gpui::component::{Selectable as _, popover::Popover};
+use gpui::{Anchor, Context, Window, div, prelude::*, px};
+use u0ui::{
+    components::kbd::Kbd,
+    icons::CarbonIcon,
+    tokens::{ColorRole, TypeStyle},
+    typography::TypeStyled as _,
+    u0::composer::{Mode as CarbonMode, ModeList},
 };
-use gpui::{Anchor, Context, Entity, Window, div, prelude::*, px};
 
 use super::composer::over_box;
 use crate::{
@@ -64,29 +66,33 @@ fn modes_of(s: &Session) -> Option<(Option<String>, Vec<Mode>)> {
 
 impl Desk {
     /// The mode chip in the composer's footer (u0ui's `ComposerControl`):
-    /// the mode as its agent names it, its menu over it.
+    /// the mode as its agent names it, its Carbon `ModeList` popover over it.
     pub(crate) fn mode_chip(
         &self,
-        faces: &Faces,
+        _faces: &Faces,
         s: &Session,
         cx: &mut Context<Self>,
     ) -> Option<Popover> {
         let name = Self::mode_name(s)?;
-        let chip = u0ui::t3::composer::ComposerControl::new("chip-mode", name)
-            .icon(u0ui::icons::CarbonIcon::Locked);
-        let faces = faces.clone();
+        let chip =
+            u0ui::t3::composer::ComposerControl::new("chip-mode", name).icon(if s.planning() {
+                CarbonIcon::View
+            } else {
+                CarbonIcon::Locked
+            });
         Some(over_box(
-            self.menu(
+            self.popover(
                 Popup::Mode,
                 chip,
-                move |d, menu, desk, _| d.mode_menu(&faces, menu, desk),
+                |d, window, cx| d.mode_list_panel(window, cx),
                 cx,
-            ),
+            )
+            .p_0(),
             Anchor::BottomLeft,
         ))
     }
 
-    /// The picker's foot: the mode, its menu opening upward.
+    /// The picker's foot: the mode, its Carbon `ModeList` opening upward.
     pub(super) fn mode_button(
         &self,
         faces: &Faces,
@@ -103,55 +109,85 @@ impl Desk {
                     .text_color(theme::muted()),
             )
             .child(ui::icon("chevron-up", 12.).text_color(theme::faint()));
-        let faces = faces.clone();
         Some(
-            self.menu(
+            self.popover(
                 Popup::ModelMode,
                 button,
-                move |d, menu, desk, _| d.mode_menu(&faces, menu, desk),
+                |d, window, cx| d.mode_list_panel(window, cx),
                 cx,
             )
+            .p_0()
             .anchor(Anchor::BottomRight),
         )
     }
 
-    /// The session's modes as the agent lists them: each one's name over what
-    /// it does, the one now ticked, ⌘1 to ⌘9 beside the first nine.
-    fn mode_menu(&self, faces: &Faces, mut menu: PopupMenu, desk: &Entity<Self>) -> PopupMenu {
+    /// The session's modes as the agent lists them (`u0ui::u0::composer::ModeList`),
+    /// with `"Mode · listed by %{name}"` + `<Kbd>⇧⌘A</Kbd>` header and `⌘1..⌘9`
+    /// keycaps (`ComposerMore.dc.html`).
+    fn mode_list_panel(&self, _window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let header = match self.session() {
             Some(s) => crate::tr_with(
                 "Mode · listed by %{name}",
-                &[("name", &self.name_of(&s.meta.agent))],
+                &[("name", &self.short_name_of(&s.meta.agent))],
             ),
             None => crate::tr("Mode · this thread"),
         };
-        menu = (menu.label(header).min_w(px(320.))).check_side(gpui::component::Side::Right);
-        let Some((config, modes)) = self.session().and_then(modes_of) else {
-            return menu;
-        };
-        for (n, m) in modes.into_iter().enumerate() {
-            let (config, id, on) = (config.clone(), m.id, m.on);
-            let (faces, name, about) = (faces.clone(), m.name, m.about);
-            let said = name.clone();
-            menu = menu.item(
-                PopupMenuItem::element(move |_, _| {
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .w(px(276.))
-                        .child(ui::described(&faces, name.clone(), about.clone()).flex_1())
-                        .when(n < 9, |d| d.child(Kbd::new(crate::keys::numbered(n + 1))))
-                })
-                .accessibility_label(said)
-                .checked(on)
-                .on_click(Self::does(desk, move |this, window, cx| {
-                    this.pick_mode(config.clone(), id.clone(), cx);
+        let keys = crate::keys::keys_of(cx, "mode");
+        let (config, modes) = self
+            .session()
+            .and_then(modes_of)
+            .unwrap_or_else(|| (None, Vec::new()));
+        let active = modes
+            .iter()
+            .find(|m| m.on)
+            .map(|m| m.id.clone())
+            .unwrap_or_default();
+        let list_modes: Vec<CarbonMode> = modes
+            .into_iter()
+            .enumerate()
+            .map(|(n, m)| {
+                let mut item = CarbonMode::new(m.id, m.name);
+                if let Some(about) = m.about {
+                    item = item.description(about);
+                }
+                if n < 9 {
+                    item = item.shortcut(format!("⌘ {}", n + 1));
+                }
+                item
+            })
+            .collect();
+        let desk = cx.entity();
+        let mut list =
+            ModeList::new("mode-list-pop", list_modes).on_value_change(move |id, window, cx| {
+                let cfg = config.clone();
+                desk.update(cx, |this, cx| {
+                    this.pick_mode(cfg, id.to_string(), cx);
                     this.close_popup(window, cx);
-                })),
-            );
+                });
+            });
+        if !active.is_empty() {
+            list = list.value(active);
         }
-        menu
+        div()
+            .flex()
+            .flex_col()
+            .w(px(320.))
+            .bg(theme::role(ColorRole::Layer01))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(12.))
+                    .pt(px(8.))
+                    .pb(px(4.))
+                    .text_color(theme::role(ColorRole::TextSecondary))
+                    .child(div().type_style(TypeStyle::Label01).child(header))
+                    .when(!keys.is_empty(), |d| {
+                        d.child(Kbd::new(crate::keys::written(&keys)))
+                    }),
+            )
+            .child(list)
     }
 
     /// Put the session in the mode `id`: as a value of the option `config`

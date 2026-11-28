@@ -12,7 +12,7 @@ use gpui::component::{
     menu::PopupMenu,
     popover::Popover,
     progress::ProgressCircle,
-    speech::{SpeechButton, SpeechStatus},
+    speech::SpeechStatus,
 };
 use gpui::{
     AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
@@ -34,7 +34,10 @@ use u0ui::{
     t3::timeline::{WorkingIndicator, WorkingState},
     tokens::{ColorRole, TypeStyle},
     typography::TypeStyled as _,
-    u0::composer::{ChipKind, ComposerChip},
+    u0::composer::{
+        ChipKind, ComposerChip, MentionGroup, MentionItem, MentionKind, MentionList,
+        MentionListTexts,
+    },
 };
 
 use crate::{
@@ -93,6 +96,8 @@ impl Desk {
             SharedString::default()
         } else if waiting_approval {
             crate::tr("Answer the card above, or reply with a note")
+        } else if s.eliciting().is_some() {
+            crate::tr("Add a note to your answer, or reply in your own words")
         } else if !working && !s.items.is_empty() && s.planning() {
             crate::tr("Ask for changes to the plan")
         } else if working {
@@ -164,7 +169,7 @@ impl Desk {
     ) -> Div {
         let ctx_strip = self.attached_row(cx);
         let has_ctx = ctx_strip.is_some();
-        let pad_top = if has_ctx { 10. } else { 14. };
+        let pad_top = if has_ctx { 10. } else { 16. };
         let frame = theme::role(if focused {
             ColorRole::Focus
         } else {
@@ -210,11 +215,8 @@ impl Desk {
                 )
         });
 
-        let dictate: AnyElement = if let Some(sp) = &self.speech {
-            SpeechButton::new(&sp.state)
-                .with_size(px(32.))
-                .into_any_element()
-        } else {
+        let dictate: AnyElement = {
+            let active = self.dictation.is_some();
             let desk_mic = cx.entity();
             CarbonButton::new(
                 "composer-mic",
@@ -222,10 +224,20 @@ impl Desk {
             )
             .variant(ButtonVariant::Ghost)
             .size(ButtonSize::Sm)
-            .icon(CarbonIcon::Microphone)
+            .icon(if active {
+                CarbonIcon::StopFilled
+            } else {
+                CarbonIcon::Microphone
+            })
             .icon_only(true)
             .on_click(move |_, window, cx| {
-                desk_mic.update(cx, |this, cx| this.dictate(window, cx));
+                desk_mic.update(cx, |this, cx| {
+                    if this.dictation.is_some() {
+                        this.finish_dictation(cx);
+                    } else {
+                        this.dictate(window, cx);
+                    }
+                });
             })
             .into_any_element()
         };
@@ -257,7 +269,8 @@ impl Desk {
             .w_full()
             .rounded(px(0.))
             .bg(theme::role(ColorRole::Field01))
-            .border_1()
+            .when(focused, gpui::Styled::border_2)
+            .when(!focused, gpui::Styled::border_1)
             .border_color(frame)
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_drop(
@@ -276,9 +289,10 @@ impl Desk {
             .child(
                 div()
                     .relative()
+                    .min_h(px(72.))
                     .pt(px(pad_top - 2.))
-                    .pb(px(6.))
-                    .px(px(12.))
+                    .pb(px(8.))
+                    .px(px(16.))
                     .child(self.composer_line(cx))
                     .children(suggest_overlay),
             )
@@ -543,11 +557,14 @@ impl Desk {
         (*k == key && self.composer.input.read(cx).value().is_empty()).then_some(next.as_str())
     }
 
-    /// Read-only composer bar (`ReadOnlyComposerBar`) for remote read-only,
-    /// archived, or subagent threads.
+    /// Read-only composer bar (`ReadOnlyComposerBar`) for removed-worktree,
+    /// remote read-only, archived, or subagent threads.
     fn shut(&self, s: &Session, column: f32, cx: &mut Context<Self>) -> Option<Div> {
         let mut caption = None;
-        let bar = if let Some(m) = self
+        let bar = if Desk::worktree_removed(s) {
+            ReadOnlyComposerBar::new(s.meta.title.clone())
+                .status(crate::tr("Read only · its worktree was removed"))
+        } else if let Some(m) = self
             .machine(s.host)
             .filter(|m| m.host != crate::hub::Host::HERE && m.scope == crate::access::Scope::Read)
         {
@@ -748,37 +765,41 @@ impl Desk {
             stop_short: crate::keys::hint(cx, &crate::tr("Stop the turn"), "stop").into(),
             ..PrimaryActionTexts::default()
         };
-        let state = if working {
-            ComposerState::Running
-        } else {
-            ComposerState::Idle
-        };
         let disabled = empty || over || has_offers || self.dictation.is_some();
+        if working {
+            let desk_send = cx.entity();
+            let desk_stop = cx.entity();
+            return div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    CarbonButton::new("composer-send-working", format!("{} ↵", crate::tr("Send")))
+                        .variant(ButtonVariant::Primary)
+                        .size(ButtonSize::Md)
+                        .disabled(disabled)
+                        .on_click(move |_, window, cx| {
+                            desk_send.update(cx, |this, cx| this.send_typed(false, window, cx));
+                        }),
+                )
+                .child(
+                    CarbonButton::new("composer-stop", crate::tr("Stop"))
+                        .variant(ButtonVariant::Secondary)
+                        .size(ButtonSize::Md)
+                        .icon(CarbonIcon::StopFilled)
+                        .on_click(move |_, _, cx| {
+                            desk_stop.update(cx, Self::stop);
+                        }),
+                )
+                .into_any_element();
+        }
         let desk_send = cx.entity();
-        let desk_queue = cx.entity();
-        let desk_steer = cx.entity();
-        let desk_stop = cx.entity();
-        ComposerPrimaryActions::new("composer-primary", state)
+        ComposerPrimaryActions::new("composer-primary", ComposerState::Idle)
             .texts(texts)
             .disabled(disabled)
-            .empty(empty || over || has_offers || self.dictation.is_some())
+            .empty(disabled)
             .on_send(move |window, cx| {
                 desk_send.update(cx, |this, cx| this.send_typed(false, window, cx));
-            })
-            .on_queue(move |window, cx| {
-                desk_queue.update(cx, |this, cx| {
-                    let flip = this.settings.steer;
-                    this.send_typed(flip, window, cx);
-                });
-            })
-            .on_steer(move |window, cx| {
-                desk_steer.update(cx, |this, cx| {
-                    let flip = !this.settings.steer;
-                    this.send_typed(flip, window, cx);
-                });
-            })
-            .on_stop(move |_, cx| {
-                desk_stop.update(cx, Self::stop);
             })
             .into_any_element()
     }
@@ -1007,8 +1028,9 @@ impl Desk {
             banners.push(banner.into_any_element());
         }
 
-        if let Some(crate::hub::Auth::Needed(why)) =
-            self.slot(s.host, &s.meta.agent).map(|x| &x.auth)
+        if s.state != State::SignIn
+            && let Some(crate::hub::Auth::Needed(why)) =
+                self.slot(s.host, &s.meta.agent).map(|x| &x.auth)
         {
             let (host, a, b) = (s.host, s.meta.agent.clone(), s.meta.agent.clone());
             let desk_in = cx.entity();
@@ -1193,7 +1215,9 @@ impl Desk {
         )
     }
 
-    /// `/` commands and `@` mentions rendered via `u0ui::t3::composer::ComposerCommandMenu`.
+    /// `/` commands (`ComposerCommandMenu`, scrollable `320px` up to `576px`)
+    /// and `@` mentions (`u0ui::u0::composer::MentionList` with right-aligned
+    /// folder/status detail).
     fn offers_menu(
         &self,
         _s: &Session,
@@ -1206,76 +1230,145 @@ impl Desk {
         let (_, list) = self.offers(&typed).filter(|(_, o)| !o.is_empty())?;
         let chosen = self.composer.offer.min(list.len() - 1);
 
-        // Preserve flat `offers` index ordering across sections so `on_select`
-        // maps 1-to-1 onto `take_offer(idx)`.
-        let mut sections: Vec<CommandMenuSection> = Vec::new();
-        for offer in list {
-            let (group_label, icon, title, about) = match offer {
-                Offer::Command { name, about } => (
-                    crate::tr_with("%{agent}'s commands", &[("agent", &agent_name)]),
-                    CarbonIcon::Terminal,
-                    format!("/{name}"),
-                    about,
-                ),
-                Offer::Own { name, about } => {
-                    let glyph = match name {
-                        "clear" => CarbonIcon::Add,
-                        "usage-limits" => CarbonIcon::Time,
-                        "model" => CarbonIcon::Bot,
-                        "branch" => CarbonIcon::Fork,
-                        _ => CarbonIcon::Copy,
-                    };
-                    (
-                        crate::tr("u0's own"),
-                        glyph,
+        if typed.starts_with('/') {
+            // Preserve flat `offers` index ordering across sections so `on_select`
+            // maps 1-to-1 onto `take_offer(idx)`.
+            let mut sections: Vec<CommandMenuSection> = Vec::new();
+            for offer in list {
+                let (group_label, icon, title, about) = match offer {
+                    Offer::Command { name, about } => (
+                        crate::tr_with("%{agent}'s commands", &[("agent", &agent_name)]),
+                        CarbonIcon::Terminal,
                         format!("/{name}"),
-                        crate::tr(about).to_string(),
-                    )
+                        about,
+                    ),
+                    Offer::Own { name, about } => {
+                        let glyph = match name {
+                            "clear" => CarbonIcon::Add,
+                            "usage-limits" => CarbonIcon::Time,
+                            "model" => CarbonIcon::Bot,
+                            "branch" => CarbonIcon::Fork,
+                            _ => CarbonIcon::Copy,
+                        };
+                        (
+                            crate::tr("u0’s"),
+                            glyph,
+                            format!("/{name}"),
+                            crate::tr(about).to_string(),
+                        )
+                    }
+                    _ => continue,
+                };
+                let mut item = CommandMenuItem::new(title).icon(icon);
+                if !about.is_empty() {
+                    item = item.description(about);
+                }
+                match sections.last_mut() {
+                    Some(tail_sec) if tail_sec.label == group_label => tail_sec.items.push(item),
+                    _ => sections.push(CommandMenuSection::new(group_label, vec![item])),
+                }
+            }
+            let desk = cx.entity();
+            return Some(
+                div().w(px(column)).mb(px(8.)).child(
+                    div().w_full().max_w(px(576.)).child(
+                        ComposerCommandMenu::new("composer-offers", sections)
+                            .active_index(chosen)
+                            .on_select(move |idx, window, cx| {
+                                desk.update(cx, |this, cx| this.take_offer(idx, window, cx));
+                            }),
+                    ),
+                ),
+            );
+        }
+
+        let start = typed.rfind(char::is_whitespace).map_or(0, |i| {
+            i + typed[i..].chars().next().map_or(1, char::len_utf8)
+        });
+        let query = typed[start..].strip_prefix('@').unwrap_or("");
+        let mut groups: Vec<MentionGroup> = Vec::new();
+        for offer in list {
+            let (label, kind, item) = match offer {
+                Offer::File(f) => {
+                    let p = std::path::Path::new(&f);
+                    let file_name = p
+                        .file_name()
+                        .map_or_else(|| f.clone(), |n| n.to_string_lossy().into_owned());
+                    let parent = p
+                        .parent()
+                        .and_then(|d| d.to_str())
+                        .filter(|d| !d.is_empty())
+                        .map(str::to_owned);
+                    let mut it = MentionItem::new(file_name).icon(CarbonIcon::Document);
+                    if let Some(dir) = parent {
+                        it = it.detail(dir);
+                    }
+                    (crate::tr("Files"), MentionKind::File, it)
+                }
+                Offer::Session { key, title } => {
+                    let detail = self.sessions.at(key).map(|other| {
+                        let short = self.short_name_of(&other.meta.agent);
+                        if other.asks() {
+                            format!("{short} · {}", crate::tr("Needs you"))
+                        } else if matches!(other.state, State::Working | State::Opening) {
+                            format!("{short} · {}", crate::tr("Working"))
+                        } else {
+                            short
+                        }
+                    });
+                    let mut it = MentionItem::new(title).icon(CarbonIcon::Chat);
+                    if let Some(d) = detail {
+                        it = it.detail(d);
+                    }
+                    (crate::tr("Threads"), MentionKind::Session, it)
                 }
                 Offer::Pr { number, title } => (
                     crate::tr("Pull requests"),
-                    CarbonIcon::PullRequest,
-                    format!("#{number} {title}"),
-                    crate::tr("pull request").to_string(),
-                ),
-                Offer::Model { label, .. } => (
-                    crate::tr("Models"),
-                    CarbonIcon::Bot,
-                    format!("@{label}"),
-                    crate::tr("switch to this model").to_string(),
-                ),
-                Offer::Session { title, .. } => (
-                    crate::tr("Threads"),
-                    CarbonIcon::Chat,
-                    title,
-                    crate::tr("thread").to_string(),
+                    MentionKind::File,
+                    MentionItem::new(format!("#{number} {title}"))
+                        .icon(CarbonIcon::PullRequest)
+                        .detail(crate::tr("open")),
                 ),
                 Offer::Issue { number, title } => (
                     crate::tr("Issues"),
-                    CarbonIcon::Ticket,
-                    format!("#{number} {title}"),
-                    crate::tr("issue").to_string(),
+                    MentionKind::File,
+                    MentionItem::new(format!("#{number} {title}"))
+                        .icon(CarbonIcon::Ticket)
+                        .detail(crate::tr("issue")),
                 ),
-                Offer::File(f) => (crate::tr("Files"), CarbonIcon::Document, f, String::new()),
+                Offer::Model { label, .. } => (
+                    crate::tr("Models"),
+                    MentionKind::File,
+                    MentionItem::new(label)
+                        .icon(CarbonIcon::Bot)
+                        .detail(crate::tr("Switches to this model")),
+                ),
+                Offer::Command { .. } | Offer::Own { .. } => continue,
             };
-            let mut item = CommandMenuItem::new(title).icon(icon);
-            if !about.is_empty() {
-                item = item.description(about);
-            }
-            match sections.last_mut() {
-                Some(tail_sec) if tail_sec.label == group_label => tail_sec.items.push(item),
-                _ => sections.push(CommandMenuSection::new(group_label, vec![item])),
+            match groups.last_mut() {
+                Some(g) if g.label == label => g.items.push(item),
+                _ => groups.push(MentionGroup::new(label, kind, vec![item])),
             }
         }
-
-        let desk = cx.entity();
         Some(
             div().w(px(column)).mb(px(8.)).child(
-                ComposerCommandMenu::new("composer-offers", sections)
-                    .active_index(chosen)
-                    .on_select(move |idx, window, cx| {
-                        desk.update(cx, |this, cx| this.take_offer(idx, window, cx));
-                    }),
+                div()
+                    .id("mention-list-scroll")
+                    .max_w(px(400.))
+                    .max_h(px(320.))
+                    .overflow_y_scroll()
+                    .child(
+                        MentionList::new(query.to_owned(), groups)
+                            .active_index(chosen)
+                            .texts(MentionListTexts {
+                                empty: std::rc::Rc::new(|q| {
+                                    crate::tr_with(
+                                        "No files or sessions match “%{q}”",
+                                        &[("q", &q)],
+                                    )
+                                }),
+                            }),
+                    ),
             ),
         )
     }

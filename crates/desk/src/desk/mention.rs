@@ -472,11 +472,14 @@ fn next_item(line: &str) -> Option<Item> {
 /// Something offered as you type.
 /// u0's own commands after `/`, beside the agent's: done at once.
 const OWN: [(&str, &str); 5] = [
-    ("clear", "Begin afresh: a new thread here"),
-    ("usage-limits", "What threads cost, as agents said"),
+    ("clear", "A new thread with this agent, in this project"),
+    (
+        "usage-limits",
+        "Where each limit stands, and when it resets",
+    ),
     ("model", "Choose the model"),
-    ("branch", "Branch off a copy of this thread"),
-    ("copy", "Copy the conversation"),
+    ("branch", "Branch off here, to say this again"),
+    ("copy", "Copy the last answer"),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -593,7 +596,6 @@ impl Desk {
             let mut offers: Vec<Offer> = commands
                 .into_iter()
                 .filter(|c| c.name.starts_with(name))
-                .take(OFFERS)
                 .map(|c| Offer::Command {
                     name: c.name,
                     about: c.description,

@@ -5,7 +5,13 @@ use agent_client_protocol::v1::schema::StopReason;
 
 use gpui::{Context, Div, SharedString, div, prelude::*, px};
 use u0ui::{
-    components::button::{Button as CarbonButton, ButtonSize, ButtonVariant},
+    components::{
+        alert::{Alert, AlertAction, AlertVariant},
+        button::{Button as CarbonButton, ButtonSize, ButtonVariant},
+        dropdown_menu::{DropdownMenu, DropdownMenuKind, DropdownMenuSize},
+        menu::MenuItem,
+        typography::Inline,
+    },
     icons::CarbonIcon,
     t3::{
         Spin,
@@ -17,13 +23,11 @@ use u0ui::{
 };
 
 use crate::{
-    desk::Desk,
+    desk::{Desk, Place},
     fonts::Faces,
     hub::Slot,
     session::{Item, Session},
-    theme,
-    ui::{self, Weight},
-    when,
+    theme, ui, when,
 };
 
 fn copy_button(id: SharedString, text: String) -> CarbonButton {
@@ -206,27 +210,42 @@ impl Desk {
             .child(actions)
     }
 
-    fn handoff_buttons(
+    fn handoff_menu(
         &self,
         s: &Session,
         prefix: &str,
         cx: &mut Context<Self>,
-    ) -> Vec<CarbonButton> {
+    ) -> Option<DropdownMenu> {
+        let others = self.others(s.host, &s.meta.agent);
+        if others.is_empty() {
+            return None;
+        }
         let key = s.key;
-        self.others(s.host, &s.meta.agent)
+        let desk = cx.entity();
+        let items: Vec<MenuItem> = others
             .into_iter()
             .map(|(id, other)| {
-                CarbonButton::new(
-                    SharedString::from(format!("{prefix}-{id}")),
-                    crate::tr_with("Continue with %{name}", &[("name", &other)]),
-                )
-                .variant(ButtonVariant::Ghost)
-                .size(ButtonSize::Sm)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.hand_off(key, &id, window, cx);
-                }))
+                let desk = desk.clone();
+                MenuItem::item(other).on_select(move |window, cx| {
+                    desk.update(cx, |this, cx| this.hand_off(key, &id, window, cx));
+                })
             })
-            .collect()
+            .collect();
+        Some(
+            DropdownMenu::new(SharedString::from(format!("{prefix}-handoff")))
+                .label(crate::tr("Continue with…"))
+                .kind(DropdownMenuKind::Ghost)
+                .size(DropdownMenuSize::Sm)
+                .items(items),
+        )
+    }
+
+    pub(super) fn worktree_removed(s: &Session) -> bool {
+        matches!(
+            &s.state,
+            crate::session::State::Broken(why) if why.contains("worktree was removed")
+        ) || (s.host == crate::hub::Host::HERE
+            && s.meta.worktree.as_ref().is_some_and(|w| !w.path.exists()))
     }
 
     pub(super) fn ended(
@@ -263,18 +282,21 @@ impl Desk {
                 } else {
                     "Stopped at the turn's limit of requests."
                 });
-                let mut go = div().flex().flex_wrap().items_center().gap(px(2.)).child(
-                    CarbonButton::new(
-                        SharedString::from(format!("continue-{i}")),
-                        crate::tr("Continue"),
+                let go = div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(2.))
+                    .child(
+                        CarbonButton::new(
+                            SharedString::from(format!("continue-{i}")),
+                            crate::tr("Continue"),
+                        )
+                        .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::Sm)
+                        .on_click(cx.listener(|this, _, _, cx| this.say("Continue", cx))),
                     )
-                    .variant(ButtonVariant::Ghost)
-                    .size(ButtonSize::Sm)
-                    .on_click(cx.listener(|this, _, _, cx| this.say("Continue", cx))),
-                );
-                for btn in self.handoff_buttons(s, &format!("continue-{i}"), cx) {
-                    go = go.child(btn);
-                }
+                    .children(self.handoff_menu(s, &format!("continue-{i}"), cx));
                 NoteLine::new(NoteKind::Limit, words)
                     .action(go)
                     .into_any_element()
@@ -308,10 +330,10 @@ impl Desk {
             })
     }
 
-    /// What went wrong in a turn; where it is a limit the agent hit, the
-    /// ways on under it: try again now, or when it says the limit resets
-    /// (said then, or the session snoozed till then), or go on with
-    /// another agent.
+    /// What went wrong in a turn; where it is a limit the agent hit,
+    /// renders yellow `AlertVariant::Warning` (`ThreadStates`: `#ts-limit`)
+    /// with inline scheduled-resume or retry actions and a `"Continue with…"`
+    /// menu.
     pub(super) fn trouble_note(
         &self,
         s: &Session,
@@ -320,15 +342,14 @@ impl Desk {
         cx: &mut Context<Self>,
     ) -> Div {
         let id = SharedString::from(format!("trouble-{}-{i}", s.key));
-        let note = div().child(ui::trouble(id, text.to_owned()));
         let latest = !s.items[i..].iter().any(|x| matches!(x, Item::You(_)));
         if !latest || !text.to_lowercase().contains("limit") {
-            return note;
+            return div().child(ui::trouble(id, text.to_owned()));
         }
         let key = s.key;
         let now = std::time::SystemTime::now();
-        // Going on by itself as the limit resets: a task said in this
-        // session, which the server runs then.
+        let short = self.short_name_of(&s.meta.agent);
+        let title = crate::tr_with("%{name} stopped at its usage limit", &[("name", &short)]);
         let resuming = self
             .tasks_on(s.host)
             .and_then(|r| r.as_ref().ok())
@@ -342,101 +363,213 @@ impl Desk {
                 })
             });
         if let Some(task) = resuming {
-            let (id, at) = (task.id, task.next.map(crate::store::time));
+            let (task_id, at) = (task.id, task.next.map(crate::store::time));
             let goes = at.map_or_else(
-                || crate::tr("Goes on, as the limit resets."),
+                || crate::tr("Goes on, as the limit resets. u0 put a one-time task in Scheduled tasks that says “Continue” in this thread then.").to_string(),
                 |at| {
                     let clock = when::said_at(at, now, self.settings.twelve);
                     crate::tr_with(
-                        "Goes on at %{clock}, as the limit resets.",
+                        "Goes on at %{clock}, as the limit resets. u0 put a one-time task in Scheduled tasks that says “Continue” in this thread then.",
                         &[("clock", &clock)],
-                    )
+                    ).to_string()
                 },
             );
-            return note.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .pt(px(6.))
-                    .child(ui::fine(crate::fonts::faces(cx), goes))
-                    .child(
-                        ui::button("limit-not", crate::tr("Don't go on"), Weight::Quiet)
-                            .on_click(cx.listener(move |this, _, _, _| this.drop_task(id))),
+            let desk = cx.entity();
+            return div().child(
+                Alert::new(id)
+                    .variant(AlertVariant::Warning)
+                    .full_width(true)
+                    .title(title)
+                    .words(goes)
+                    .action(
+                        AlertAction::new(crate::tr("Don’t go on")).on_click(move |_, cx| {
+                            desk.update(cx, |this, _| this.drop_task(task_id));
+                        }),
                     ),
             );
         }
-        let mut ways = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(2.))
-            .pt(px(6.))
-            .child(
-                ui::button("limit-retry", crate::tr("Try again"), Weight::Quiet)
-                    .on_click(cx.listener(|this, _, _, cx| this.say("Continue", cx))),
+        let reset = when::reset_at(text, now);
+        let desk_retry = cx.entity();
+        let alert = Alert::new(id)
+            .variant(AlertVariant::Warning)
+            .full_width(true)
+            .title(title)
+            .words(if reset.is_some() {
+                text.to_owned()
+            } else {
+                format!(
+                    "{text}\n{}",
+                    crate::tr(
+                        "No reset time said, so nothing is scheduled. Usage › Subscription limits shows where each limit stands, where the agent says."
+                    )
+                )
+            })
+            .action(
+                AlertAction::new(crate::tr("Try again"))
+                    .on_click(move |_, cx| desk_retry.update(cx, |this, cx| this.say("Continue", cx))),
             );
-        if let Some(at) = when::reset_at(text, now) {
+        let mut extra = div().flex().flex_wrap().items_center().gap(px(4.));
+        let mut has_extra = false;
+        if let Some(at) = reset {
+            has_extra = true;
             let clock = when::said_at(at, now, self.settings.twelve);
-            ways = ways
+            extra = extra
                 .child(
-                    ui::button(
+                    CarbonButton::new(
                         "limit-later",
                         crate::tr_with("Try again at %{clock}", &[("clock", &clock)]),
-                        Weight::Quiet,
                     )
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Sm)
                     .on_click(cx.listener(move |this, _, _, cx| this.retry_at(key, at, cx))),
                 )
                 .child(
-                    ui::button(
+                    CarbonButton::new(
                         "limit-snooze",
                         crate::tr_with("Snooze till %{clock}", &[("clock", &clock)]),
-                        Weight::Quiet,
                     )
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Sm)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.snooze(&[key], crate::desk::Later::At(at), cx);
                     })),
                 );
         }
-        for btn in self.handoff_buttons(s, "limit", cx) {
-            ways = ways.child(btn);
+        if let Some(menu) = self.handoff_menu(s, "limit", cx) {
+            has_extra = true;
+            extra = extra.child(menu);
         }
-        note.child(ways)
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(alert)
+            .when(has_extra, |d| d.child(extra))
     }
 
-    /// The agent stopped, or the session could not be opened
-    /// (`ThreadStates`: the agent failed to start): what it said, with
-    /// recovery actions and one-click copy.
+    /// The agent stopped / failed to start (`#ts-fail`), or the session's
+    /// worktree was removed (`#ts-wt`).
     pub(super) fn broken(&self, s: &Session, why: &str, cx: &mut Context<Self>) -> Div {
+        if Self::worktree_removed(s) {
+            let wt_path = s
+                .meta
+                .worktree
+                .as_ref()
+                .map_or_else(|| s.meta.folder.clone(), |w| w.path.clone());
+            let branch = s
+                .meta
+                .worktree
+                .as_ref()
+                .map(|w| w.branch.clone())
+                .or_else(|| s.branch.clone())
+                .unwrap_or_default();
+            let place = Place::project_of(s);
+            let btn_label = if branch.is_empty() {
+                crate::tr("New thread")
+            } else {
+                crate::tr_with("New thread on %{branch}", &[("branch", &branch)])
+            };
+            let shown_wt = Desk::shown(&wt_path);
+            let sentence = if branch.is_empty() {
+                crate::tr_with("It was in %{path}.", &[("path", &"\x01p\x01")])
+            } else {
+                crate::tr_with(
+                    "It was in %{path}. The branch %{branch} stays, and the thread stays readable.",
+                    &[("path", &"\x01p\x01"), ("branch", &"\x01b\x01")],
+                )
+            };
+            let mut inlines = Vec::new();
+            for chunk in sentence.as_ref().split('\x01') {
+                match chunk {
+                    "p" => inlines.push(Inline::Code(shown_wt.clone().into())),
+                    "b" => inlines.push(Inline::Code(branch.clone().into())),
+                    "" => {}
+                    plain => inlines.push(Inline::Text(plain.to_owned().into())),
+                }
+            }
+            return div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(
+                    Alert::new(SharedString::from(format!("wt-gone-{}", s.key)))
+                        .variant(AlertVariant::Info)
+                        .full_width(true)
+                        .title(crate::tr(
+                            "Its worktree was removed. Start a new thread to go on.",
+                        ))
+                        .description_inlines(inlines),
+                )
+                .child(
+                    div().child(
+                        CarbonButton::new(
+                            SharedString::from(format!("wt-new-{}", s.key)),
+                            btn_label,
+                        )
+                        .variant(ButtonVariant::Primary)
+                        .size(ButtonSize::Sm)
+                        .icon(CarbonIcon::Add)
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.new_in(place.clone(), window, cx);
+                            },
+                        )),
+                    ),
+                );
+        }
+
         let name = self.name_of(&s.meta.agent);
-        let title = crate::tr_with("%{name} stopped", &[("name", &name)]);
-        let copy = format!("{title}\n{why}");
-        div().child(
-            ThreadErrorBanner::new(ThreadBannerKind::Error, title)
-                .body(why.to_owned())
-                .action(
-                    CarbonButton::new("restart", crate::tr("Try again"))
-                        .variant(ButtonVariant::Secondary)
-                        .size(ButtonSize::Sm)
-                        .on_click(cx.listener(|this, _, window, cx| this.restart(window, cx))),
-                )
-                .action(
-                    CarbonButton::new("diagnose", crate::tr("Open Maintenance & diagnostics"))
-                        .variant(ButtonVariant::Ghost)
-                        .size(ButtonSize::Sm)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_tab(crate::pages::Tab::Diagnostics, window, cx);
-                        })),
-                )
-                .action(copy_button(
-                    SharedString::from(format!("broken-copy-{}", s.key)),
-                    copy,
-                )),
-        )
+        let title = crate::tr_with("%{name}: Failed to start.", &[("name", &name)]);
+        let body = format!(
+            "{why} {}",
+            crate::tr("What you said is kept and sent once it starts.")
+        );
+        let copy = format!("{title}\n{body}");
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                ThreadErrorBanner::new(ThreadBannerKind::Error, title)
+                    .body(body)
+                    .action(copy_button(
+                        SharedString::from(format!("broken-copy-{}", s.key)),
+                        copy,
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        CarbonButton::new("restart", crate::tr("Try again"))
+                            .variant(ButtonVariant::Secondary)
+                            .size(ButtonSize::Sm)
+                            .icon(CarbonIcon::Renew)
+                            .on_click(cx.listener(|this, _, window, cx| this.restart(window, cx))),
+                    )
+                    .child(
+                        div()
+                            .id("diagnose")
+                            .flex()
+                            .items_center()
+                            .h(px(32.))
+                            .px(px(12.))
+                            .cursor_pointer()
+                            .type_style(TypeStyle::BodyCompact01)
+                            .text_color(theme::role(ColorRole::LinkPrimary))
+                            .hover(gpui::Styled::underline)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_tab(crate::pages::Tab::Diagnostics, window, cx);
+                            }))
+                            .child(crate::tr("Open Diagnostics")),
+                    ),
+            )
     }
 
-    /// The agent asks to be signed in before it opens the session.
-    pub(super) fn sign_in_card(&self, faces: &Faces, s: &Session, cx: &mut Context<Self>) -> Div {
+    /// The agent asks to be signed in before it opens the session (`#ts-sign`).
+    pub(super) fn sign_in_card(&self, _faces: &Faces, s: &Session, cx: &mut Context<Self>) -> Div {
         let name = self.name_of(&s.meta.agent);
         let methods: Vec<(String, String)> = self
             .slot(s.host, &s.meta.agent)
@@ -447,7 +580,7 @@ impl Desk {
             })
             .collect();
         let busy = (self.signing.as_ref()).is_some_and(|(h, a)| s.of(*h, a));
-        let mut buttons = div().flex().flex_wrap().gap(px(6.));
+        let mut buttons = div().flex().flex_wrap().items_center().gap(px(8.));
         if busy {
             buttons = buttons.child(
                 div()
@@ -466,66 +599,50 @@ impl Desk {
             let host = s.host;
             for (n, (id, label)) in methods.into_iter().enumerate() {
                 let agent = s.meta.agent.clone();
-                let weight = if n == 0 {
-                    Weight::Primary
+                let btn_label = if n == 0 && label.eq_ignore_ascii_case("sign in") {
+                    crate::tr("Sign in").to_string()
                 } else {
-                    Weight::Secondary
+                    label
                 };
-                buttons = buttons.child(
-                    ui::button(SharedString::from(format!("auth-{n}")), label, weight).on_click(
+                let mut btn = CarbonButton::new(SharedString::from(format!("auth-{n}")), btn_label)
+                    .variant(if n == 0 {
+                        ButtonVariant::Primary
+                    } else {
+                        ButtonVariant::Secondary
+                    })
+                    .size(ButtonSize::Sm)
+                    .on_click(
                         cx.listener(move |this, _, _, cx| this.sign_in(host, &agent, &id, cx)),
-                    ),
-                );
+                    );
+                if n == 0 {
+                    btn = btn.icon(CarbonIcon::Launch);
+                }
+                buttons = buttons.child(btn);
             }
         }
         let (host, agent) = (s.host, s.meta.agent.clone());
+        buttons = buttons.child(
+            CarbonButton::new("auth-retry", crate::tr("I’ve signed in"))
+                .variant(ButtonVariant::Secondary)
+                .size(ButtonSize::Sm)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.retry_open(host, &agent, cx);
+                })),
+        );
         div()
             .flex()
             .flex_col()
-            .gap(px(12.))
-            .px(px(16.))
-            .py(px(14.))
-            .bg(theme::rail())
-            .border_1()
-            .border_color(theme::border2())
+            .gap(px(8.))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(ui::mark(faces, &self.mark_of(&s.meta.agent), 16.))
-                    .child(
-                        ui::text(
-                            faces,
-                            crate::tr_with("Sign in to %{name}", &[("name", &name)]),
-                        )
-                        .text_size(px(crate::style::BODY)),
-                    ),
-            )
-            .child(
-                ui::text(
-                    faces,
-                    crate::tr_with(
-                        "%{name} signs you in; u0 never sees it. Then your message is sent.",
+                Alert::new(SharedString::from(format!("sign-in-card-{}", s.key)))
+                    .variant(AlertVariant::Warning)
+                    .full_width(true)
+                    .title(crate::tr_with("%{name} needs you to sign in", &[("name", &name)]))
+                    .words(crate::tr_with(
+                        "%{name} signs in with its own account; u0 never sees it. What you said is sent once you are in.",
                         &[("name", &name)],
-                    ),
-                )
-                .text_size(px(crate::style::LABEL))
-                .line_height(px(20.))
-                .text_color(theme::text2()),
+                    )),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .child(buttons)
-                    .child(div().flex_1())
-                    .child(
-                        ui::button("auth-retry", crate::tr("I have signed in"), Weight::Quiet)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.retry_open(host, &agent, cx);
-                            })),
-                    ),
-            )
+            .child(buttons)
     }
 }

@@ -7,8 +7,10 @@ use agent_client_protocol::v1::schema::{PermissionOptionKind, ToolCallContent, T
 use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};
 use serde_json::Value;
 use u0ui::{
-    icons::CarbonIcon,
+    icons::{CarbonIcon, Icon as CarbonGlyph},
     t3::timeline::{ApprovalCard, ApprovalKind, ApprovalOption},
+    tokens::{ColorRole, TypeStyle},
+    typography::TypeStyled as _,
 };
 
 use super::{given, meta};
@@ -175,7 +177,7 @@ impl Desk {
         asked: &Asked,
         cx: &mut Context<Self>,
     ) -> ApprovalCard {
-        let name = self.name_of(&s.meta.agent);
+        let name = self.short_name_of(&s.meta.agent);
         let call = (s.tools())
             .filter(|t| t.call.tool_call_id == asked.call)
             .last()
@@ -252,13 +254,20 @@ impl Desk {
         let waiting = (asked.chosen.is_none())
             .then(|| asked.asked_at.elapsed().ok())
             .flatten()
-            // In whole minutes: the seconds would only tick.
-            .filter(|d| d.as_secs() >= 60)
+            .filter(|d| d.as_secs() >= 1)
             .map(|d| {
-                crate::tr_with(
-                    "waiting %{time}",
-                    &[("time", &u0ui::t3::fmt_elapsed(d.as_secs() / 60 * 60))],
-                )
+                let secs = d.as_secs();
+                let time = if secs >= 60 {
+                    let mins = secs / 60;
+                    if mins >= 60 {
+                        u0ui::t3::fmt_elapsed(mins * 60)
+                    } else {
+                        format!("{mins}m")
+                    }
+                } else {
+                    u0ui::t3::fmt_elapsed(secs)
+                };
+                crate::tr_with("waiting %{time}", &[("time", &time)])
             });
         let who = match &asked.asker {
             Asker::Agent => SharedString::from(name.clone()),
@@ -415,7 +424,7 @@ impl Desk {
                 if crate::acp::EACH_TIME.contains(&tool.as_str()) =>
             {
                 crate::tr_with(
-                    "Asked each time: %{tool} can be steered by unvetted text.",
+                    "Asked each time: what %{tool} is given can be steered by text nobody vetted (a pull request’s body, a CI log, a webhook), so a yes is for this once.",
                     &[("tool", tool)],
                 )
             }
@@ -492,6 +501,23 @@ impl Desk {
                             Weight::Quiet,
                         )
                         .on_click(cx.listener(|this, _, window, cx| this.cancel_tell(window, cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_color(crate::theme::role(ColorRole::TextSecondary))
+                    .child(
+                        CarbonGlyph::carbon(CarbonIcon::Information)
+                            .size_length(px(16.))
+                            .color(crate::theme::role(ColorRole::IconSecondary)),
+                    )
+                    .child(
+                        div()
+                            .type_style(TypeStyle::Label01)
+                            .child(crate::tr("Return sends; Esc goes back to the options.")),
                     ),
             )
             .into_any_element()

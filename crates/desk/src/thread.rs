@@ -1312,7 +1312,7 @@ impl Desk {
                             .child(format!("{} · {said}", e.message)),
                     )
                     .into_any_element(),
-                None => self.inline_elicit_card(faces, s, e, cx),
+                None => self.inline_elicit_card(faces, s, e, window, cx),
             },
             Item::Plan(plan) => self.plan_card(s, i, plan, cx).into_any_element(),
             Item::Image { image, yours } => {
@@ -1430,7 +1430,8 @@ impl Desk {
                 col.into_any_element()
             }
             Item::Ended { reason, secs } => self.ended(s, i, *reason, *secs, cx).into_any_element(),
-            Item::Thought { .. } | Item::Tool(_) | Item::Child { .. } => div().into_any_element(),
+            Item::Tool(tool) => Self::rich_tool_card(faces, &key, tool, cx),
+            Item::Thought { .. } | Item::Child { .. } => div().into_any_element(),
         }
     }
 
@@ -1470,16 +1471,27 @@ impl Desk {
                 kinds::Status::Todo => PlanStatus::Pending,
             })
         });
-        let (copy, keep) = (written.clone(), written);
+        let (copy, download, keep) = (written.clone(), written.clone(), written);
         let folder = s.meta.folder.clone();
+        let slug = git::slug(&s.meta.title);
+        let title = if slug.is_empty() {
+            crate::tr("Plan")
+        } else {
+            SharedString::from(format!("{} · {slug}", crate::tr("Plan")))
+        };
+        let dl_name = if slug.is_empty() {
+            "PLAN.md".to_owned()
+        } else {
+            format!("{slug}.md")
+        };
         let mut card = ProposedPlanCard::new(
             SharedString::from(format!("plan-{}-{i}", s.key)),
-            crate::tr("Plan"),
+            title,
             shown.collect(),
         )
         .texts(PlanTexts {
             copy: crate::tr("Copy the plan"),
-            download: SharedString::default(),
+            download: crate::tr("Download as Markdown"),
             save: crate::tr("Keep it as PLAN.md in the folder"),
             keep: crate::tr("Keep planning"),
             implement: crate::tr("Implement plan"),
@@ -1490,6 +1502,21 @@ impl Desk {
         ))
         .on_copy(move |_, cx| {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone()));
+        })
+        .on_download({
+            let desk = cx.entity();
+            let folder = folder.clone();
+            move |_, cx| {
+                let ask = cx.prompt_for_new_path(&folder, Some(&dl_name));
+                let text = download.clone();
+                let desk = desk.clone();
+                cx.spawn(async move |cx| {
+                    if let Ok(Ok(Some(path))) = ask.await {
+                        desk.update(cx, |this, _| this.write(path, text));
+                    }
+                })
+                .detach();
+            }
         })
         .on_save({
             let desk = cx.entity();
@@ -2417,6 +2444,191 @@ impl Desk {
             body = body.child(table);
         }
         div().child(body)
+    }
+
+    /// Rich MCP tool result card (`ThreadPlanApps.dc.html`): `Layer01` card
+    /// with `36px` header (`tool_name`, subtitle, `"Open in your browser"` +
+    /// `Launch`), two-column `Layer02` image stage + `240px` divided facts table
+    /// + `"Add the image to chat"`, and provenance footer.
+    fn rich_tool_card(faces: &Faces, key: &str, tool: &Tool, cx: &mut Context<Self>) -> AnyElement {
+        let call = &tool.call;
+        let title_raw = call.title.trim();
+        let (tool_name, subtitle) = if let Some((head, tail)) = title_raw.split_once(' ') {
+            (head.to_owned(), tail.trim().to_owned())
+        } else {
+            (title_raw.to_owned(), String::new())
+        };
+        let empty_sub = subtitle.is_empty();
+        let ext_url = tool.external_url();
+        let header = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .h(px(36.))
+            .pl(px(16.))
+            .pr(px(4.))
+            .child(
+                CarbonGlyph::carbon(CarbonIcon::Plug)
+                    .size_length(px(14.))
+                    .color(theme::role(ColorRole::IconSecondary))
+                    .flex_none(),
+            )
+            .child(
+                div()
+                    .type_style(TypeStyle::BodyCompact01)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme::role(ColorRole::TextPrimary))
+                    .child(tool_name),
+            )
+            .when(!empty_sub, |d| {
+                d.child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .type_style(TypeStyle::Label01)
+                        .text_color(theme::role(ColorRole::TextSecondary))
+                        .child(subtitle),
+                )
+            })
+            .when(empty_sub, |d| d.child(div().flex_1()))
+            .when_some(ext_url, |d, url| {
+                d.child(
+                    CarbonButton::new(
+                        SharedString::from(format!("{key}-mcp-open")),
+                        crate::tr("Open in your browser"),
+                    )
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Sm)
+                    .icon(CarbonIcon::Launch)
+                    .on_click(cx.listener(move |this, _, _, cx| this.browse(&url, cx))),
+                )
+            });
+
+        let images = tool.images();
+        let fields = tool.output_facts();
+        let first_image = images.first().cloned();
+        let left_stage = first_image.clone().map(|(_, pic)| {
+            let dims = imagesize::blob_size(&pic.bytes)
+                .ok()
+                .map_or_else(String::new, |dim| {
+                    format!("{} × {} · image", dim.width, dim.height)
+                });
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .p(px(12.))
+                        .bg(theme::role(ColorRole::Layer02))
+                        .flex()
+                        .justify_center()
+                        .child(gpui::img(picture(&pic)).max_w_full().max_h(px(280.))),
+                )
+                .when(!dims.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .type_style(TypeStyle::Label01)
+                            .text_color(theme::role(ColorRole::TextSecondary))
+                            .child(dims),
+                    )
+                })
+        });
+
+        let mut right_col = div()
+            .when(left_stage.is_some(), |d| d.w(px(240.)).flex_none())
+            .when(left_stage.is_none(), |d| d.flex_1().min_w(px(0.)))
+            .flex()
+            .flex_col()
+            .gap(px(8.));
+        if !fields.is_empty() {
+            let mut table = div().flex().flex_col().w_full();
+            for (k, v) in fields {
+                table = table.child(
+                    div()
+                        .flex()
+                        .items_baseline()
+                        .gap(px(8.))
+                        .py(px(4.))
+                        .border_b_1()
+                        .border_color(theme::role(ColorRole::BorderSubtle01))
+                        .child(
+                            div()
+                                .w(px(76.))
+                                .flex_none()
+                                .type_style(TypeStyle::Label01)
+                                .text_color(theme::role(ColorRole::TextSecondary))
+                                .child(k),
+                        )
+                        .child(
+                            ui::mono(faces, v)
+                                .flex_1()
+                                .min_w(px(0.))
+                                .text_size(px(12.))
+                                .line_height(px(16.))
+                                .text_color(theme::role(ColorRole::TextPrimary)),
+                        ),
+                );
+            }
+            right_col = right_col.child(table);
+        }
+        if let Some((mime, pic)) = first_image {
+            let bytes = pic.bytes.clone();
+            right_col = right_col.child(
+                div().child(
+                    CarbonButton::new(
+                        SharedString::from(format!("{key}-mcp-attach")),
+                        crate::tr("Add the image to chat"),
+                    )
+                    .variant(ButtonVariant::Tertiary)
+                    .size(ButtonSize::Sm)
+                    .icon(CarbonIcon::Add)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.add_attached(
+                            crate::desk::mention::Attached::Image {
+                                mime: mime.clone(),
+                                bytes: bytes.clone(),
+                            },
+                            cx,
+                        );
+                    })),
+                ),
+            );
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .bg(theme::role(ColorRole::Layer01))
+            .child(header)
+            .when(left_stage.is_some() || !tool.output_facts().is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .gap(px(16.))
+                        .px(px(16.))
+                        .pb(px(16.))
+                        .children(left_stage)
+                        .child(right_col),
+                )
+            })
+            .child(
+                div()
+                    .px(px(16.))
+                    .py(px(8.))
+                    .border_t_1()
+                    .border_color(theme::role(ColorRole::BorderSubtle01))
+                    .type_style(TypeStyle::Label01)
+                    .text_color(theme::role(ColorRole::TextSecondary))
+                    .child(crate::tr(
+                        "Drawn by u0 from what the tool returned. A tool’s own HTML never runs inside u0, so it stays this card; Open in your browser shows its page there.",
+                    )),
+            )
+            .into_any_element()
     }
 }
 

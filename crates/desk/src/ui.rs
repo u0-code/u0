@@ -401,24 +401,6 @@ pub fn counts(faces: &Faces, added: usize, gone: usize, size: f32) -> Div {
         })
 }
 
-/// Menu item with a description underneath.
-pub fn described(
-    faces: &Faces,
-    label: impl Into<SharedString>,
-    about: Option<impl Into<SharedString>>,
-) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .py(px(2.))
-        .child(text(faces, label).text_size(px(crate::style::LABEL)))
-        .children(about.map(|a| {
-            text(faces, a)
-                .text_size(px(CAPTION))
-                .text_color(theme::faint())
-        }))
-}
-
 /// Quiet menu trigger button.
 pub fn opener(id: impl Into<gpui::ElementId>) -> Button {
     Button::new(id).ghost().small()

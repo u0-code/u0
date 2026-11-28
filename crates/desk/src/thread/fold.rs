@@ -52,11 +52,16 @@ pub fn turn_key(session: u64, from: usize) -> String {
     format!("{session}-turn-{from}")
 }
 
+fn is_rich_result(t: &crate::session::Tool) -> bool {
+    !t.images().is_empty() || (t.external_url().is_some() && !t.output_facts().is_empty())
+}
+
 fn work_item(item: &Item) -> bool {
-    matches!(
-        item,
-        Item::Thought { .. } | Item::Tool(_) | Item::Child { .. }
-    )
+    match item {
+        Item::Thought { .. } | Item::Child { .. } => true,
+        Item::Tool(t) => !is_rich_result(t),
+        _ => false,
+    }
 }
 
 /// Project `s` into rendered `Line`s for `view` and `expanded` folds.
