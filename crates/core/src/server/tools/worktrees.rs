@@ -31,6 +31,14 @@ struct RemoveWorktree {
     path: PathBuf,
 }
 
+fn repo_worktrees(projects: &[PathBuf], under: &[PathBuf]) -> Vec<git::Worktree> {
+    projects
+        .iter()
+        .flat_map(|p| git::project_repos(p))
+        .flat_map(|repo| git::worktrees(&repo, under))
+        .collect()
+}
+
 #[tool_router(router = worktree_router, vis = "pub(super)")]
 impl Tools {
     /// The worktrees u0 made of a project, in its worktrees' folders:
@@ -44,9 +52,7 @@ impl Tools {
         let home = self.shared.home.clone();
         let found = off(move || {
             let under = Settings::load(&home).0.worktree_folders(&home);
-            (git::project_repos(&project).iter())
-                .flat_map(|repo| git::worktrees(repo, &under))
-                .collect::<Vec<_>>()
+            repo_worktrees(std::slice::from_ref(&project), &under)
         })
         .await?;
         said(&found)
@@ -83,11 +89,12 @@ impl Tools {
             return Err("A thread of u0's works in it: archive and tidy it instead".into());
         }
         let home = self.shared.home.clone();
-        let (path, projects) = (ask.path.clone(), Settings::load(&home).0.folders);
+        let path = ask.path.clone();
         let found = off(move || {
-            let under = Settings::load(&home).0.worktree_folders(&home);
-            (projects.iter().flat_map(|p| git::project_repos(p)))
-                .flat_map(|repo| git::worktrees(&repo, &under))
+            let settings = Settings::load(&home).0;
+            let under = settings.worktree_folders(&home);
+            repo_worktrees(&settings.folders, &under)
+                .into_iter()
                 .find(|wt| wt.path == path)
         })
         .await?

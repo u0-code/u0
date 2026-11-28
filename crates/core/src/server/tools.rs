@@ -618,25 +618,10 @@ impl Tools {
             }
         };
         let task = Task {
-            id: 0,
-            title: ask.title,
-            prompt: ask.prompt,
-            agent: agent.clone(),
-            model: None,
-            mode: None,
-            project,
-            schedule: Schedule::Every(0),
-            paused: false,
             same,
             worktree: ask.worktree,
-            if_running: crate::tasks::Overlap::Skip,
-            timeout_mins: None,
-            notify: true,
-            workflow: None,
             session,
-            next: None,
-            last: None,
-            runs: 0,
+            ..Task::turn(agent.clone(), project, ask.title, ask.prompt)
         };
         let id = self
             .shared
@@ -695,25 +680,13 @@ impl Tools {
             .allowed("schedule_task", format!("Schedule “{}”", ask.title), &ask)
             .await?;
         self.shared.set_task(Task {
-            id: 0,
-            title: ask.title.clone(),
-            prompt: ask.prompt,
-            agent: ask.agent.unwrap_or(meta.agent),
-            model: None,
-            mode: None,
-            project: ask.project.unwrap_or(meta.project),
             schedule,
-            paused: false,
-            same: false,
-            worktree: false,
-            if_running: crate::tasks::Overlap::Skip,
-            timeout_mins: None,
-            notify: true,
-            workflow: None,
-            session: None,
-            next: None,
-            last: None,
-            runs: 0,
+            ..Task::turn(
+                ask.agent.unwrap_or(meta.agent),
+                ask.project.unwrap_or(meta.project),
+                ask.title.clone(),
+                ask.prompt,
+            )
         });
         Ok(format!("“{}” is scheduled.", ask.title))
     }
@@ -741,25 +714,9 @@ impl Tools {
             )
             .await?;
         let task = Task {
-            id: 0,
-            title: meta.title,
-            prompt: ask.prompt,
-            agent: ask.agent.clone(),
-            model: None,
-            mode: None,
-            project: meta.project,
-            schedule: Schedule::Every(0),
-            paused: false,
             same: true,
-            worktree: false,
-            if_running: crate::tasks::Overlap::Skip,
-            timeout_mins: None,
-            notify: true,
-            workflow: None,
             session: Some(id.clone()),
-            next: None,
-            last: None,
-            runs: 0,
+            ..Task::turn(ask.agent.clone(), meta.project, meta.title, ask.prompt)
         };
         let shared = self.shared.clone();
         let turn = async move {

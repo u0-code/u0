@@ -629,8 +629,7 @@ impl Telemetry {
                 && let Some(kept) = kept.as_mut()
             {
                 kept.counts.crashes += 1;
-                let bytes = serde_json::to_vec(kept).expect("the counts serialize");
-                let _ = crate::whole::write(&path(&this.home), &bytes);
+                let _ = crate::whole::write_json(&path(&this.home), kept);
             }
             before(panic);
         }));

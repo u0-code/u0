@@ -97,6 +97,35 @@ pub struct Task {
     pub runs: u32,
 }
 
+impl Task {
+    /// An immediate, one-off turn of `agent` in `project` titled `title`
+    /// with `prompt`; callers override `model`, `mode`, `same`, `session`,
+    /// `worktree`, or `schedule` via struct update.
+    pub fn turn(agent: String, project: PathBuf, title: String, prompt: String) -> Self {
+        Self {
+            id: 0,
+            title,
+            prompt,
+            agent,
+            model: None,
+            mode: None,
+            project,
+            schedule: Schedule::Every(0),
+            paused: false,
+            same: false,
+            worktree: false,
+            if_running: Overlap::Skip,
+            timeout_mins: None,
+            notify: true,
+            workflow: None,
+            session: None,
+            next: None,
+            last: None,
+            runs: 0,
+        }
+    }
+}
+
 /// When a task runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -206,8 +235,7 @@ impl Hook {
 
     /// Whether `token` is its token, compared in constant time.
     pub fn is(&self, token: &str) -> bool {
-        use subtle::ConstantTimeEq as _;
-        self.token.as_bytes().ct_eq(token.as_bytes()).into()
+        crate::access::same(&self.token, token)
     }
 
     /// Whether `call` is signed by `secret`: its body's HMAC-SHA256,
@@ -234,6 +262,29 @@ impl Default for Hook {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Substitute `{{name}}` placeholders in `text` in one pass using `resolve`.
+/// Returning `None` leaves `{{` as-is (so nested `{{` still matches) and
+/// substituted values are never re-scanned.
+pub(crate) fn fill_template(text: &str, mut resolve: impl FnMut(&str) -> Option<String>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("{{") {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 2..];
+        if let Some(end) = after.find("}}")
+            && let Some(value) = resolve(&after[..end])
+        {
+            out.push_str(&value);
+            rest = &after[end + 2..];
+        } else {
+            out.push_str("{{");
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 impl Call<'_> {
@@ -294,28 +345,13 @@ impl Call<'_> {
     /// outside, not words of yours.
     pub fn fill(&self, prompt: &str) -> String {
         let mark = |v: &str| untrusted("webhook-data", v);
-        let mut out = String::with_capacity(prompt.len());
-        let mut rest = prompt;
-        while let Some(at) = rest.find("{{") {
-            out.push_str(&rest[..at]);
-            let after = &rest[at + 2..];
-            let Some(end) = after.find("}}") else {
-                out.push_str(&rest[at..]);
-                rest = "";
-                break;
-            };
-            let name = &after[..end];
-            match name {
-                "body" => out.push_str(&mark(&String::from_utf8_lossy(self.body))),
-                _ if name.starts_with("body.") || name.starts_with("header.") => {
-                    out.push_str(&mark(&self.value(name).unwrap_or_default()));
-                }
-                _ => out.push_str(&rest[at..at + 2 + end + 2]),
+        fill_template(prompt, |name| match name {
+            "body" => Some(mark(&String::from_utf8_lossy(self.body))),
+            _ if name.starts_with("body.") || name.starts_with("header.") => {
+                Some(mark(&self.value(name).unwrap_or_default()))
             }
-            rest = &after[end + 2..];
-        }
-        out.push_str(rest);
-        out
+            _ => None,
+        })
     }
 }
 
@@ -429,8 +465,7 @@ impl Heard {
             return Ok(false);
         }
         (kept.heard).extend(marks.iter().map(|m| (id, m.clone(), now)));
-        let text = serde_json::to_vec(&kept).expect("heard serializes");
-        whole::write(&path, &text).map_err(|e| e.to_string())?;
+        whole::write_json(&path, &kept).map_err(|e| e.to_string())?;
         Ok(true)
     }
 }

@@ -132,10 +132,7 @@ pub struct Check {
 impl Check {
     /// Whether it failed.
     pub fn failed(&self) -> bool {
-        matches!(
-            self.state.as_str(),
-            "failure" | "error" | "timed_out" | "cancelled" | "action_required"
-        )
+        standing(&self.state) == 1
     }
 
     /// The run of GitHub Actions it is part of, by its id (`Ask::Log`,
@@ -623,7 +620,7 @@ pub fn squash_message(dir: &Path, n: Option<&str>) -> Result<String, String> {
 /// What gh says of one, as it says it.
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
-struct Raw {
+pub(crate) struct Raw {
     number: u64,
     title: String,
     state: String,
@@ -643,6 +640,8 @@ struct Raw {
     assignees: Vec<Who>,
     review_requests: Vec<Who>,
     mergeable: String,
+    merge_state_status: String,
+    merged_at: Option<String>,
     head_ref_oid: String,
     is_cross_repository: bool,
     head_repository_owner: Who,
@@ -730,6 +729,36 @@ impl RawCheck {
             .unwrap_or_default()
             .to_lowercase()
     }
+
+    fn to_check(&self) -> Check {
+        Check {
+            name: if self.name.is_empty() {
+                self.context.clone()
+            } else {
+                self.name.clone()
+            },
+            state: self.word(),
+            url: if self.details_url.is_empty() {
+                self.target_url.clone()
+            } else {
+                self.details_url.clone()
+            },
+            duration: check_duration(&self.started_at, &self.completed_at),
+        }
+    }
+}
+
+/// Counts `(passed, failed, going)` of checks in `rollup`.
+fn check_counts(rollup: &[RawCheck]) -> (usize, usize, usize) {
+    let mut counts = (0, 0, 0);
+    for c in rollup {
+        match standing(&c.word()) {
+            0 => counts.0 += 1,
+            1 => counts.1 += 1,
+            _ => counts.2 += 1,
+        }
+    }
+    counts
 }
 
 /// How long a check took between ISO-8601 `started` and `completed`.
@@ -766,17 +795,56 @@ fn reaction_emoji(content: &str) -> &'static str {
 }
 
 impl Raw {
+    /// Convert into the branch pull-request summary used by `git::read_pr`.
+    pub(crate) fn into_pr(self) -> Option<crate::git::Pr> {
+        if self.number == 0 {
+            return None;
+        }
+        let (passed, failed, going) = check_counts(&self.status_check_rollup);
+        let checks = self
+            .status_check_rollup
+            .iter()
+            .map(RawCheck::to_check)
+            .collect();
+        let review_note = self
+            .reviews
+            .iter()
+            .rev()
+            .find(|r| !r.body.trim().is_empty())
+            .map(|r| {
+                let when = r
+                    .submitted_at
+                    .parse::<jiff::Timestamp>()
+                    .ok()
+                    .and_then(|ts| std::time::SystemTime::try_from(ts).ok())
+                    .map(|at| crate::when::ago(at, std::time::SystemTime::now()))
+                    .unwrap_or_default();
+                (r.author.login.clone(), when, r.body.trim().to_owned())
+            });
+        Some(crate::git::Pr {
+            number: self.number,
+            title: self.title,
+            url: self.url,
+            state: self.state.to_lowercase(),
+            draft: self.is_draft,
+            conflicts: self.mergeable == "CONFLICTING",
+            behind: self.merge_state_status == "BEHIND",
+            passed,
+            failed,
+            going,
+            review: self.review_decision.to_lowercase().replace('_', " "),
+            head: self.head_ref_name,
+            base: self.base_ref_name,
+            checks,
+            review_note,
+            merged_at: self.merged_at.filter(|s| !s.is_empty()),
+        })
+    }
+
     /// It as listed, `me` the login of the account gh is signed in to
     /// (empty where it is not known).
     fn item(self, me: &str) -> Item {
-        let mut checks = (0, 0, 0);
-        for c in &self.status_check_rollup {
-            match standing(&c.word()) {
-                0 => checks.0 += 1,
-                1 => checks.1 += 1,
-                _ => checks.2 += 1,
-            }
-        }
+        let checks = check_counts(&self.status_check_rollup);
         let label_colors: Vec<(String, String)> = self
             .labels
             .iter()
@@ -892,20 +960,7 @@ impl Raw {
         let checks = self
             .status_check_rollup
             .iter()
-            .map(|c| Check {
-                name: if c.name.is_empty() {
-                    c.context.clone()
-                } else {
-                    c.name.clone()
-                },
-                state: c.word(),
-                url: if c.details_url.is_empty() {
-                    c.target_url.clone()
-                } else {
-                    c.details_url.clone()
-                },
-                duration: check_duration(&c.started_at, &c.completed_at),
-            })
+            .map(RawCheck::to_check)
             .collect();
         let body = std::mem::take(&mut self.body);
         let assignees: Vec<String> = self
@@ -1134,5 +1189,29 @@ mod tests {
         assert_eq!(got[0].name, "acme/carbon-ui");
         assert!(got[0].private);
         assert_eq!(got[0].url, "https://github.com/acme/carbon-ui");
+    }
+
+    #[test]
+    fn check_standing_and_failed_agree_on_every_failure_state() {
+        let raw: Raw = serde_json::from_str(
+            r#"{
+                "number": 12,
+                "statusCheckRollup": [
+                    {"name": "a", "conclusion": "FAILED"},
+                    {"name": "b", "conclusion": "CANCELED"},
+                    {"name": "c", "conclusion": "STARTUP_FAILURE"},
+                    {"name": "d", "conclusion": "SUCCESS"},
+                    {"name": "e", "status": "IN_PROGRESS"}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let pr = raw.into_pr().unwrap();
+        assert_eq!((pr.passed, pr.failed, pr.going), (1, 3, 1));
+        assert!(pr.checks[0].failed());
+        assert!(pr.checks[1].failed());
+        assert!(pr.checks[2].failed());
+        assert!(!pr.checks[3].failed());
+        assert!(!pr.checks[4].failed());
     }
 }

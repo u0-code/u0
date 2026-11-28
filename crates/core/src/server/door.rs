@@ -113,16 +113,9 @@ impl Shared {
     /// The key that `proof` is made with, for `nonce` at `port`, where
     /// one lets anyone in: each is tried, in constant time.
     fn proven(&self, nonce: &str, port: u16, proof: &str) -> Option<String> {
-        use subtle::ConstantTimeEq as _;
         (self.callers.lock().expect("callers"))
             .keys()
-            .find(|key| {
-                bool::from(
-                    mcp::proof(key, port, nonce)
-                        .as_bytes()
-                        .ct_eq(proof.as_bytes()),
-                )
-            })
+            .find(|key| crate::access::same(&mcp::proof(key, port, nonce), proof))
             .cloned()
     }
 

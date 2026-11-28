@@ -211,32 +211,16 @@ impl Run {
     /// `text` with each `{{name}}` known put in as `each` writes its
     /// value, in one pass: a value put in is never read again for more.
     fn put(&self, text: &str, mut each: impl FnMut(&str) -> String) -> String {
-        let mut out = String::with_capacity(text.len());
-        let mut rest = text;
-        while let Some(at) = rest.find("{{") {
-            out.push_str(&rest[..at]);
-            let after = &rest[at + 2..];
-            let found = after.find("}}").and_then(|end| {
-                let name = &after[..end];
-                let value = if name == "input" {
-                    Some(self.input.as_str())
-                } else {
-                    (self.done.iter())
-                        .find(|d| d.name == name)
-                        .map(|d| d.result.trim())
-                };
-                value.map(|v| (v, end))
-            });
-            if let Some((value, end)) = found {
-                out.push_str(&each(value));
-                rest = &after[end + 2..];
+        crate::tasks::fill_template(text, |name| {
+            let value = if name == "input" {
+                Some(self.input.as_str())
             } else {
-                out.push_str("{{");
-                rest = after;
-            }
-        }
-        out.push_str(rest);
-        out
+                (self.done.iter())
+                    .find(|d| d.name == name)
+                    .map(|d| d.result.trim())
+            };
+            value.map(&mut each)
+        })
     }
 
     /// Whether it is over: nothing more of it runs.
@@ -318,8 +302,7 @@ pub fn save(home: &Path, mut flow: Workflow) -> Result<(), String> {
     }
     let name = std::mem::take(&mut flow.name);
     let path = folder(home).join(format!("{name}.json"));
-    let bytes = serde_json::to_vec_pretty(&flow).map_err(|e| e.to_string())?;
-    whole::write(&path, &bytes).map_err(|e| e.to_string())
+    whole::write_json_pretty(&path, &flow).map_err(|e| e.to_string())
 }
 
 /// Remove `workflows/<name>.json` from `home`.

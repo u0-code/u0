@@ -40,6 +40,18 @@ pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// Serialize `value` as compact JSON and write it to `path` whole (`write`).
+pub fn write_json<T: serde::Serialize>(path: &Path, value: &T) -> io::Result<()> {
+    let bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
+    write(path, &bytes)
+}
+
+/// Serialize `value` as pretty-printed JSON and write it to `path` whole (`write`).
+pub fn write_json_pretty<T: serde::Serialize>(path: &Path, value: &T) -> io::Result<()> {
+    let bytes = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
+    write(path, &bytes)
+}
+
 /// `bytes` written and synced in a new file beside `path`, under a hidden
 /// name of its own, so that two writers never write into one. It is
 /// removed if it is dropped; a crash before the rename leaves it behind

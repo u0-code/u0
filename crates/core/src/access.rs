@@ -215,8 +215,7 @@ impl Access {
         let mut kept = self.kept.lock().expect("access");
         if let Ok(kept) = &mut *kept {
             change(kept);
-            let text = serde_json::to_vec_pretty(kept).expect("devices serialize");
-            if let Err(e) = whole::write(&self.path, &text) {
+            if let Err(e) = whole::write_json_pretty(&self.path, kept) {
                 tracing::warn!("{} was not written: {e}", self.path.display());
             }
             self.changed.send_replace(());
@@ -448,7 +447,7 @@ impl Roots {
 
 /// Whether a pairing code made is `said`, compared in constant time, as a
 /// webhook's token is: how long a guess matched tells nothing.
-fn same(made: &str, said: &str) -> bool {
+pub(crate) fn same(made: &str, said: &str) -> bool {
     use subtle::ConstantTimeEq as _;
     made.as_bytes().ct_eq(said.as_bytes()).into()
 }

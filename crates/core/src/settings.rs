@@ -47,6 +47,14 @@ pub fn keep_private(home: &std::path::Path) -> std::io::Result<()> {
     Ok(())
 }
 
+fn default_enabled() -> Vec<String> {
+    crate::registry::KNOWN
+        .iter()
+        .filter(|k| k.2)
+        .map(|k| k.0.to_owned())
+        .collect()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[allow(
@@ -55,8 +63,10 @@ pub fn keep_private(home: &std::path::Path) -> std::io::Result<()> {
 )]
 pub struct Settings {
     /// The agents shown down the left, by registry id, in order.
+    #[serde(default = "default_enabled")]
     pub enabled: Vec<String>,
     /// The projects down the left, each a folder, the latest added first.
+    #[serde(default)]
     pub folders: Vec<PathBuf>,
     /// Whether a new session in a git repository works in a worktree of
     /// its own: the choice last made.
@@ -361,10 +371,6 @@ pub struct Settings {
     /// none, the system default.
     #[serde(default)]
     pub browser: Option<PathBuf>,
-    /// Read by nothing yet: links open in `browser`. It stays so settings
-    /// files saved with it keep reading.
-    #[serde(default)]
-    pub ask_browser: bool,
     /// `⌘`-clicking a URL printed in a terminal opens it where pages open
     /// (`⌥⌘`, in your browser).
     #[serde(default = "yes")]
@@ -1270,11 +1276,6 @@ pub struct Prefs {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Closed {
-    /// Read by nothing: the bar above the composer it kept closed is gone
-    /// (a turn's changes are under it, the commit in the title bar). It
-    /// stays so settings files saved with it keep reading.
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub changes: std::collections::BTreeMap<PathBuf, String>,
     /// The offer to publish it, while it has no remote: once it has one,
     /// it is offered again should it lose it.
     #[serde(default)]
@@ -1311,11 +1312,7 @@ pub enum Icon {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            enabled: crate::registry::KNOWN
-                .iter()
-                .filter(|k| k.2)
-                .map(|k| k.0.to_owned())
-                .collect(),
+            enabled: default_enabled(),
             folders: Vec::new(),
             worktree: false,
             prefs: std::collections::BTreeMap::new(),
@@ -1411,7 +1408,6 @@ impl Default for Settings {
             proactive_panels: true,
             open_pages: PagesIn::default(),
             browser: None,
-            ask_browser: false,
             cmd_click_urls: true,
             dev_server: DevServerOpen::default(),
             forward_port: first_forward_port(),
@@ -1502,19 +1498,22 @@ impl Settings {
 
     /// The settings at `path`, with `policy`'s defaults and locks.
     fn read(path: &Path, policy: Option<&crate::policy::Policy>) -> Result<Self, String> {
-        type Map = serde_json::Map<String, serde_json::Value>;
-        let mut mine: Map = crate::whole::read_json(path)?;
-        let serde_json::Value::Object(mut all) =
-            serde_json::to_value(Self::default()).expect("settings serialize")
-        else {
-            unreachable!("settings are an object")
+        let settings: Self = match policy {
+            None => crate::whole::read_json(path)?,
+            Some(policy) => {
+                type Map = serde_json::Map<String, serde_json::Value>;
+                let mut mine: Map = crate::whole::read_json(path)?;
+                let serde_json::Value::Object(mut all) =
+                    serde_json::to_value(Self::default()).expect("settings serialize")
+                else {
+                    unreachable!("settings are an object")
+                };
+                policy.apply(&mut mine, &all)?;
+                all.extend(mine);
+                serde_json::from_value(serde_json::Value::Object(all))
+                    .map_err(|e| format!("{} does not read ({e})", path.display()))?
+            }
         };
-        if let Some(policy) = policy {
-            policy.apply(&mut mine, &all)?;
-        }
-        all.extend(mine);
-        let settings: Self = serde_json::from_value(serde_json::Value::Object(all))
-            .map_err(|e| format!("{} does not read ({e})", path.display()))?;
         settings.overs_read()?;
         Ok(settings)
     }
@@ -1817,11 +1816,8 @@ mod tests {
     }
 
     #[test]
-    fn what_a_project_closed_is_kept_by_its_folder_and_nothing_else_is_read() {
-        let read: Prefs =
-            serde_json::from_str(r#"{"closed": {"changes": {"/p/wt": "00ff"}, "publish": true}}"#)
-                .unwrap();
-        assert_eq!(read.closed.changes[Path::new("/p/wt")], "00ff");
+    fn what_a_project_closed_is_kept_and_nothing_else_is_read() {
+        let read: Prefs = serde_json::from_str(r#"{"closed": {"publish": true}}"#).unwrap();
         assert!(read.closed.publish);
         let none = serde_json::to_string(&Prefs::default()).unwrap();
         assert!(!none.contains("closed"));

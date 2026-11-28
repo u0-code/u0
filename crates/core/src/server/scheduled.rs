@@ -453,32 +453,17 @@ impl Shared {
                     .idle(&agent, id, Duration::from_hours(1))
                     .await;
             }
+            let title = prompt
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .take(40)
+                .collect();
             let task = Task {
-                id: 0,
-                title: prompt
-                    .lines()
-                    .next()
-                    .unwrap_or_default()
-                    .chars()
-                    .take(40)
-                    .collect(),
-                prompt,
-                agent,
-                model: None,
-                mode: None,
-                project,
-                schedule: tasks::Schedule::Every(0),
-                paused: false,
                 same: session.is_some(),
-                worktree: false,
-                if_running: tasks::Overlap::Skip,
-                timeout_mins: None,
-                notify: true,
-                workflow: None,
                 session,
-                next: None,
-                last: None,
-                runs: 0,
+                ..Task::turn(agent, project, title, prompt)
             };
             let send = this.send.clone();
             let told = move |id: &SessionId| {
@@ -723,27 +708,12 @@ impl Shared {
         title: &str,
     ) -> Result<Meta, String> {
         let running = self.agent(agent_id).await?;
-        let task = Task {
-            id: 0,
-            title: title.to_owned(),
-            prompt: String::new(),
-            agent: agent_id.to_owned(),
-            model: None,
-            mode: None,
-            project: project.to_path_buf(),
-            schedule: tasks::Schedule::Every(0),
-            paused: false,
-            same: false,
-            worktree: false,
-            if_running: tasks::Overlap::Skip,
-            timeout_mins: None,
-            notify: true,
-            workflow: None,
-            session: None,
-            next: None,
-            last: None,
-            runs: 0,
-        };
+        let task = Task::turn(
+            agent_id.to_owned(),
+            project.to_path_buf(),
+            title.to_owned(),
+            String::new(),
+        );
         let meta = self.open(&running, &task).await?;
         (self.send)(Event::TaskTurn {
             meta: Box::new(meta.clone()),
@@ -858,25 +828,14 @@ fn was_of(now: &str) -> String {
 /// A turn said in the watching session `meta`, `id`, saying `said`.
 fn wake(meta: &Meta, id: SessionId, said: String) -> Task {
     Task {
-        id: 0,
-        title: meta.title.clone(),
-        prompt: said,
-        agent: meta.agent.clone(),
-        model: None,
-        mode: None,
-        project: meta.project.clone(),
-        schedule: tasks::Schedule::Every(0),
-        paused: false,
         same: true,
-        worktree: false,
-        if_running: tasks::Overlap::Skip,
-        timeout_mins: None,
-        notify: true,
-        workflow: None,
         session: Some(id),
-        next: None,
-        last: None,
-        runs: 0,
+        ..Task::turn(
+            meta.agent.clone(),
+            meta.project.clone(),
+            meta.title.clone(),
+            said,
+        )
     }
 }
 

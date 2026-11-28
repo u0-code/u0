@@ -69,10 +69,7 @@ pub(crate) fn door(home: &Path) -> Result<Door, String> {
 /// Write `door` in `home`, readable by you alone: whole, so that whoever
 /// reads it finds the door before or the door after, never part of one.
 pub(crate) fn open(home: &Path, door: &Door) -> std::io::Result<()> {
-    crate::whole::write(
-        &path(home),
-        &serde_json::to_vec(door).expect("the door serializes"),
-    )
+    crate::whole::write_json(&path(home), door)
 }
 
 /// Be the pipe of `u0 --mcp`: pass what is said on the standard input

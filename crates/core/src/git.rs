@@ -508,17 +508,7 @@ pub fn pr_worktree(dir: &Path, number: u64, under: &Path) -> Result<Worktree, St
     let name = repo
         .file_name()
         .map_or_else(|| "repo".to_owned(), |n| n.to_string_lossy().into_owned());
-    let path = (1..100)
-        .map(|n| {
-            let slug = if n == 1 {
-                format!("pr-{number}")
-            } else {
-                format!("pr-{number}-{n}")
-            };
-            under.join(&name).join(slug)
-        })
-        .find(|p| !p.exists())
-        .ok_or("no free name for a worktree")?;
+    let (path, _) = free(&format!("pr-{number}"), &under.join(name), "", |_| false)?;
     let at = path.to_string_lossy().into_owned();
     git(&repo, &["worktree", "add", "--detach", &at, "HEAD"], None)?;
     let branch = yours(&path, "gh", &["pr", "checkout", &number.to_string()])
@@ -1478,117 +1468,13 @@ pub fn read_pr(dir: &Path) -> Option<Pr> {
         ],
     )
     .ok()?;
-    let v: serde_json::Value = serde_json::from_str(&out).ok()?;
-    parse_pr(&v)
+    parse_pr(&out)
 }
 
-fn parse_pr(v: &serde_json::Value) -> Option<Pr> {
-    let raw_checks = v["statusCheckRollup"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    let count = |f: &dyn Fn(&str) -> bool| {
-        raw_checks
-            .iter()
-            .filter(|c| {
-                let word = c["conclusion"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| c["state"].as_str())
-                    .or_else(|| c["status"].as_str())
-                    .unwrap_or("");
-                f(&word.to_ascii_uppercase())
-            })
-            .count()
-    };
-    let checks = raw_checks
-        .iter()
-        .map(|c| {
-            let name = c["name"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .or_else(|| c["context"].as_str())
-                .unwrap_or_default()
-                .to_owned();
-            let state = c["conclusion"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .or_else(|| c["state"].as_str())
-                .or_else(|| c["status"].as_str())
-                .unwrap_or_default()
-                .to_lowercase();
-            let url = c["detailsUrl"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .or_else(|| c["targetUrl"].as_str())
-                .unwrap_or_default()
-                .to_owned();
-            let duration = crate::github::check_duration(
-                c["startedAt"].as_str().unwrap_or_default(),
-                c["completedAt"].as_str().unwrap_or_default(),
-            );
-            crate::github::Check {
-                name,
-                state,
-                url,
-                duration,
-            }
-        })
-        .collect();
-    let review_note = v["reviews"]
-        .as_array()
-        .and_then(|reviews| {
-            reviews
-                .iter()
-                .rev()
-                .find(|r| !r["body"].as_str().unwrap_or_default().trim().is_empty())
-        })
-        .map(|r| {
-            let who = r
-                .pointer("/author/login")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            let when = r["submittedAt"]
-                .as_str()
-                .and_then(|s| s.parse::<jiff::Timestamp>().ok())
-                .and_then(|ts| std::time::SystemTime::try_from(ts).ok())
-                .map(|at| crate::when::ago(at, std::time::SystemTime::now()))
-                .unwrap_or_default();
-            let body = r["body"].as_str().unwrap_or_default().trim().to_owned();
-            (who, when, body)
-        });
-    let merged_at = v["mergedAt"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    Some(Pr {
-        number: v["number"].as_u64()?,
-        title: v["title"].as_str().unwrap_or_default().to_owned(),
-        url: v["url"].as_str().unwrap_or_default().to_owned(),
-        state: v["state"].as_str().unwrap_or_default().to_lowercase(),
-        draft: v["isDraft"].as_bool().unwrap_or(false),
-        conflicts: v["mergeable"].as_str() == Some("CONFLICTING"),
-        behind: v["mergeStateStatus"].as_str() == Some("BEHIND"),
-        passed: count(&|w| matches!(w, "SUCCESS" | "NEUTRAL" | "SKIPPED")),
-        failed: count(&|w| {
-            matches!(
-                w,
-                "FAILURE" | "ERROR" | "CANCELLED" | "TIMED_OUT" | "ACTION_REQUIRED"
-            )
-        }),
-        going: count(&|w| matches!(w, "PENDING" | "QUEUED" | "IN_PROGRESS" | "EXPECTED" | "")),
-        review: v["reviewDecision"]
-            .as_str()
-            .unwrap_or_default()
-            .to_lowercase()
-            .replace('_', " "),
-        head: v["headRefName"].as_str().unwrap_or_default().to_owned(),
-        base: v["baseRefName"].as_str().unwrap_or_default().to_owned(),
-        checks,
-        review_note,
-        merged_at,
-    })
+fn parse_pr(json: &str) -> Option<Pr> {
+    serde_json::from_str::<crate::github::Raw>(json)
+        .ok()?
+        .into_pr()
 }
 
 /// Bring the pull request of the branch `dir` is on up to date with its
@@ -2361,7 +2247,9 @@ mod tests {
                 "submittedAt": "2026-11-27T10:02:00Z"
             }]
         });
-        let pr = parse_pr(&pr_json).unwrap();
+        let pr = parse_pr(&pr_json.to_string()).unwrap();
+        assert_eq!((pr.passed, pr.failed, pr.going), (0, 1, 0));
+        assert!(pr.checks[0].failed());
         assert_eq!(
             (pr.head.as_str(), pr.base.as_str()),
             ("feat/carbon", "main")

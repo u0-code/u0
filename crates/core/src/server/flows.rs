@@ -11,7 +11,7 @@ use crate::{
     acp,
     proto::Event,
     store::{self, Job},
-    tasks::{Schedule, Task},
+    tasks::Task,
     workflows::{self, Done, Run, Runs, State, Step, Workflow},
 };
 
@@ -402,25 +402,17 @@ impl Shared {
             None => None,
         };
         let task = Task {
-            id: 0,
-            title: format!("{} · {name}", flow.name),
-            prompt: run.fill(prompt),
-            agent: agent.clone(),
             model: model.clone(),
             mode: mode.clone(),
-            project,
-            schedule: Schedule::Every(0),
-            paused: false,
             same: session.is_some(),
             worktree: *worktree && run.worktree.is_none(),
-            if_running: crate::tasks::Overlap::Skip,
-            timeout_mins: None,
-            notify: true,
-            workflow: None,
             session,
-            next: None,
-            last: None,
-            runs: 0,
+            ..Task::turn(
+                agent.clone(),
+                project,
+                format!("{} · {name}", flow.name),
+                run.fill(prompt),
+            )
         };
         let (on, id) = (agent.clone(), run.id);
         let started = std::time::Instant::now();

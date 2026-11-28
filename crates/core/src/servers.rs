@@ -83,8 +83,7 @@ impl Servers {
         let _one = ONE_AT_A_TIME.lock().expect("servers");
         let mut servers = Self::load(home)?;
         change(&mut servers)?;
-        let text = serde_json::to_vec_pretty(&servers).expect("servers serialize");
-        whole::write(&home.join("servers.json"), &text).map_err(|e| e.to_string())
+        whole::write_json_pretty(&home.join("servers.json"), &servers).map_err(|e| e.to_string())
     }
 
     /// The servers the window holds beside this Mac's own: none until this

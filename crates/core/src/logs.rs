@@ -26,12 +26,14 @@ pub fn start(days: u16) {
     // A panic is logged, with where it came from, before the process goes:
     // one inside AppKit's callbacks aborts the app as it unwinds, and the
     // log is all that is left of it.
-    std::panic::set_hook(Box::new(|panic| {
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
         let thread = std::thread::current();
         tracing::error!(
             "thread '{}' {panic}\n{}",
             thread.name().unwrap_or("unnamed"),
             std::backtrace::Backtrace::force_capture()
         );
+        before(panic);
     }));
 }

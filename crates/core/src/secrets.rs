@@ -109,8 +109,7 @@ pub fn set_ref(home: &Path, mut entry: SecretRef, value: Option<&str>) -> Result
         None => all.refs.push(entry),
     }
     all.refs.sort_by(|a, b| a.name.cmp(&b.name));
-    let bytes = serde_json::to_vec_pretty(&all).expect("secret refs serialize");
-    crate::whole::write(&refs_path(home), &bytes).map_err(|e| e.to_string())
+    crate::whole::write_json_pretty(&refs_path(home), &all).map_err(|e| e.to_string())
 }
 
 /// Remove the secret reference `name` from `home` and delete any Keychain item for it.
@@ -118,8 +117,7 @@ pub fn drop_ref(home: &Path, name: &str) -> Result<(), String> {
     let _ = set(&ref_account(name), None);
     let mut all = crate::whole::read_json::<SecretRefs>(&refs_path(home))?;
     all.refs.retain(|r| r.name != name);
-    let bytes = serde_json::to_vec_pretty(&all).expect("secret refs serialize");
-    crate::whole::write(&refs_path(home), &bytes).map_err(|e| e.to_string())
+    crate::whole::write_json_pretty(&refs_path(home), &all).map_err(|e| e.to_string())
 }
 
 /// Inspect secret providers available on this machine without reading secret values.
