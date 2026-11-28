@@ -150,10 +150,40 @@ impl Desk {
                     }),
                 ],
             ),
+            group(crate::tr("Power"), vec![self.service(w)]),
             group(crate::tr("Processes"), vec![shown]),
             self.storage(w),
             group(crate::tr("Warnings and errors in the log"), log),
         ]
+    }
+
+    /// Whether u0 runs as a launchd agent from login (`u0 service`), so
+    /// its threads, tasks and devices go on with the window closed.
+    fn service(&self, w: &WeakEntity<Desk>) -> Item {
+        let on = self.pages.shared.as_ref().map(|s| s.service);
+        item(
+            w,
+            crate::tr("Background service"),
+            crate::tr("Runs u0 from login, so work goes on with the window closed."),
+            move |_, _, cx| {
+                super::srow::flip(
+                    "service",
+                    crate::tr("Background service"),
+                    on == Some(true),
+                    cx,
+                    move |this, _, _| {
+                        this.call(
+                            this.pages.on,
+                            crate::proto::Call::Share(crate::share::Share::Service(
+                                on != Some(true),
+                            )),
+                        );
+                    },
+                )
+                .disabled(on.is_none())
+                .into_any_element()
+            },
+        )
     }
 
     /// u0's processes as gpui-kit's tree: each with its CPU and memory,

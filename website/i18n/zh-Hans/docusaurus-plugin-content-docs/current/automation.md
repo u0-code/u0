@@ -5,7 +5,7 @@ description: 按计划或由 Webhook 运行提示，并把智能体、命令和�
 
 # 计划任务、工作流与 Webhook
 
-任务和工作流由 u0 的服务器运行，而不是窗口。只要服务器在运行，窗口关闭后它们也会继续运行：应用打开时服务器在应用中运行，或者通过 `u0 service install`（见 [CLI](reference/cli.md#the-launchd-service)）或 `u0-server` 一直运行。
+任务和工作流由 u0 的服务器运行，而不是窗口。只要服务器在运行，窗口关闭后它们也会继续运行：应用打开时服务器在应用中运行，或者通过 `u0 service install`（见 [CLI](reference/cli.md#the-launchd-service)；**设置 › 维护与诊断 › 电源 › 后台服务** 效果相同）或 `u0-server` 一直运行。
 
 ## 计划任务 {#scheduled-tasks}
 

@@ -2062,6 +2062,8 @@ impl Desk {
             crate::pages::Tab::Usage => self.read_used(),
             crate::pages::Tab::Diagnostics => {
                 self.diagnose(on);
+                // Whether its background service is installed.
+                self.call(on, Call::Share(crate::share::Share::Look));
                 // What u0 keeps, measured afresh on the server shown: what
                 // another one kept is not shown meanwhile.
                 self.pages.sizes = crate::tidy::StorageReport::default();

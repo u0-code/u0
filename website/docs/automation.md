@@ -8,7 +8,9 @@ description: Run prompts on a schedule or from a webhook, and chain agents, comm
 u0's server runs tasks and workflows, not the window. They keep running
 while the window is closed, as long as the server runs: in the app while
 it is open, or all the time with `u0 service install` (see
-[CLI](reference/cli.md#the-launchd-service)) or `u0-server`.
+[CLI](reference/cli.md#the-launchd-service); **Settings › Maintenance &
+diagnostics › Power › Background service** does the same) or
+`u0-server`.
 
 ## Scheduled tasks
 
