@@ -773,17 +773,22 @@ pub(crate) struct Dragged {
 
 impl gpui::Render for Dragged {
     fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px(px(10.))
-            .py(px(5.))
-            .bg(theme::panel())
-            .border_1()
-            .border_color(theme::border2())
-            .shadow_md()
-            .text_size(px(crate::style::LABEL))
-            .text_color(theme::text())
-            .child(self.title.clone())
+        dragged_label(self.title.clone())
     }
+}
+
+/// What follows the pointer while a row is dragged: its name.
+pub(crate) fn dragged_label(name: SharedString) -> gpui::Div {
+    div()
+        .px(px(10.))
+        .py(px(5.))
+        .bg(theme::panel())
+        .border_1()
+        .border_color(theme::border2())
+        .shadow_md()
+        .text_size(px(crate::style::LABEL))
+        .text_color(theme::text())
+        .child(name)
 }
 
 /// What an agent said, as a line of plain words for a hover tooltip: prose

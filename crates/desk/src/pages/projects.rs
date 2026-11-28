@@ -8,6 +8,8 @@ use gpui::component::{
     input::Input,
     menu::{DropdownMenu as _, PopupMenuItem},
 };
+use std::path::{Path, PathBuf};
+
 use gpui::{AnyElement, Context, Div, SharedString, WeakEntity, Window, div, prelude::*, px};
 
 use super::srow::{Group, Item, Page, group, item, whole};
@@ -100,7 +102,9 @@ impl Desk {
             .group(group(crate::tr("New projects"), adding))
     }
 
-    /// The projects, each a row that opens its page.
+    /// The projects, each a row that opens its page, with its threads
+    /// counted; dragged onto another, it goes before it, in the order the
+    /// sidebar keeps by hand.
     fn project_list(&self, faces: &Faces, cx: &mut Context<Self>) -> Div {
         let on = self.pages.on;
         let mut folders: Vec<Place> = (self.edited().folders.iter())
@@ -115,8 +119,29 @@ impl Desk {
                 let prefs = self.prefs(&folder);
                 let open = folder.clone();
                 let icon = self.icon_of(&folder);
+                let threads = (self.sessions.all.iter())
+                    .filter(|s| s.parent.is_none() && Place::project_of(s) == folder)
+                    .count();
+                let threads = crate::tr_with(
+                    if threads == 1 {
+                        "%{sessions} thread"
+                    } else {
+                        "%{sessions} threads"
+                    },
+                    &[("sessions", &threads)],
+                );
+                let dragged = Moved {
+                    folder: folder.folder.clone(),
+                    name: self.project_name(&folder).into(),
+                };
+                let onto = folder.folder.clone();
                 div()
                     .id(SharedString::from(format!("project-{n}")))
+                    .on_drag(dragged, |d, _, _, cx| cx.new(|_| d.clone()))
+                    .drag_over::<Moved>(|st, _, _, _| st.bg(theme::row_hover()))
+                    .on_drop(cx.listener(move |this, d: &Moved, _, cx| {
+                        this.move_project(&d.folder, &onto, cx);
+                    }))
                     .flex()
                     .items_center()
                     .gap(px(12.))
@@ -135,7 +160,10 @@ impl Desk {
                                 ui::text(faces, self.project_name(&folder))
                                     .text_size(px(crate::style::LABEL)),
                             )
-                            .child(ui::fine(faces, Desk::shown(&folder.folder))),
+                            .child(ui::fine(
+                                faces,
+                                format!("{} · {threads}", Desk::shown(&folder.folder)),
+                            )),
                     )
                     .when(prefs.pinned, |d| {
                         d.child(ui::fine(faces, crate::tr("Pinned")))
@@ -149,6 +177,22 @@ impl Desk {
                         cx.notify();
                     }))
             }))
+    }
+
+    /// Put the project `folder` before `onto` among the server's
+    /// projects, the order they keep by hand.
+    fn move_project(&mut self, folder: &Path, onto: &Path, cx: &mut Context<Self>) {
+        let folders = &mut self.edited_mut().folders;
+        let (Some(from), Some(to)) = (
+            folders.iter().position(|f| f == folder),
+            folders.iter().position(|f| f == onto),
+        ) else {
+            return;
+        };
+        let moved = folders.remove(from);
+        folders.insert(to, moved);
+        self.save_edited();
+        cx.notify();
     }
 
     /// One project's page.
@@ -304,6 +348,7 @@ impl Desk {
         Page::new(self.project_name(folder))
             .description(Desk::shown(&folder.folder))
             .group(Group::new().item(back).items(rows))
+            .groups(self.repositories(w, folder))
             .group(group(crate::tr("Checkouts"), self.checkouts(w, folder)))
             .group(group(crate::tr("Danger zone"), vec![danger]))
     }
@@ -374,6 +419,34 @@ impl Desk {
                 menu
             })
             .into_any_element()
+    }
+
+    /// The repositories the project's folder holds, as it was found to:
+    /// itself, or each inside it. None for a folder of none.
+    fn repositories(&self, w: &WeakEntity<Desk>, folder: &Place) -> Option<Group> {
+        let held = self.held.get(folder)?;
+        let rows: Vec<Item> = if held.repo {
+            vec![item(
+                w,
+                crate::tr("The folder itself"),
+                crate::tr("One repository."),
+                |_, _, _| div().into_any_element(),
+            )]
+        } else {
+            (held.repos.iter())
+                .map(|r| {
+                    let shown = r.strip_prefix(&folder.folder).unwrap_or(r);
+                    item(w, shown.display().to_string(), "", |_, _, _| {
+                        div().into_any_element()
+                    })
+                })
+                .collect()
+        };
+        (!rows.is_empty()).then(|| {
+            group(crate::tr("Repositories"), rows).description(crate::tr(
+                "Each has its own changes, commits and pull request in the Diff tab.",
+            ))
+        })
     }
 
     /// Where the project is checked out: its folder, and each of u0's
@@ -573,5 +646,18 @@ impl Desk {
         self.save_settings_on(folder.host);
         self.save_index();
         cx.notify();
+    }
+}
+
+/// A project being dragged in the list, to its place among the others.
+#[derive(Clone)]
+struct Moved {
+    folder: PathBuf,
+    name: SharedString,
+}
+
+impl gpui::Render for Moved {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        crate::sidebar::dragged_label(self.name.clone())
     }
 }

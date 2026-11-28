@@ -50,6 +50,11 @@ in a squash, submodules, branch names by kind of work, going on when a
 limit resets, and removing archived threads' worktrees). See `prefs` in
 [settings.json](reference/settings.md#projects).
 
+The list shows each project's threads by count; drag a project onto
+another to put it before it, the order the sidebar keeps with **General ›
+Sidebar › Project order** at **Manual**. A project's page lists the
+**Repositories** its folder holds.
+
 Removing a project leaves its folder, worktrees and files alone.
 
 ## Threads

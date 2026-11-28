@@ -66,7 +66,9 @@ impl Desk {
         match tab {
             Tab::General => {
                 let any_managed = [
+                    "project_order",
                     "sort",
+                    "working_section",
                     "notify",
                     "awake",
                     "editor",
@@ -98,10 +100,26 @@ impl Desk {
                 let groups = vec![
                     SGroup::new(
                         crate::tr("Sidebar"),
-                        vec![self.global_select_srow(
+                        vec![
+                        self.global_select_srow(
+                            "project_order",
+                            "Project order",
+                            "Manual keeps the order you drag in Projects.",
+                            [
+                                ("Manual", crate::settings::ProjectOrder::Manual),
+                                ("Activity", crate::settings::ProjectOrder::Activity),
+                                ("Name", crate::settings::ProjectOrder::Name),
+                            ],
+                            self.settings.project_order,
+                            defaults.project_order,
+                            |s, v| s.project_order = v,
+                            scoped,
+                            cx,
+                        ),
+                        self.global_select_srow(
                             "sort",
                             "Thread order",
-                            "For threads and projects alike; pinned ones stay on top.",
+                            "A project's threads; pinned ones stay on top.",
                             [
                                 ("Your last message", crate::settings::Sort::Used),
                                 ("Activity", crate::settings::Sort::Updated),
@@ -113,9 +131,21 @@ impl Desk {
                             |s, v| s.sort = v,
                             scoped,
                             cx,
-                        )],
+                        ),
+                        self.global_segmented_srow(
+                            "working_section",
+                            "Needs you",
+                            "Threads that wait on you, above the projects.",
+                            [("On top", true), ("In their project", false)],
+                            self.settings.working_section,
+                            defaults.working_section,
+                            |s, v| s.working_section = v,
+                            scoped,
+                            cx,
+                        ),
+                        ],
                     )
-                    .description(crate::tr("How threads are ordered.")),
+                    .description(crate::tr("How projects and threads are ordered.")),
                     SGroup::new(
                         crate::tr("Notifications"),
                         vec![

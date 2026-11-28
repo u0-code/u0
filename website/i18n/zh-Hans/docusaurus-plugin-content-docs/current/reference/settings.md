@@ -70,10 +70,10 @@ u0 把设置保存在其主目录（`~/.u0`，或 `U0_HOME`）中的 `settings.j
 | `keep_with_pr` | bool | `false` | 拥有未关闭拉取请求的线程永远不会被标为完成，无论闲置多久。 |
 | `snoozes` | 字符串列表 | `["1h", "tomorrow", "next week"]` | 优先提供的稍后提醒选项，每项的写法与你在 **自定义…** 中输入的一样。 |
 | `resume_at_reset` | bool | `true` | 因智能体用量限制而中止的一轮，会在限制重置时自动继续（前提是智能体说明了重置时间）。**通用 › 在后台**。 |
-| `sort` | `"used"`、`"updated"`、`"begun"`、`"name"` | `"used"` | 侧边栏如何排列线程和项目：按你的最后一条消息、按任何活动、按开始时间，或按名称。**通用 › 侧边栏 › 线程顺序**。 |
+| `sort` | `"used"`、`"updated"`、`"begun"`、`"name"` | `"used"` | 侧边栏如何排列项目内的线程：按你的最后一条消息、按任何活动、按开始时间，或按名称。**通用 › 侧边栏 › 线程顺序**。 |
 | `project_grouping` | `"by_project"`、`"by_machine"`、`"flat"` | `"by_project"` | 侧边栏如何对线程分组。 |
-| `project_order` | `"manual"`、`"activity"`、`"name"` | `"manual"` | 侧边栏如何排列项目。 |
-| `working_section` | bool | `true` | 将运行中或等待你的线程置顶显示。 |
+| `project_order` | `"manual"`、`"activity"`、`"name"` | `"manual"` | 侧边栏如何排列项目，置顶的在前：按你在 **项目** 中拖动的顺序（`folders` 的顺序）、按其线程的最近动态，或按名称。**通用 › 侧边栏 › 项目顺序**。 |
+| `working_section` | bool | `true` | 等待你的线程是显示在项目上方的 **需要你处理** 下，还是留在各自项目中。**通用 › 侧边栏 › 需要你处理**。 |
 | `two_line_projects` | bool | `false` | 在侧边栏项目名下显示当前分支。 |
 | `ask_worktree` | bool | `false` | 每次新建线程时询问是在本地检出还是新工作树中工作。 |
 | `default_agent` | 智能体 ID 或 `null` | `null` | 未指定智能体的项目中，新线程开始时使用的智能体（`null`：屏幕上线程的智能体）。**新线程 › 任何地方 › 智能体**。 |

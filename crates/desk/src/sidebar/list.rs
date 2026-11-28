@@ -38,7 +38,7 @@ use crate::{
     fonts::{Faces, Weighted as _},
     hub::{Host, Up},
     session::{Item, Session, State},
-    settings::{Icon as ProjectIcon, Sort},
+    settings::{Icon as ProjectIcon, ProjectOrder, Sort},
     store, theme, ui, when,
 };
 
@@ -250,6 +250,12 @@ impl Desk {
         }
     }
 
+    /// Whether the session `s` shows under Needs you, above the projects,
+    /// rather than in its own.
+    fn on_top(&self, s: &Session) -> bool {
+        self.settings.working_section && lists::needs_you_why(s).is_some()
+    }
+
     fn ordered_projects(&self) -> Vec<Place> {
         let mut folders: Vec<Place> = Vec::new();
         for p in self.projects() {
@@ -273,21 +279,22 @@ impl Desk {
                 (p, last)
             })
             .collect();
-        let named = self.settings.sort == Sort::Name;
-        projects.sort_by(|(a, at), (b, bt)| {
-            let when = |t: SystemTime| std::cmp::Reverse((!named).then_some(t));
+        // Pinned ones first on each server; then by hand (as its
+        // settings list them), by activity, or by name.
+        let order = self.settings.project_order;
+        projects.sort_by_cached_key(|(p, at)| {
+            let placed = (order == ProjectOrder::Manual).then(|| {
+                let folders = &self.settings_on(p.host).folders;
+                folders.iter().position(|f| *f == p.folder)
+            });
+            let when = (order == ProjectOrder::Activity).then_some(std::cmp::Reverse(*at));
             (
-                a.host,
-                !self.prefs(a).pinned,
-                when(*at),
-                self.project_name(a).to_lowercase(),
+                p.host,
+                !self.prefs(p).pinned,
+                placed,
+                when,
+                self.project_name(p).to_lowercase(),
             )
-                .cmp(&(
-                    b.host,
-                    !self.prefs(b).pinned,
-                    when(*bt),
-                    self.project_name(b).to_lowercase(),
-                ))
         });
         projects.into_iter().map(|(p, _)| p).collect()
     }
@@ -331,7 +338,7 @@ impl Desk {
                 s.meta.flags.pinned.is_none()
                     && s.meta.flags.settled.is_none()
                     && self.listed_now(s)
-                    && lists::needs_you_why(s).is_some()
+                    && self.on_top(s)
             })
             .filter(shown)
             .collect();
@@ -357,7 +364,7 @@ impl Desk {
                 let sessions: Vec<&Session> = self
                     .in_project(folder)
                     .into_iter()
-                    .filter(|s| lists::needs_you_why(s).is_none())
+                    .filter(|s| !self.on_top(s))
                     .filter(shown)
                     .collect();
                 let open = !self.closed.contains(folder);
@@ -518,7 +525,7 @@ impl Desk {
                     && s.meta.flags.settled.is_none()
                     && self.listed_now(s)
                     && self.matches_tags(s)
-                    && lists::needs_you_why(s).is_some()
+                    && self.on_top(s)
             })
             .filter(shown_project)
             .collect();
@@ -561,13 +568,10 @@ impl Desk {
             for folder in host_projects {
                 let all_active = self.in_project(folder);
                 let counts = folder_counts(&all_active);
-                let unfiltered_len = all_active
-                    .iter()
-                    .filter(|s| lists::needs_you_why(s).is_none())
-                    .count();
+                let unfiltered_len = all_active.iter().filter(|s| !self.on_top(s)).count();
                 let visible: Vec<&Session> = all_active
                     .into_iter()
-                    .filter(|s| lists::needs_you_why(s).is_none() && self.matches_tags(s))
+                    .filter(|s| !self.on_top(s) && self.matches_tags(s))
                     .collect();
                 let hidden_by_tag = unfiltered_len.saturating_sub(visible.len());
                 let open = !self.closed.contains(folder);

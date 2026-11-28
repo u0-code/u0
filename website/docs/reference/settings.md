@@ -80,10 +80,10 @@ Each entry of `prefs`:
 | `keep_with_pr` | bool | `false` | A thread with an open pull request is never done, however long it is left. |
 | `snoozes` | list of strings | `["1h", "tomorrow", "next week"]` | The snooze choices offered first, each as you would type it in **Custom…**. |
 | `resume_at_reset` | bool | `true` | A turn an agent's usage limit stopped goes on by itself when the limit resets, where the agent says when. **General › In the background**. |
-| `sort` | `"used"`, `"updated"`, `"begun"`, `"name"` | `"used"` | How the sidebar orders threads and projects: by your last message, by any activity, by when it began, or by name. **General › Sidebar › Thread order**. |
+| `sort` | `"used"`, `"updated"`, `"begun"`, `"name"` | `"used"` | How the sidebar orders a project's threads: by your last message, by any activity, by when it began, or by name. **General › Sidebar › Thread order**. |
 | `project_grouping` | `"by_project"`, `"by_machine"`, `"flat"` | `"by_project"` | How threads are grouped in the sidebar. |
-| `project_order` | `"manual"`, `"activity"`, `"name"` | `"manual"` | How projects are ordered in the sidebar. |
-| `working_section` | bool | `true` | Keep threads that are running or need you at the top of the sidebar. |
+| `project_order` | `"manual"`, `"activity"`, `"name"` | `"manual"` | How the sidebar orders projects, pinned ones first: as you drag them in **Projects** (`folders`' order), by their threads' latest activity, or by name. **General › Sidebar › Project order**. |
+| `working_section` | bool | `true` | Whether threads that need you show under **Needs you** above the projects, rather than in their own. **General › Sidebar › Needs you**. |
 | `two_line_projects` | bool | `false` | Show the branch under each project name in the sidebar. |
 | `ask_worktree` | bool | `false` | Ask whether a new thread works locally or in a new worktree each time. |
 | `default_agent` | agent id or `null` | `null` | The agent a new thread begins with in a project that names none (`null`: that of the thread on screen). **New threads › Everywhere › Agent**. |
