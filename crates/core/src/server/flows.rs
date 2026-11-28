@@ -155,16 +155,43 @@ impl Shared {
         input: String,
         trigger: String,
     ) -> Result<u64, String> {
+        let settings = crate::settings::Settings::load(&self.home).0;
+        if !settings.workflows_enabled {
+            return Err("Workflows are turned off in Settings › Workflows.".into());
+        }
         workflows::find(&self.home, &workflow)?;
+        let now = store::secs(std::time::SystemTime::now());
         let mut id = 0;
+        let mut skipped = false;
         self.change_runs(|all| {
+            workflows::prune_skipped(&mut all.runs, settings.skipped_runs_days, now);
             id = all.runs.iter().map(|r| r.id).max().unwrap_or(0) + 1;
+            let active = trigger != "By hand"
+                && all.runs.iter().any(|r| {
+                    r.workflow == workflow && matches!(r.state, State::Going | State::Asking)
+                });
+            if active {
+                skipped = true;
+                all.runs.push(Run {
+                    id,
+                    workflow,
+                    input,
+                    trigger,
+                    began: now,
+                    ended: Some(now),
+                    state: State::Skipped,
+                    done: Vec::new(),
+                    turn: None,
+                    worktree: None,
+                });
+                return;
+            }
             all.runs.push(Run {
                 id,
                 workflow,
                 input,
                 trigger,
-                began: store::secs(std::time::SystemTime::now()),
+                began: now,
                 ended: None,
                 state: State::Going,
                 done: Vec::new(),
@@ -175,7 +202,9 @@ impl Shared {
         if id == 0 {
             return Err("The runs kept do not read".into());
         }
-        self.advance(id);
+        if !skipped {
+            self.advance(id);
+        }
         Ok(id)
     }
 
@@ -561,5 +590,61 @@ mod tests {
             choice: "Hold".into(),
         });
         until(&rx, |r| r.id == 2 && matches!(r.state, State::Stopped(_)));
+    }
+
+    #[test]
+    fn automated_run_skipped_when_busy_and_blocked_when_disabled() {
+        let home = tempfile::tempdir().unwrap();
+        let flows = workflows::folder(home.path());
+        std::fs::create_dir(&flows).unwrap();
+        std::fs::write(
+            flows.join("guard.json"),
+            serde_json::json!({
+                "project": home.path(),
+                "steps": [
+                    {"ask": {"name": "hold", "title": "Continue?", "choices": ["Stop"], "stop": ["Stop"]}}
+                ],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let (tx, rx) = mpsc::channel();
+        let server = Server::new(home.path().to_path_buf(), move |e| {
+            let _ = tx.send(e);
+        });
+        server.handle(Call::StartFlow {
+            workflow: "guard".into(),
+            input: String::new(),
+        });
+        until(&rx, |r| r.id == 1 && r.state == State::Asking);
+
+        // Automated trigger while run 1 is Asking records State::Skipped instead of starting.
+        let skipped_id = server
+            .shared
+            .start_flow_by("guard".into(), String::new(), "Task".into())
+            .unwrap();
+        assert_eq!(skipped_id, 2);
+        Server::settle();
+        let kept = workflows::load_runs(home.path()).unwrap().runs;
+        assert!(kept.iter().any(|r| r.id == 2 && r.state == State::Skipped));
+
+        // Disabling workflows blocks new runs cleanly.
+        let set = crate::settings::Settings {
+            workflows_enabled: false,
+            ..Default::default()
+        };
+        set.save(home.path());
+        Server::settle();
+        let err = server
+            .shared
+            .start_flow("guard".into(), String::new())
+            .unwrap_err();
+        assert!(err.contains("Settings › Workflows"));
+
+        server.handle(Call::AnswerFlow {
+            run: 1,
+            choice: "Stop".into(),
+        });
+        until(&rx, |r| r.id == 1 && matches!(r.state, State::Stopped(_)));
     }
 }

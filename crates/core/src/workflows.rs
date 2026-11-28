@@ -148,6 +148,8 @@ pub enum State {
     /// Ended early by a choice of yours.
     Stopped(String),
     Cancelled,
+    /// Skipped because an earlier run of this workflow was still going.
+    Skipped,
 }
 
 /// A step done, and what came of it.
@@ -227,9 +229,20 @@ impl Run {
     pub fn over(&self) -> bool {
         matches!(
             self.state,
-            State::Done | State::Stopped(_) | State::Cancelled
+            State::Done | State::Stopped(_) | State::Cancelled | State::Skipped
         )
     }
+}
+
+/// Drop `State::Skipped` runs older than `keep_days` relative to `now`.
+pub fn prune_skipped(runs: &mut Vec<Run>, keep_days: u32, now: u64) {
+    let keep_secs = u64::from(keep_days).saturating_mul(86_400);
+    runs.retain(|r| {
+        if r.state != State::Skipped {
+            return true;
+        }
+        keep_days > 0 && now.saturating_sub(r.began) < keep_secs
+    });
 }
 
 pub fn folder(home: &Path) -> PathBuf {
@@ -588,5 +601,30 @@ mod tests {
         assert_eq!(find(home.path(), "release").unwrap(), flow);
         remove(home.path(), "release").unwrap();
         assert!(find(home.path(), "release").is_err());
+    }
+
+    #[test]
+    fn old_skipped_runs_are_pruned_beyond_keep_days() {
+        let now = 30 * 86_400;
+        let run = |id, began, state| Run {
+            id,
+            workflow: "w".into(),
+            input: String::new(),
+            trigger: "Schedule".into(),
+            began,
+            ended: Some(began),
+            state,
+            done: Vec::new(),
+            turn: None,
+            worktree: None,
+        };
+        let mut runs = vec![
+            run(1, now - 8 * 86_400, State::Skipped),
+            run(2, now - 2 * 86_400, State::Skipped),
+            run(3, now - 20 * 86_400, State::Done),
+        ];
+        prune_skipped(&mut runs, 7, now);
+        let kept: Vec<u64> = runs.iter().map(|r| r.id).collect();
+        assert_eq!(kept, vec![2, 3]);
     }
 }

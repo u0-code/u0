@@ -138,13 +138,6 @@ pub enum Popup {
     Details,
     /// What can be done with the pull request or issue read.
     ForgeActions,
-    /// A scheduled task's menu, by its id.
-    Task(u64),
-    /// The agent and model of the task being written.
-    TaskAgent,
-    /// The project of the task being written.
-    TaskProject,
-    TaskFlow,
 }
 
 /// Which side columns show; whether the sidebar does is a setting

@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use gpui::component::{input::InputState, scroll::ScrollableElement as _};
 use gpui::{
-    AnyElement, App, BoxShadow, Context, ElementId, Entity, InteractiveElement as _, IntoElement,
+    AnyElement, App, BoxShadow, ElementId, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
     Window, div, point, prelude::FluentBuilder as _, px,
 };
@@ -30,7 +30,7 @@ use u0ui::{
     tokens::ColorRole,
 };
 
-use crate::{desk::Desk, fonts::Faces, theme, ui};
+use crate::{fonts::Faces, theme, ui};
 
 type ResetHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -41,12 +41,13 @@ type ResetHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 /// in words with their icon, never by colour or a bare dot alone.
 #[allow(
     clippy::struct_excessive_bools,
-    reason = "each flag is an independent SRow layout/state flag: overridden, modified, managed, unreadable, disabled, stacked"
+    reason = "each flag is an independent SRow layout/state flag: overridden, modified, managed, unreadable, disabled"
 )]
 #[derive(IntoElement)]
 pub struct SRow {
     id: ElementId,
     title: SharedString,
+    badge: Option<SharedString>,
     desc: SharedString,
     keywords: Vec<SharedString>,
     control: Option<AnyElement>,
@@ -60,7 +61,6 @@ pub struct SRow {
     error: Option<SharedString>,
     unreadable: bool,
     disabled: bool,
-    stacked: bool,
     on_reset: Option<ResetHandler>,
 }
 
@@ -70,6 +70,7 @@ impl SRow {
         Self {
             id: id.into(),
             title: title.into(),
+            badge: None,
             desc: SharedString::default(),
             keywords: Vec::new(),
             control: None,
@@ -83,7 +84,6 @@ impl SRow {
             error: None,
             unreadable: false,
             disabled: false,
-            stacked: false,
             on_reset: None,
         }
     }
@@ -94,16 +94,15 @@ impl SRow {
         self
     }
 
-    /// Extra words the settings search finds this row by.
-    pub fn keywords(mut self, words: impl IntoIterator<Item = impl Into<SharedString>>) -> Self {
-        self.keywords.extend(words.into_iter().map(Into::into));
+    /// Optional badge placed right after the title (e.g. `"Preview"`).
+    pub fn badge(mut self, badge: impl Into<SharedString>) -> Self {
+        self.badge = Some(badge.into());
         self
     }
 
-    /// Place the control full-width below the title and description rather
-    /// than on the right rail (multi-line fields, schedule editors).
-    pub fn stacked(mut self) -> Self {
-        self.stacked = true;
+    /// Extra words the settings search finds this row by.
+    pub fn keywords(mut self, words: impl IntoIterator<Item = impl Into<SharedString>>) -> Self {
+        self.keywords.extend(words.into_iter().map(Into::into));
         self
     }
 
@@ -306,6 +305,13 @@ impl RenderOnce for SRow {
                 .line_height(px(20.))
                 .text_color(theme::text()),
         );
+        if let Some(badge) = self.badge {
+            title_row = title_row.child(
+                Badge::new(badge)
+                    .variant(BadgeVariant::Purple)
+                    .size(BadgeSize::Sm),
+            );
+        }
         if self.overridden {
             title_row = title_row.child(
                 Badge::new(crate::tr("Overridden"))
@@ -439,7 +445,8 @@ impl RenderOnce for SRow {
         let text_col = div()
             .flex()
             .flex_col()
-            .when(!self.stacked, |d| d.flex_1().min_w(px(0.)))
+            .flex_1()
+            .min_w(px(0.))
             .gap(px(4.))
             .child(title_row)
             .when(!self.desc.is_empty(), |d| {
@@ -458,8 +465,7 @@ impl RenderOnce for SRow {
         let right_ctl = div()
             .relative()
             .flex()
-            .when(!self.stacked, gpui::Styled::flex_none)
-            .when(self.stacked, gpui::Styled::w_full)
+            .flex_none()
             .items_center()
             .gap(px(12.))
             .children(self.managed_state.map(|state| {
@@ -477,10 +483,9 @@ impl RenderOnce for SRow {
         div()
             .id(id)
             .flex()
-            .when(self.stacked, |d| d.flex_col().gap(px(10.)))
-            .when(!self.stacked, |d| {
-                d.items_center().gap(px(32.)).min_h(px(64.))
-            })
+            .items_center()
+            .gap(px(32.))
+            .min_h(px(64.))
             .w_full()
             .py(px(16.))
             .px(px(20.))
@@ -498,8 +503,7 @@ impl RenderOnce for SRow {
     }
 }
 
-/// Carbon's `Switch` (`sm` 32×16), named `label` for a screen reader: an
-/// `SRow`'s, and `flip`'s.
+/// Carbon's `Switch` (`sm` 32×16), named `label` for a screen reader.
 fn switch(id: impl Into<ElementId>, label: impl Into<SharedString>, checked: bool) -> Switch {
     Switch::new(id)
         .label(label)
@@ -522,21 +526,6 @@ pub fn button(
             ui::Weight::Secondary => ButtonVariant::Tertiary,
             ui::Weight::Quiet => ButtonVariant::Ghost,
         })
-}
-
-/// Carbon's `Switch` (`sm`), named `label` for a screen reader, that
-/// calls `flipped` on the desk as it is flipped.
-pub fn flip(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    checked: bool,
-    cx: &Context<Desk>,
-    flipped: impl Fn(&mut Desk, &mut Window, &mut Context<Desk>) + 'static,
-) -> Switch {
-    let desk = cx.entity().downgrade();
-    switch(id, label, checked).on_checked_change(move |_, window, cx| {
-        let _ = desk.update(cx, |d, cx| flipped(d, window, cx));
-    })
 }
 
 /// Carbon's `ContentSwitcher` (`ToggleGroup`, `sm` 32px) for a few

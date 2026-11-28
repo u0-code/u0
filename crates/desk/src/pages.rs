@@ -3,6 +3,7 @@
 //! to and set up.
 
 mod agent;
+mod agents;
 mod begin;
 mod browser;
 mod devices;
@@ -32,6 +33,7 @@ mod threads;
 mod updates;
 mod usage;
 mod voice;
+mod workflows_tab;
 mod worktrees;
 mod writing;
 
@@ -182,6 +184,24 @@ pub struct Pages {
     pub(super) telemetry_reset_alert: bool,
     /// Focus handle on General › Confirmations for the managed alert jump button.
     pub(super) confirmations_focus: gpui::FocusHandle,
+    /// Expand the ACP registry list in Settings › Agents beyond the first 7 rows.
+    pub(super) show_all_agents: bool,
+    /// Inline custom ACP command form in Settings › Agents.
+    pub(super) show_add_custom_agent: bool,
+    pub(super) custom_agent_name: Entity<InputState>,
+    pub(super) custom_agent_cmd: Entity<InputState>,
+    /// Inline "Add instance" picker in Settings › Agents.
+    pub(super) show_add_instance: bool,
+    /// Collapse the new-account input in Settings › Agent behind "Add an account".
+    pub(super) agent_show_add_account: bool,
+    /// Account id currently awaiting sign-in confirmation in Settings › Agent.
+    pub(super) agent_signing_in: Option<String>,
+    /// Inline editor toggle for `writer.guides` in Settings › Writing.
+    pub(super) writing_guides_open: bool,
+    /// Selected run filter in Settings › Workflows (`0 = Need you`, `1 = Going`, `2 = All`).
+    pub(super) workflows_run_filter: u8,
+    /// Expanded run ids in Settings › Workflows.
+    pub(super) workflows_expanded: std::collections::HashSet<u64>,
 }
 
 impl Pages {
@@ -370,6 +390,16 @@ impl Pages {
             telemetry_preview_open: false,
             telemetry_reset_alert: false,
             confirmations_focus: cx.focus_handle(),
+            show_all_agents: false,
+            show_add_custom_agent: false,
+            custom_agent_name: field("My agent", window, cx),
+            custom_agent_cmd: field("/usr/local/bin/my-agent --acp", window, cx),
+            show_add_instance: false,
+            agent_show_add_account: false,
+            agent_signing_in: None,
+            writing_guides_open: false,
+            workflows_run_filter: 2,
+            workflows_expanded: std::collections::HashSet::new(),
             pair_link: field("u0://pair?host=…", window, cx),
             pairing: false,
             grant: crate::access::Grant::default(),

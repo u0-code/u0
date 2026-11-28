@@ -6,14 +6,13 @@
 
 use std::time::SystemTime;
 
-use gpui::component::{Sizable as _, kbd::Kbd, scroll::ScrollableElement as _};
+use gpui::component::scroll::ScrollableElement as _;
 use gpui::{
     AnyElement, Context, Div, Pixels, SharedString, Window, div, linear_color_stop,
     linear_gradient, prelude::*, px,
 };
 use u0ui::{
     components::{
-        alert::{AlertAction, AlertVariant},
         badge::{Badge, BadgeSize},
         button::{Button as CarbonButton, ButtonSize, ButtonVariant},
         empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle},
@@ -21,7 +20,6 @@ use u0ui::{
         input_group::{AddonAlign, InputGroup, InputGroupAddon, InputGroupInput},
         list_box::ListItem,
         select::{Select, SelectType},
-        spinner::{Spinner, SpinnerSize},
     },
     icons::{CarbonIcon, Icon as CarbonGlyph},
     t3::workspace::settings::SettingsBadgeTone,
@@ -35,7 +33,6 @@ use crate::{
     desk::Desk,
     fonts::Faces,
     hub::{Auth, Host, Stage, Up},
-    registry::Way,
     theme,
     ui::{self, Weight},
     when,
@@ -905,7 +902,7 @@ impl Desk {
                 )
                 .into_any_element()
         } else if let Some(id) = agent {
-            self.agent_tab(&query, &faces, self.pages.on, &id, cx)
+            self.agent_tab(&query, &faces, self.pages.on, &id, window, cx)
         } else {
             self.carbon_tab(self.pages.tab, &query, &faces, window, cx)
         };
@@ -1348,332 +1345,6 @@ impl Desk {
                 this.open_agent(host, &id, window, cx);
             }))
             .into_any_element()
-    }
-
-    /// The agents of the registry: switched on and off, installed.
-    pub(super) fn agents_tab(
-        &self,
-        query: &str,
-        faces: &Faces,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let search = self
-            .pages
-            .agent_search
-            .read(cx)
-            .value()
-            .trim()
-            .to_lowercase();
-        let mut agents: Vec<_> = self
-            .registry
-            .agents
-            .iter()
-            .filter(|e| self.edited().enabled.contains(&e.id) || !matches!(e.way(), Way::None))
-            .filter(|e| {
-                search.is_empty()
-                    || e.name.to_lowercase().contains(&search)
-                    || e.id.to_lowercase().contains(&search)
-            })
-            .collect();
-        let host = self.pages.on;
-        agents.sort_by_key(|e| {
-            let installed = self
-                .here_on(host, &e.id)
-                .is_some_and(|here| here.missing.is_none());
-            (
-                !installed,
-                self.edited()
-                    .enabled
-                    .iter()
-                    .position(|id| id == &e.id)
-                    .unwrap_or(usize::MAX),
-                e.name.to_lowercase(),
-            )
-        });
-        let mut head: Vec<(SharedString, AnyElement)> = Vec::new();
-        if let Some(first) = self.slots_on(host).next() {
-            let id = first.entry.id.clone();
-            head.push(
-                SRow::new("agents-default-row", crate::tr("Default for new threads"))
-                    .description(crate::tr("The first agent switched on."))
-                    .control(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(ui::mark(faces, &self.mark_of(&id), 14.))
-                            .child(
-                                ui::text(faces, self.name_of(&id))
-                                    .text_size(px(crate::style::CAPTION))
-                                    .text_color(theme::text2()),
-                            )
-                            .children(
-                                crate::keys::keys_of(cx, "new_session")
-                                    .into_iter()
-                                    .map(Kbd::new),
-                            ),
-                    )
-                    .into_search_row(),
-            );
-        }
-        if let Some(trouble) = self.registry_trouble.clone() {
-            let empty_reg = self.registry.agents.is_empty();
-            let shown = if empty_reg {
-                Empty::new()
-                    .child(
-                        EmptyHeader::new()
-                            .child(EmptyTitle::new(crate::tr("Registry not read yet")))
-                            .child(EmptyDescription::new(trouble)),
-                    )
-                    .child(
-                        EmptyContent::new().child(
-                            CarbonButton::new(
-                                "empty-refresh-registry",
-                                crate::tr("Read the registry again"),
-                            )
-                            .variant(ButtonVariant::Secondary)
-                            .size(ButtonSize::Sm)
-                            .icon(CarbonIcon::Renew)
-                            .on_click(cx.listener(|this, _, _, cx| this.refresh_registry(cx))),
-                        ),
-                    )
-                    .into_any_element()
-            } else {
-                let desk = cx.entity();
-                let again = AlertAction::new(crate::tr("Read the registry again"))
-                    .on_click(move |_, cx| desk.update(cx, Self::refresh_registry));
-                crate::desk::banners::banner(
-                    "registry-trouble",
-                    AlertVariant::Error,
-                    crate::tr("Registry not read yet"),
-                    trouble,
-                    None,
-                    Some(again),
-                )
-            };
-            head.push(whole_row("registry-trouble-row", "", shown));
-        }
-        if self.registry.agents.is_empty() && self.registry_trouble.is_none() {
-            head.push(whole_row(
-                "registry-reading-row",
-                "",
-                Spinner::new("registry-reading")
-                    .size(SpinnerSize::Inline)
-                    .description(crate::tr("Reading the registry…")),
-            ));
-        }
-        for slot in self.slots_on(host) {
-            if let crate::hub::Stage::Missing(m @ crate::registry::Missing::Runner(_)) = &slot.stage
-            {
-                let (agent_id, name) = (slot.entry.id.clone(), self.name_of(&slot.entry.id));
-                let body = m.say(&name);
-                let desk = cx.entity();
-                let id = agent_id.clone();
-                let again = AlertAction::new(crate::tr("Try again")).on_click(move |_, cx| {
-                    let id = id.clone();
-                    desk.update(cx, |this, cx| this.recheck(host, &id, cx));
-                });
-                head.push(whole_row(
-                    SharedString::from(format!("missing-runner-row-{agent_id}")),
-                    "",
-                    crate::desk::banners::banner(
-                        SharedString::from(format!("missing-runner-{agent_id}")),
-                        AlertVariant::Error,
-                        crate::tr_with("%{name} cannot start yet", &[("name", &name)]),
-                        body,
-                        None,
-                        Some(again),
-                    ),
-                ));
-            }
-        }
-        let acts = self.settings_on(host).outside_acts;
-        let desk_acts = cx.entity();
-        head.push(
-            SRow::new("outside-acts-row", crate::tr("Agents outside u0 may act"))
-                .description(crate::tr(
-                    "Off, they only read. On, they may write or stop a turn, asking you first.",
-                ))
-                .switch(acts, move |on, _, cx| {
-                    desk_acts.update(cx, |this, cx| {
-                        this.settings_on_mut(host).outside_acts = on;
-                        this.save_settings_on(host);
-                        cx.notify();
-                    });
-                })
-                .into_search_row(),
-        );
-        head.push(
-            SRow::new("new-tools-key-row", crate::tr("Key for agents outside u0"))
-                .description(crate::tr(
-                    "The key survives restarts; a new key revokes the old one.",
-                ))
-                .control(
-                    gpui::component::button::Button::new("new-tools-key")
-                        .small()
-                        .label(crate::tr("New key"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.call(host, crate::proto::Call::NewToolsKey);
-                            cx.notify();
-                        })),
-                )
-                .into_search_row(),
-        );
-        head.push(whole_row(
-            "agent-search-row",
-            "search",
-            InputGroup::new("agent-search")
-                .layer(LayerLevel::Two)
-                .addon(
-                    InputGroupAddon::new().child(
-                        CarbonGlyph::carbon(CarbonIcon::Search)
-                            .size_length(px(16.))
-                            .color(theme::role(ColorRole::IconSecondary)),
-                    ),
-                )
-                .input(
-                    InputGroupInput::new(&self.pages.agent_search)
-                        .placeholder(crate::tr("Search the ACP registry")),
-                ),
-        ));
-        let rows: Vec<(SharedString, AnyElement)> = agents
-            .into_iter()
-            .map(|e| {
-                whole_row(
-                    SharedString::from(format!("agent-row-{}", e.id)),
-                    format!("{} {}", e.name, e.id),
-                    self.agent_row(faces, &e.id, cx),
-                )
-            })
-            .collect();
-        let read = self.registry_read.map_or_else(
-            || crate::tr("Registry not read yet"),
-            |t| match when::ago(t, SystemTime::now()).as_str() {
-                "now" => crate::tr("Registry checked just now"),
-                ago => crate::tr_with("Registry checked %{ago} ago", &[("ago", &ago)]),
-            },
-        );
-        let groups = vec![
-            SGroup::of("", head),
-            SGroup::of(crate::tr("Agents"), rows).description(crate::tr_with(
-                "u0 keeps its settings and the agents it installs in %{home}.",
-                &[("home", &Desk::shown(self.home_on(self.pages.on)))],
-            )),
-            SGroup::new(
-                "",
-                vec![
-                    SRow::new("registry-refresh-row", read).control(
-                        super::srow::button(
-                            "refresh",
-                            crate::tr("Read the registry again"),
-                            Weight::Secondary,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.refresh_registry(cx))),
-                    ),
-                ],
-            ),
-            SGroup::of(
-                crate::tr("Add u0 to an agent"),
-                vec![whole_row(
-                    "agents-mcp-row",
-                    "mcp tools",
-                    super::pairing::add_u0_to_agent_card("agents-mcp"),
-                )],
-            ),
-        ];
-        carbon_page(
-            "settings-agents",
-            Tab::Agents.title(),
-            crate::tr("Turn on the agents you use."),
-            self.carbon_settings_banner(Tab::Agents, cx),
-            groups,
-            query,
-            faces,
-        )
-    }
-
-    fn agent_row(&self, faces: &Faces, id: &str, cx: &mut Context<Self>) -> Div {
-        let Some(e) = self.registry.agents.iter().find(|e| e.id == id) else {
-            return div();
-        };
-        let host = self.pages.on;
-        let on = self.edited().enabled.contains(&e.id);
-        let here = self.here_on(host, &e.id).cloned().unwrap_or_default();
-        let installed = self.here_on(host, &e.id).is_some() && here.missing.is_none();
-        let name = self.name_of(&e.id);
-        let how = match e.way() {
-            Way::Archive => crate::tr("binary"),
-            Way::Runner { runner, .. } => runner.into(),
-            Way::None => crate::tr("unavailable"),
-        };
-        let version = here.installed.unwrap_or_else(|| e.version.clone());
-        let line = match (
-            installed,
-            on,
-            e.way(),
-            self.slot(host, &e.id).map(|s| &s.auth),
-        ) {
-            (true, true, _, Some(Auth::Ready)) => crate::tr_with(
-                "%{version} · %{how} · signed in",
-                &[("version", &version), ("how", &how)],
-            ),
-            (true, true, _, Some(Auth::Needed(_))) => crate::tr_with(
-                "%{version} · %{how} · needs sign-in",
-                &[("version", &version), ("how", &how)],
-            ),
-            (true, true, _, _) => format!("{version} · {how}").into(),
-            (true, false, Way::Archive, _) => {
-                crate::tr_with("%{version} installed · off", &[("version", &version)])
-            }
-            (true, false, _, _) => crate::tr_with("runs with %{how} · off", &[("how", &how)]),
-            (false, _, _, _) => crate::tr("not installed"),
-        };
-        let (id, page_id) = (e.id.clone(), e.id.clone());
-        let control = if installed || on {
-            super::srow::flip(
-                SharedString::from(format!("toggle-{id}")),
-                e.name.clone(),
-                on,
-                cx,
-                move |this, _, cx| this.toggle_agent(host, &id, cx),
-            )
-            .into_any_element()
-        } else {
-            super::srow::button(
-                SharedString::from(format!("get-{id}")),
-                crate::tr("Install"),
-                Weight::Secondary,
-            )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.open_agent(host, &id, window, cx);
-            }))
-            .into_any_element()
-        };
-        div()
-            .flex()
-            .items_center()
-            .gap(px(12.))
-            .w_full()
-            .child(div().when(!on, |d| d.opacity(0.45)).child(ui::mark(
-                faces,
-                &self.mark_of(&e.id),
-                24.,
-            )))
-            .child(
-                div()
-                    .id(SharedString::from(format!("aname-{page_id}")))
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .cursor_pointer()
-                    .child(ui::text(faces, name).weight(gpui::FontWeight::MEDIUM))
-                    .child(ui::fine(faces, line))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_agent(host, &page_id, window, cx);
-                    })),
-            )
-            .child(control)
     }
 
     pub(super) fn storage(&self, cx: &mut Context<Self>) -> SGroup {

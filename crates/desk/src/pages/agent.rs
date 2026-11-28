@@ -1,11 +1,17 @@
 //! An agent's page in the settings (`SetAgent` board): its head (its mark,
 //! its name and how it stands, where it comes from, what can be done to
-//! it), what wants you, then its instances, its variables, u0's tools, a
-//! command of yours and models of yours, each a Carbon `SettingsSection`
-//! in the settings' 720px column.
+//! it), what wants you, then its accounts (`Main` + secondary instances), its
+//! variables (`SecretField` + `Checkbox` + `CarbonInput`), u0's tools, a
+//! command of yours (`SRow` with red error border when failing) and models of
+//! yours.
 
-use gpui::component::{Sizable as _, progress::Progress, scroll::ScrollableElement as _};
-use gpui::{AnyElement, Context, Div, SharedString, div, prelude::*, px};
+use gpui::component::{
+    Sizable as _,
+    input::{InputEvent, InputState},
+    progress::Progress,
+    scroll::ScrollableElement as _,
+};
+use gpui::{AnyElement, Context, Div, SharedString, Window, div, prelude::*, px};
 use u0ui::{
     components::{
         alert::{AlertAction, AlertVariant},
@@ -19,12 +25,14 @@ use u0ui::{
     t3::workspace::settings::SettingsSection,
     theme::LayerLevel,
     tokens::ColorRole,
+    u0::primitives::{SecretField, SecretSource},
 };
 
 use crate::{
     desk::Desk,
     fonts::Faces,
     hub::{Auth, Host, Slot, Stage},
+    proto::Call,
     registry::{Missing, Way},
     session::State,
     theme, ui,
@@ -92,6 +100,25 @@ fn managed(faces: &Faces, key: &str) -> Option<Div> {
     })
 }
 
+/// Truncate long paths cleanly in the middle without emitting Markdown backticks.
+fn clean_cmd_preview(cmd: &str) -> String {
+    let trimmed = cmd.trim();
+    if trimmed.chars().count() <= 48 {
+        trimmed.to_owned()
+    } else {
+        let head: String = trimmed.chars().take(20).collect();
+        let tail: String = trimmed
+            .chars()
+            .rev()
+            .take(24)
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        format!("{head}…{tail}")
+    }
+}
+
 impl Desk {
     /// Whether what the settings key `key` holds can't be changed here: a
     /// policy locks it, the settings file did not read, or the server they
@@ -107,6 +134,7 @@ impl Desk {
         faces: &Faces,
         host: Host,
         id: &str,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let column = div()
@@ -124,8 +152,8 @@ impl Desk {
             Some(_) => column
                 .child(self.agent_head(faces, host, id, cx))
                 .children(self.agent_alerts(host, id, cx))
-                .child(self.agent_instances(faces, host, id, cx))
-                .child(self.agent_vars(faces, host, id, cx))
+                .child(self.agent_accounts(faces, host, id, cx))
+                .child(self.agent_vars(faces, host, id, window, cx))
                 .child(self.agent_tools(host, id, cx))
                 .child(self.agent_command(faces, host, id, cx))
                 .child(self.agent_models(faces, host, id, cx)),
@@ -134,16 +162,11 @@ impl Desk {
             "agent-page-{}-{id}-{}",
             host.0, self.pages.scroll_gen
         ));
-        let inner_scroll_id = SharedString::from(format!(
-            "agent-scroll-{}-{id}-{}",
-            host.0, self.pages.scroll_gen
-        ));
         div()
             .id(scroll_id)
             .flex_1()
             .min_h(px(0.))
             .overflow_y_scrollbar()
-            .id(inner_scroll_id)
             .pt(px(24.))
             .px(px(32.))
             .pb(px(48.))
@@ -186,7 +209,7 @@ impl Desk {
             Stage::Failed(_) => ("Stopped", BadgeVariant::Red),
             _ if !enabled => ("Off", BadgeVariant::Gray),
             _ if matches!(auth, Auth::Needed(_)) => ("Needs sign-in", BadgeVariant::WarmGray),
-            Stage::Running { .. } => ("Running", BadgeVariant::Green),
+            Stage::Running { .. } => ("Ready", BadgeVariant::Green),
             _ => ("Ready", BadgeVariant::Green),
         };
 
@@ -210,7 +233,6 @@ impl Desk {
         if let Some(cli) = self.here_on(host, id).and_then(|h| h.cli.clone()) {
             let version = (self.machine(host))
                 .and_then(|m| m.cli_versions.get(&cli))
-                // `2.1.326 (Claude Code)`: the number, its name is said already.
                 .and_then(|v| v.split_whitespace().next())
                 .unwrap_or_default()
                 .to_owned();
@@ -292,8 +314,6 @@ impl Desk {
                     button("start", crate::tr("New thread"), ButtonVariant::Tertiary)
                         .icon(CarbonIcon::Add)
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            // A project on the agent's own server; with none, a
-                            // scratch folder there.
                             let place = (this.chosen_project())
                                 .filter(|p| p.host == host)
                                 .or_else(|| {
@@ -345,7 +365,10 @@ impl Desk {
                     crate::tr("Sign in"),
                     ButtonVariant::Tertiary,
                 )
-                .on_click(cx.listener(move |this, _, _, cx| this.sign_in_agent(host, &a, cx))),
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.pages.agent_signing_in = Some(a.clone());
+                    this.sign_in_agent(host, &a, cx);
+                })),
             );
         } else if auth == Auth::Ready
             && !busy
@@ -359,14 +382,6 @@ impl Desk {
             acts = acts.child(
                 button("log-out", crate::tr("Log out"), ButtonVariant::Ghost)
                     .on_click(cx.listener(move |this, _, _, cx| this.log_out(host, &a, cx))),
-            );
-        }
-        if enabled {
-            let a = own(id);
-            acts = acts.child(
-                button("toggle", crate::tr("Turn off"), ButtonVariant::Ghost)
-                    .disabled(self.held("enabled"))
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_agent(host, &a, cx))),
             );
         }
         if installed.is_some() && !busy && !matches!(stage, Stage::Installing(_)) {
@@ -448,8 +463,9 @@ impl Desk {
         let name = self.name_of(id);
         let named = [("name", &name as &dyn std::fmt::Display)];
         let mut alerts = Vec::new();
+        let has_custom_cmd = self.settings_on(host).commands.contains_key(id);
         match self.stage_of(host, id) {
-            Some(Stage::Failed(why)) => alerts.push(
+            Some(Stage::Failed(why)) if !has_custom_cmd => alerts.push(
                 ui::alert("agent-failed", AlertVariant::Error)
                     .title(crate::tr_with("%{name} stopped", &named))
                     .words(why)
@@ -473,7 +489,39 @@ impl Desk {
                     ))
                     .action(
                         AlertAction::new(crate::tr("I've signed in")).on_click(move |_, cx| {
-                            desk.update(cx, |this, cx| this.recheck_auth(host, &a, cx));
+                            desk.update(cx, |this, cx| {
+                                this.pages.agent_signing_in = None;
+                                this.recheck_auth(host, &a, cx);
+                            });
+                        }),
+                    )
+                    .into_any_element(),
+            );
+        } else if let Some(acct_id) = &self.pages.agent_signing_in
+            && (acct_id == id
+                || crate::registry::instance(acct_id).0 == crate::registry::instance(id).0)
+        {
+            let acct_name = self.name_of(acct_id);
+            let a = acct_id.clone();
+            let desk = cx.entity();
+            alerts.push(
+                u0ui::components::alert::Alert::new("agent-signing-in")
+                    .variant(AlertVariant::Info)
+                    .full_width(true)
+                    .title(crate::tr_with(
+                        "Signing in to %{name}",
+                        &[("name", &acct_name)],
+                    ))
+                    .words(crate::tr(
+                        "Finish signing in using the terminal window, then confirm below.",
+                    ))
+                    .action(
+                        AlertAction::new(crate::tr("I've signed in")).on_click(move |_, cx| {
+                            let target = a.clone();
+                            desk.update(cx, |this, cx| {
+                                this.pages.agent_signing_in = None;
+                                this.recheck_auth(host, &target, cx);
+                            });
                         }),
                     )
                     .into_any_element(),
@@ -495,131 +543,237 @@ impl Desk {
         alerts
     }
 
-    /// The other instances of the agent `id`: each signs in apart, its
-    /// CLI's settings in a folder of its own; a line to add one. Nothing
-    /// where u0 does not know where its CLI keeps them.
-    fn agent_instances(
+    /// `Accounts` (`SetAgent.dc.html`): the primary `Main` row plus secondary
+    /// accounts (each signed in apart with its CLI's config dir) and a
+    /// collapsible `Add an account` control.
+    fn agent_accounts(
         &self,
         faces: &Faces,
         host: Host,
         id: &str,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> SettingsSection {
         let agent = crate::registry::instance(id).0.to_owned();
-        let Some(var) = crate::registry::known(&agent).and_then(|k| k.4) else {
-            return div().into_any_element();
-        };
+        let var = crate::registry::known(&agent).and_then(|k| k.4);
         let settings = self.settings_on(host);
         let held = self.held("enabled");
-        let mut section = SettingsSection::new(crate::tr("Instances")).description(crate::tr(
-            "A second copy of the agent, with its own sign-in and settings.",
+        let mut section = SettingsSection::new(crate::tr("Accounts")).description(crate::tr(
+            "Another account is the agent run again with its own sign-in and settings, side by side with this one. A thread begun in it stays with it.",
         ));
         if let Some(by) = managed(faces, "enabled") {
             section = section.action(by);
         }
-        for (n, account) in (settings.enabled.iter())
-            .filter(|e| crate::registry::instance(e).0 == agent && **e != agent)
-            .enumerate()
-        {
-            let auth = self.slot(host, account).map(|s| &s.auth);
-            let state = match auth {
-                Some(Auth::Ready) => Some(("Signed in", BadgeVariant::Green)),
-                Some(Auth::Needed(_)) => Some(("Needs sign-in", BadgeVariant::WarmGray)),
-                _ => None,
-            };
-            let folder = (settings.env.get(account))
-                .and_then(|env| env.get(var))
-                .cloned()
-                .flatten()
-                .unwrap_or_default();
-            let (sign, drop) = (account.clone(), account.clone());
-            section = section.child(
-                row(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(ui::mark(faces, &self.mark_of(account), 16.))
-                        .child(
-                            ui::text(faces, self.name_of(account))
-                                .text_size(px(crate::style::BODY)),
-                        )
-                        .children(state.map(|(word, tone)| {
-                            Badge::new(crate::tr(word))
-                                .variant(tone)
-                                .size(BadgeSize::Sm)
-                        })),
-                    Some(
-                        ui::one_line(ui::mono(
-                            faces,
-                            format!("{var} = {}", Desk::shown(std::path::Path::new(&folder))),
-                        ))
+
+        // Primary account (`Main`).
+        let main_slot = self.slot(host, &agent);
+        let main_auth = main_slot.map(|s| &s.auth);
+        let main_badge = match main_auth {
+            Some(Auth::Ready) => Some(("Signed in", BadgeVariant::Green)),
+            Some(Auth::Needed(_)) => Some(("Needs sign-in", BadgeVariant::WarmGray)),
+            _ => None,
+        };
+        let main_sub = match crate::registry::known(&agent).and_then(|k| k.5) {
+            Some((folder, _)) => {
+                crate::tr_with("its sign-in in ~/%{dir}", &[("dir", &folder)]).to_string()
+            }
+            None => self
+                .here_on(host, &agent)
+                .and_then(|h| h.cli.as_ref())
+                .map_or_else(
+                    || crate::tr("Primary account").to_string(),
+                    |p| crate::tr_with("CLI at %{path}", &[("path", &Desk::shown(p))]).to_string(),
+                ),
+        };
+        let can_logout_main = main_auth == Some(&Auth::Ready)
+            && main_slot
+                .filter(|s| s.running())
+                .and_then(Slot::caps)
+                .is_some_and(|c| c.auth.logout.is_some());
+        let a_main = agent.clone();
+        let a_main_out = agent.clone();
+        section = section.child(
+            row(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(ui::text(faces, crate::tr("Main")).text_size(px(crate::style::BODY)))
+                    .children(main_badge.map(|(word, tone)| {
+                        Badge::new(crate::tr(word))
+                            .variant(tone)
+                            .size(BadgeSize::Sm)
+                    })),
+                Some(
+                    ui::one_line(ui::text(faces, main_sub))
                         .text_size(px(crate::style::CAPTION))
                         .line_height(px(16.))
                         .text_color(theme::text2()),
+                ),
+            )
+            .when(matches!(main_auth, Some(Auth::Needed(_))), |r| {
+                r.child(
+                    button(
+                        "main-sign-in",
+                        crate::tr("Sign in"),
+                        ButtonVariant::Tertiary,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.pages.agent_signing_in = Some(a_main.clone());
+                        this.sign_in_agent(host, &a_main, cx);
+                    })),
+                )
+            })
+            .when(can_logout_main, |r| {
+                r.child(
+                    button("main-log-out", crate::tr("Log out"), ButtonVariant::Ghost).on_click(
+                        cx.listener(move |this, _, _, cx| this.log_out(host, &a_main_out, cx)),
                     ),
                 )
-                .when(matches!(auth, Some(Auth::Needed(_))), |r| {
-                    r.child(
-                        button(
-                            format!("sign-in-{n}"),
-                            crate::tr("Sign in"),
-                            ButtonVariant::Tertiary,
+            }),
+        );
+
+        // Secondary accounts (when the agent CLI supports a separate config dir var).
+        if let Some(var) = var {
+            for (n, account) in (settings.enabled.iter())
+                .filter(|e| crate::registry::instance(e).0 == agent && **e != agent)
+                .enumerate()
+            {
+                let auth = self.slot(host, account).map(|s| &s.auth);
+                let state = match auth {
+                    Some(Auth::Ready) => Some(("Signed in", BadgeVariant::Green)),
+                    Some(Auth::Needed(_)) => Some(("Needs sign-in", BadgeVariant::WarmGray)),
+                    _ => None,
+                };
+                let folder = (settings.env.get(account))
+                    .and_then(|env| env.get(var))
+                    .cloned()
+                    .flatten()
+                    .unwrap_or_default();
+                let acct_label = crate::registry::instance(account)
+                    .1
+                    .map_or_else(|| self.name_of(account), str::to_owned);
+                let (sign, drop) = (account.clone(), account.clone());
+                section = section.child(
+                    row(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(ui::mark(faces, &self.mark_of(account), 16.))
+                            .child(ui::text(faces, acct_label).text_size(px(crate::style::BODY)))
+                            .children(state.map(|(word, tone)| {
+                                Badge::new(crate::tr(word))
+                                    .variant(tone)
+                                    .size(BadgeSize::Sm)
+                            })),
+                        Some(
+                            ui::one_line(ui::mono(
+                                faces,
+                                format!("{var} = {}", Desk::shown(std::path::Path::new(&folder))),
+                            ))
+                            .text_size(px(crate::style::CAPTION))
+                            .line_height(px(16.))
+                            .text_color(theme::text2()),
+                        ),
+                    )
+                    .when(matches!(auth, Some(Auth::Needed(_))), |r| {
+                        r.child(
+                            button(
+                                format!("sign-in-{n}"),
+                                crate::tr("Sign in"),
+                                ButtonVariant::Tertiary,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.pages.agent_signing_in = Some(sign.clone());
+                                    this.sign_in_agent(host, &sign, cx);
+                                },
+                            )),
                         )
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.sign_in_agent(host, &sign, cx)),
-                        ),
-                    )
-                })
-                .child(
-                    button(
-                        format!("drop-account-{n}"),
-                        crate::tr("Take it away"),
-                        ButtonVariant::Ghost,
-                    )
-                    .disabled(held)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.drop_account(host, &drop, window, cx);
-                    })),
-                ),
-            );
-        }
-        section
-            .child(
-                foot()
-                    .child(
-                        div().w(px(300.)).child(
-                            CarbonInput::new("agent-account-input", &self.pages.account)
-                                .layer(LayerLevel::Two)
-                                .size(FieldSize::Sm)
-                                .disabled(held),
-                        ),
-                    )
+                    })
                     .child(
                         button(
-                            "add-account",
-                            crate::tr("Add an instance"),
+                            format!("drop-account-{n}"),
+                            crate::tr("Take it away"),
+                            ButtonVariant::Ghost,
+                        )
+                        .disabled(held)
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.drop_account(host, &drop, window, cx);
+                            },
+                        )),
+                    ),
+                );
+            }
+
+            if self.pages.agent_show_add_account {
+                section = section.child(
+                    foot()
+                        .child(
+                            div().w(px(300.)).child(
+                                CarbonInput::new("agent-account-input", &self.pages.account)
+                                    .layer(LayerLevel::Two)
+                                    .size(FieldSize::Sm)
+                                    .disabled(held),
+                            ),
+                        )
+                        .child(
+                            button(
+                                "add-account-confirm",
+                                crate::tr("Add"),
+                                ButtonVariant::Tertiary,
+                            )
+                            .disabled(held)
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.pages.agent_show_add_account = false;
+                                    this.add_account(host, &agent, window, cx);
+                                },
+                            )),
+                        )
+                        .child(
+                            button(
+                                "add-account-cancel",
+                                crate::tr("Cancel"),
+                                ButtonVariant::Ghost,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.pages.agent_show_add_account = false;
+                                cx.notify();
+                            })),
+                        ),
+                );
+            } else {
+                section = section.child(
+                    foot().child(
+                        button(
+                            "add-account-open",
+                            crate::tr("Add an account"),
                             ButtonVariant::Ghost,
                         )
                         .icon(CarbonIcon::Add)
                         .disabled(held)
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.add_account(host, &agent, window, cx);
-                            },
-                        )),
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.pages.agent_show_add_account = true;
+                            cx.notify();
+                        })),
                     ),
-            )
-            .into_any_element()
+                );
+            }
+        }
+        section
     }
 
-    /// The variables the agent `id` starts with, a secret one's value
-    /// hidden (it is in the Keychain, not here); and a line to add one.
+    /// The variables the agent `id` starts with: existing rows use `SecretField`
+    /// when backed by Keychain / 1Password (`op://`) or `CarbonInput` when
+    /// plain, paired with an interactive `Secret` `Checkbox`.
     fn agent_vars(
         &self,
         faces: &Faces,
         host: Host,
         id: &str,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> SettingsSection {
         let grid = || {
@@ -633,7 +787,7 @@ impl Desk {
         };
         let held = self.held("env");
         let mut section = SettingsSection::new(crate::tr("Variables")).description(crate::tr(
-            "Set as the agent starts. Secret ones stay in the Keychain; op:// works.",
+            "Set in the agent's environment as it starts. A secret one is kept in the macOS Keychain, never in u0's files; a value may be a 1Password reference, read by op as it starts.",
         ));
         if let Some(by) = managed(faces, "env") {
             section = section.action(by);
@@ -647,82 +801,201 @@ impl Desk {
             .enumerate()
         {
             let (agent, var) = (id.to_owned(), name.clone());
-            section =
-                section.child(
-                    grid()
-                        .child(
-                            ui::one_line(ui::mono(faces, name.clone()))
-                                .w(px(200.))
-                                .flex_none()
-                                .text_size(px(crate::style::BODY))
-                                .line_height(px(20.)),
-                        )
-                        .child(
-                            ui::one_line(ui::mono(
-                                faces,
-                                value.clone().unwrap_or_else(|| "••••••••".into()),
-                            ))
-                            .flex_1()
-                            .min_w(px(0.))
-                            .text_size(px(crate::style::BODY))
-                            .text_color(theme::text2()),
-                        )
-                        // Where it comes from, badged as the board's SecretField
-                        // does: the Keychain, or a 1Password reference.
-                        .children(
-                            match value.as_deref() {
-                                None => Some("Keychain"),
-                                Some(v) if v.starts_with("op://") => Some("1Password"),
-                                Some(_) => None,
-                            }
-                            .map(|word| {
-                                Badge::new(crate::tr(word))
-                                    .variant(BadgeVariant::Purple)
-                                    .size(BadgeSize::Sm)
-                            }),
-                        )
-                        .child(
-                            button(
-                                format!("drop-var-{n}"),
-                                crate::tr_with("Take out %{name}", &[("name", &name)]),
-                                ButtonVariant::Ghost,
-                            )
-                            .icon(CarbonIcon::Close)
-                            .icon_only(true)
-                            .disabled(held)
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| this.drop_var(host, &agent, &var, cx),
-                            )),
-                        ),
+            let is_secret =
+                value.is_none() || value.as_deref().is_some_and(|v| v.starts_with("op://"));
+            let value_editor: AnyElement = if is_secret {
+                let source = match value.as_deref() {
+                    Some(v) if v.starts_with("op://") => SecretSource::OnePassword,
+                    _ => SecretSource::Keychain,
+                };
+                let shown_val = value.clone().unwrap_or_else(|| "••••••••".into());
+                let (desk_c, desk_s) = (cx.entity(), cx.entity());
+                let (a_c, v_c) = (agent.clone(), var.clone());
+                let (a_s, v_s) = (agent.clone(), var.clone());
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .child(
+                        SecretField::new(SharedString::from(format!(
+                            "var-secret-{}-{id}-{n}",
+                            host.0
+                        )))
+                        .level(LayerLevel::Two)
+                        .source(source)
+                        .value(shown_val)
+                        .on_change(move |text, _, cx| {
+                            let (a, v) = (a_c.clone(), v_c.clone());
+                            let txt = text.to_string();
+                            desk_c.update(cx, |this, _| {
+                                if txt.starts_with("op://") {
+                                    this.settings_on_mut(host)
+                                        .env
+                                        .entry(a)
+                                        .or_default()
+                                        .insert(v, Some(txt));
+                                    this.save_settings_on(host);
+                                } else if !txt.is_empty() && !txt.chars().all(|c| c == '•') {
+                                    this.call(
+                                        host,
+                                        Call::Secret {
+                                            account: crate::secrets::env_account(&a, &v),
+                                            value: Some(txt),
+                                        },
+                                    );
+                                }
+                            });
+                        })
+                        .on_source_change(move |src, _, cx| {
+                            let (a, v) = (a_s.clone(), v_s.clone());
+                            desk_s.update(cx, |this, cx| {
+                                let vars =
+                                    this.settings_on_mut(host).env.entry(a.clone()).or_default();
+                                match src {
+                                    SecretSource::Keychain => {
+                                        vars.insert(v, None);
+                                    }
+                                    SecretSource::OnePassword => {
+                                        vars.insert(v, Some("op://".into()));
+                                    }
+                                    SecretSource::Plain => {
+                                        vars.insert(v, Some(String::new()));
+                                    }
+                                }
+                                this.save_settings_on(host);
+                                cx.notify();
+                            });
+                        }),
+                    )
+                    .into_any_element()
+            } else {
+                let plain = value.clone().unwrap_or_default();
+                let inp = window.use_keyed_state(
+                    SharedString::from(format!("var-plain-{}-{id}-{name}", host.0)),
+                    cx,
+                    |window, cx| InputState::new(window, cx).default_value(plain),
                 );
+                let (a_b, v_b) = (agent.clone(), var.clone());
+                let desk_b = cx.entity();
+                window.use_keyed_state(
+                    SharedString::from(format!("var-plain-sub-{}-{id}-{name}", host.0)),
+                    cx,
+                    |window, cx| {
+                        let desk_b = desk_b.clone();
+                        let (a_b, v_b) = (a_b.clone(), v_b.clone());
+                        cx.subscribe_in(&inp, window, move |_, state, ev: &InputEvent, _, cx| {
+                            if matches!(ev, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                                let val = state.read(cx).value().to_string();
+                                let (a, v) = (a_b.clone(), v_b.clone());
+                                desk_b.update(cx, |this, cx| {
+                                    this.settings_on_mut(host)
+                                        .env
+                                        .entry(a.clone())
+                                        .or_default()
+                                        .insert(v, Some(val));
+                                    this.save_settings_on(host);
+                                    this.let_go(host, &a);
+                                    this.look_here(host);
+                                    cx.notify();
+                                });
+                            }
+                        })
+                    },
+                );
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .child(
+                        CarbonInput::new(SharedString::from(format!("var-plain-inp-{n}")), &inp)
+                            .layer(LayerLevel::Two)
+                            .size(FieldSize::Sm)
+                            .disabled(held),
+                    )
+                    .into_any_element()
+            };
+
+            let (a_tog, v_tog) = (agent.clone(), var.clone());
+            let desk_tog = cx.entity();
+            let current_plain_opt = value.clone();
+            section = section.child(
+                grid()
+                    .child(
+                        ui::one_line(ui::mono(faces, name.clone()))
+                            .w(px(200.))
+                            .flex_none()
+                            .text_size(px(crate::style::BODY))
+                            .line_height(px(20.)),
+                    )
+                    .child(value_editor)
+                    .child(
+                        Checkbox::new(SharedString::from(format!("var-sec-{n}")))
+                            .label(crate::tr("Secret"))
+                            .checked(is_secret)
+                            .disabled(held)
+                            .on_checked_change(move |make_secret, _, cx| {
+                                let (a, v) = (a_tog.clone(), v_tog.clone());
+                                let prev = current_plain_opt.clone();
+                                desk_tog.update(cx, |this, cx| {
+                                    if make_secret {
+                                        if let Some(plain_val) = prev.filter(|s| !s.is_empty()) {
+                                            this.call(
+                                                host,
+                                                Call::Secret {
+                                                    account: crate::secrets::env_account(&a, &v),
+                                                    value: Some(plain_val),
+                                                },
+                                            );
+                                        }
+                                        this.settings_on_mut(host)
+                                            .env
+                                            .entry(a)
+                                            .or_default()
+                                            .insert(v, None);
+                                    } else {
+                                        this.settings_on_mut(host)
+                                            .env
+                                            .entry(a)
+                                            .or_default()
+                                            .insert(v, Some(String::new()));
+                                    }
+                                    this.save_settings_on(host);
+                                    cx.notify();
+                                });
+                            }),
+                    )
+                    .child(
+                        button(
+                            format!("drop-var-{n}"),
+                            crate::tr_with("Take out %{name}", &[("name", &name)]),
+                            ButtonVariant::Ghost,
+                        )
+                        .icon(CarbonIcon::Close)
+                        .icon_only(true)
+                        .disabled(held)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.drop_var(host, &agent, &var, cx);
+                        })),
+                    ),
+            );
         }
+
         let (agent, desk) = (id.to_owned(), cx.entity());
         section.child(
             grid()
                 .child(
-                    div()
-                        .w(px(200.))
-                        .flex_none()
-                        .font_family(faces.mono.clone())
-                        .child(
-                            CarbonInput::new("agent-var-name", &self.pages.var_name)
-                                .layer(LayerLevel::Two)
-                                .size(FieldSize::Sm)
-                                .disabled(held),
-                        ),
+                    div().w(px(200.)).flex_none().child(
+                        CarbonInput::new("agent-var-name", &self.pages.var_name)
+                            .layer(LayerLevel::Two)
+                            .size(FieldSize::Sm)
+                            .disabled(held),
+                    ),
                 )
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .font_family(faces.mono.clone())
-                        .child(
-                            CarbonInput::new("agent-var-value", &self.pages.var_value)
-                                .layer(LayerLevel::Two)
-                                .size(FieldSize::Sm)
-                                .password(true)
-                                .disabled(held),
-                        ),
+                    div().flex_1().min_w(px(0.)).child(
+                        CarbonInput::new("agent-var-value", &self.pages.var_value)
+                            .layer(LayerLevel::Two)
+                            .size(FieldSize::Sm)
+                            .disabled(held),
+                    ),
                 )
                 .child(
                     Checkbox::new("var-secret")
@@ -777,7 +1050,8 @@ impl Desk {
     }
 
     /// A command line of yours that starts the agent, checked as it is
-    /// used.
+    /// used; renders cleanly without raw backticks and surfaces ACP errors on
+    /// the `SRow` itself.
     fn agent_command(
         &self,
         faces: &Faces,
@@ -796,18 +1070,25 @@ impl Desk {
             Some(Way::Runner { runner, package }) => format!("{runner} -y {package}"),
             _ => String::new(),
         };
-        let about = match self.settings_on(host).commands.get(id) {
+        let custom_cmd = self.settings_on(host).commands.get(id);
+        let about = match custom_cmd {
             Some(c) => crate::tr_with(
-                "Started with `%{command}`; clear it to go back to the registry's way.",
-                &[("command", c)],
+                "Started with %{command}; clear it to go back to the registry's way.",
+                &[("command", &clean_cmd_preview(c))],
             ),
             None => crate::tr_with(
                 "Empty: the registry's way (%{command}).",
                 &[("command", &registry)],
             ),
         };
+        let acp_error = match (custom_cmd.is_some(), self.stage_of(host, id)) {
+            (true, Some(Stage::Failed(why))) => Some(SharedString::from(why)),
+            _ => None,
+        };
         let a = id.to_owned();
-        let command = self.srow("commands", crate::tr("Command"), about);
+        let command = self
+            .srow("commands", crate::tr("Command"), about)
+            .error(acp_error);
         let held = command.is_locked();
         SettingsSection::new(crate::tr("Use this command"))
             .description(crate::tr(
@@ -831,7 +1112,7 @@ impl Desk {
                             button(
                                 "save-command",
                                 crate::tr("Check that it speaks ACP"),
-                                ButtonVariant::Tertiary,
+                                ButtonVariant::Ghost,
                             )
                             .disabled(held)
                             .on_click(

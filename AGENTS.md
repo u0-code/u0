@@ -246,8 +246,8 @@ crates/desk/src/
                 devices: Devices, both ways, and the sheet that asks before pairing,
                 tasks: Scheduled tasks, scope: the project a page's choices are
                 set for,
-                flows: Workflows, telemetry: Telemetry, and the sheet that asks
-                as u0 first opens, snapshots: Snapshots, labs: Labs),
+                flows: Workflows, workflows_tab: Workflows settings tab, telemetry: Telemetry, and the sheet that asks
+                as u0 first opens, snapshots: Snapshots, labs: Labs, agents: Agents),
                 the PRs and Issues pages drawn (forge, its menus forge/menus,
                 an issue read beside the list forge/issue; a pull request
                 read on its page, pr, the column beside it pr/aside)

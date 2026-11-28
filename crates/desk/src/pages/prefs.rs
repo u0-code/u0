@@ -405,37 +405,7 @@ impl Desk {
                     faces,
                 )
             }
-            Tab::NewThreads => {
-                let mut groups = vec![
-                    self.everywhere_group(cx),
-                    SGroup::new(
-                        crate::tr("In a repository"),
-                        vec![self.global_segmented_srow(
-                            "worktree",
-                            "A new thread works",
-                            "A project can choose otherwise from its menu.",
-                            [("In the folder", false), ("In a new worktree", true)],
-                            self.settings.worktree,
-                            defaults.worktree,
-                            |s, v| s.worktree = v,
-                            false,
-                            cx,
-                        )],
-                    ),
-                ];
-                groups.extend(self.per_project_group(cx));
-                carbon_page(
-                    self.page_id("settings-new-threads"),
-                    tab.title(),
-                    crate::tr(
-                        "What a new thread begins with, until you change it on the composer.",
-                    ),
-                    self.carbon_settings_banner(tab, cx),
-                    groups,
-                    query,
-                    faces,
-                )
-            }
+            Tab::NewThreads => self.new_threads_tab(query, faces, cx),
             Tab::Chat => self.chat_tab(query, faces, cx),
             Tab::Browser => self.browser_tab(query, faces, cx),
             Tab::Snapshots => self.snapshots_tab(query, faces, cx),
@@ -447,14 +417,7 @@ impl Desk {
             Tab::Diagnostics => self.diagnostics_tab(query, faces, cx),
             Tab::Devices => self.devices_tab(query, faces, cx),
             Tab::Tasks => self.tasks_tab(query, faces, cx),
-            Tab::Workflows => div()
-                .id(self.page_id("settings-workflows"))
-                .flex_1()
-                .min_h(px(0.))
-                .flex()
-                .flex_col()
-                .child(self.workflows_page(window, cx))
-                .into_any_element(),
+            Tab::Workflows => self.workflows_settings_tab(query, faces, window, cx),
             Tab::Usage => div()
                 .id(self.page_id("settings-usage"))
                 .flex_1()

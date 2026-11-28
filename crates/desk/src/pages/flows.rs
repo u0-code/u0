@@ -30,7 +30,7 @@ fn map_run_state(state: &State) -> RunState {
         State::Asking => RunState::Waiting,
         State::Done => RunState::Succeeded,
         State::Paused(_) | State::Stopped(_) => RunState::Failed,
-        State::Cancelled => RunState::Cancelled,
+        State::Cancelled | State::Skipped => RunState::Cancelled,
     }
 }
 
@@ -41,6 +41,7 @@ fn run_state_label(state: &State) -> SharedString {
         State::Done => crate::tr("Done"),
         State::Paused(_) | State::Stopped(_) => crate::tr("Paused"),
         State::Cancelled => crate::tr("Cancelled"),
+        State::Skipped => crate::tr("Skipped"),
     }
 }
 

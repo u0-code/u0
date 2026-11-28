@@ -1,18 +1,33 @@
-//! The writer's tab: which agent, with which model, writes what u0 has
-//! written for you, and your instructions for each kind of text.
+//! The writer's tab (`SetWriting` board): which agent, with which model,
+//! writes what u0 has written for you, writer health alert when failing, and
+//! `What it writes` using Carbon `Textarea` + `writer.*` key labels.
 
 use agent_client_protocol::v1::schema::SessionConfigOptionCategory as Category;
-use gpui::component::{
-    input::{Textarea, TextareaState},
-    menu::PopupMenu,
+use gpui::{AnyElement, Context, Entity, SharedString, div, prelude::*, px};
+use u0ui::{
+    components::{
+        alert::{Alert, AlertAction, AlertVariant},
+        badge::{Badge, BadgeSize, BadgeVariant},
+        button::{Button as CarbonButton, ButtonSize, ButtonVariant},
+        textarea::{Textarea as CarbonTextarea, TextareaState},
+    },
+    theme::LayerLevel,
+    tokens::ColorRole,
 };
-use gpui::{AnyElement, Context, Entity, SharedString, prelude::*, px};
 
-use super::srow::{SGroup, SRow, carbon_page};
-use crate::{desk::Desk, fonts::Faces, hub::Host, thread::select_choices};
+use super::Tab;
+use super::srow::{SGroup, carbon_page, whole_row};
+use crate::{
+    desk::Desk,
+    fonts::Faces,
+    hub::{Auth, Host, Stage},
+    theme,
+    thread::select_choices,
+    ui,
+};
 
 impl Desk {
-    /// The writer's tab.
+    /// The writer's tab (`SetWriting`).
     pub(super) fn writing_tab(
         &self,
         query: &str,
@@ -29,7 +44,9 @@ impl Desk {
                 self.local_srow(
                     "writer-agent",
                     crate::tr("Writer"),
-                    crate::tr("Runs in its own thread, deleted after; it costs a turn."),
+                    crate::tr(
+                        "One of your agents. The thread's agent: whoever the thread is with writes its title and commit.",
+                    ),
                 )
                 .policy_key("writer")
                 .keywords(["agent", "titles", "commit"])
@@ -66,55 +83,290 @@ impl Desk {
                     });
                 }),
             ],
-        );
-        let yours = SGroup::new(
-            crate::tr("Your instructions"),
+        )
+        .description(crate::tr(
+            "Chosen here only. Every other page shows it with \"Change in Writing\".",
+        ));
+
+        let writer_alert = self.writer_health_alert(cx);
+        let banner = self
+            .carbon_settings_banner(Tab::Writing, cx)
+            .or(writer_alert);
+
+        let desk_voice = cx.entity();
+        let desk_guides_tog = cx.entity();
+        let voice_clean_word = crate::tr(if self.settings.voice.clean {
+            "On"
+        } else {
+            "Off"
+        });
+        let guides_custom = !self.settings.writer.guides.trim().is_empty();
+        let guides_open = self.pages.writing_guides_open;
+
+        let yours = SGroup::of(
+            crate::tr("What it writes"),
             vec![
-                instructions_row(
-                    self,
+                instructions_item(
                     "writer-titles",
                     "Titles",
-                    "Written when you ask a thread for one again.",
+                    "A thread's title, from what you first said; again when you choose Regenerate title.",
+                    "writer.titles",
+                    "Such as: under six words, no trailing period",
+                    2,
                     &self.pages.titles,
+                    faces,
                 ),
-                instructions_row(
-                    self,
+                instructions_item(
                     "writer-branches",
                     "Worktree branches",
-                    "Named from what you first ask, once the worktree is made.",
+                    "Named from what you first ask, once the worktree is made. A branch already pushed is never renamed.",
+                    "writer.branches",
+                    "Such as: kebab-case, at most four words",
+                    2,
                     &self.pages.branches,
+                    faces,
                 ),
-                instructions_row(
-                    self,
+                instructions_item(
                     "writer-changes",
                     "Commit messages and pull requests",
-                    "Your style for them, over the repository's own and its template.",
+                    "Write it in the commit form, and Create PR's title and description. Your style goes over the repository's own and its pull request template.",
+                    "writer.changes",
+                    "As the repository's recent commits do",
+                    3,
                     &self.pages.changes,
+                    faces,
                 ),
-                instructions_row(
-                    self,
-                    "writer-guides",
-                    "Review guides",
-                    "How a pull request's guide walks you through its changes.",
-                    &self.pages.guides,
+                whole_row(
+                    "writer-guides-row",
+                    "review guides instructions",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(12.))
+                        .w_full()
+                        .child(
+                            div()
+                                .flex()
+                                .items_start()
+                                .gap(px(16.))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(4.))
+                                        .child(ui::text(faces, crate::tr("Review guides")))
+                                        .child(ui::fine(
+                                            faces,
+                                            crate::tr(
+                                                "A guide to reviewing a pull request, written when you ask for one on its page: where to start, what changed and why, what to check. u0's rules alone.",
+                                            ),
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .child(
+                                            Badge::new(crate::tr(if guides_custom {
+                                                "Custom"
+                                            } else {
+                                                "No instructions"
+                                            }))
+                                            .variant(if guides_custom {
+                                                BadgeVariant::Blue
+                                            } else {
+                                                BadgeVariant::Gray
+                                            })
+                                            .size(BadgeSize::Sm),
+                                        )
+                                        .child(
+                                            CarbonButton::new(
+                                                "toggle-guides-edit",
+                                                crate::tr(if guides_open { "Hide" } else { "Edit" }),
+                                            )
+                                            .variant(ButtonVariant::Ghost)
+                                            .size(ButtonSize::Sm)
+                                            .on_click(move |_, _, cx| {
+                                                desk_guides_tog.update(cx, |this, cx| {
+                                                    this.pages.writing_guides_open =
+                                                        !this.pages.writing_guides_open;
+                                                    cx.notify();
+                                                });
+                                            }),
+                                        ),
+                                ),
+                        )
+                        .when(guides_open || guides_custom, |d| {
+                            d.child(
+                                CarbonTextarea::new("writer-guides-input", &self.pages.guides)
+                                    .label(crate::tr("Your instructions for review guides"))
+                                    .hide_label(true)
+                                    .rows(2)
+                                    .layer(LayerLevel::Two)
+                                    .placeholder(crate::tr(
+                                        "Group the files by what they do, the riskiest first",
+                                    )),
+                            )
+                        }),
                 ),
-                instructions_row(
-                    self,
-                    "writer-transcripts",
-                    "Dictation, cleaned up",
-                    "Where you asked for what you dictate to be cleaned up before it goes in.",
-                    &self.pages.transcripts,
+                whole_row(
+                    "writer-transcripts-row",
+                    "dictation cleaned up voice cleanup tidy",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(12.))
+                        .w_full()
+                        .child(
+                            div()
+                                .flex()
+                                .items_start()
+                                .gap(px(16.))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(4.))
+                                        .child(ui::text(faces, crate::tr("Dictation, cleaned up")))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_wrap()
+                                                .items_baseline()
+                                                .gap(px(4.))
+                                                .child(ui::fine(
+                                                    faces,
+                                                    crate::tr(
+                                                        "What you dictate, before it goes in, where Tidy with the Writer is on.",
+                                                    ),
+                                                ))
+                                                .child(
+                                                    div()
+                                                        .id("writing-go-voice")
+                                                        .cursor_pointer()
+                                                        .text_size(px(12.))
+                                                        .text_color(theme::role(ColorRole::LinkPrimary))
+                                                        .hover(gpui::Styled::underline)
+                                                        .child(crate::tr_with(
+                                                            "Voice › Cleanup › Tidy with the Writer is %{state}.",
+                                                            &[("state", &voice_clean_word)],
+                                                        ))
+                                                        .on_click(move |_, window, cx| {
+                                                            desk_voice.update(cx, |this, cx| {
+                                                                this.pick_settings_tab(
+                                                                    Tab::Voice,
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            });
+                                                        }),
+                                                ),
+                                        ),
+                                )
+                                .child(ui::fine_mono(faces, "writer.transcripts")),
+                        )
+                        .child(
+                            CarbonTextarea::new("writer-transcripts-input", &self.pages.transcripts)
+                                .label(crate::tr("Your instructions for dictation"))
+                                .hide_label(true)
+                                .rows(2)
+                                .layer(LayerLevel::Two)
+                                .placeholder(crate::tr(
+                                    "Correct what was misheard, take out fillers, punctuate",
+                                )),
+                        ),
+                ),
+                whole_row(
+                    "writer-suggest-summary",
+                    "what to say next tab",
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap(px(16.))
+                        .w_full()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.))
+                                .child(ui::text(faces, crate::tr("What to say next")))
+                                .child(ui::fine(
+                                    faces,
+                                    crate::tr(
+                                        "After each turn, while Suggest what to say next is on (above): Tab takes it, Esc lets it go. u0's rules alone.",
+                                    ),
+                                )),
+                        )
+                        .child(
+                            Badge::new(crate::tr(if suggest_now { "On" } else { "Off" }))
+                                .variant(if suggest_now {
+                                    BadgeVariant::Green
+                                } else {
+                                    BadgeVariant::Gray
+                                })
+                                .size(BadgeSize::Sm),
+                        ),
                 ),
             ],
-        );
+        )
+        .description(crate::tr(
+            "Your instructions go after u0's own rules. Empty: u0's rules alone.",
+        ));
+
         carbon_page(
-            "settings-writing",
-            super::Tab::Writing.title(),
-            crate::tr("u0 has no model; one of your agents writes for it."),
-            self.carbon_settings_banner(super::Tab::Writing, cx),
+            self.page_id("settings-writing"),
+            Tab::Writing.title(),
+            crate::tr(
+                "u0 has no model of its own: an agent of yours writes what u0 writes for you, in a thread of its own, deleted once it answers. It spends what a turn spends.",
+            ),
+            banner,
             vec![writer, yours],
             query,
             faces,
+        )
+    }
+
+    fn writer_health_alert(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let agent_id = self.settings.writer.agent.as_deref().or_else(|| {
+            self.slots_on(Host::HERE)
+                .next()
+                .map(|s| s.entry.id.as_str())
+        })?;
+        let slot = self.slot(Host::HERE, agent_id)?;
+        let problem = match (&slot.stage, &slot.auth) {
+            (_, Auth::Needed(_)) => Some(crate::tr_with(
+                "%{name} needs you to sign in. Until it can, a new thread is titled with your first words and the commit form's Write it is off.",
+                &[("name", &self.name_of(agent_id))],
+            )),
+            (Stage::Failed(why), _) => Some(why.clone().into()),
+            _ => None,
+        }?;
+        let desk = cx.entity();
+        let aid = agent_id.to_owned();
+        let name = self.name_of(agent_id);
+        Some(
+            Alert::new("writer-health-alert")
+                .variant(AlertVariant::Error)
+                .full_width(true)
+                .title(crate::tr("The writer did not start"))
+                .words(problem)
+                .action(
+                    AlertAction::new(crate::tr_with("Sign in to %{name}", &[("name", &name)]))
+                        .on_click(move |_, cx| {
+                            let aid = aid.clone();
+                            desk.update(cx, |this, cx| {
+                                this.sign_in_agent(Host::HERE, &aid, cx);
+                            });
+                        }),
+                )
+                .into_any_element(),
         )
     }
 
@@ -200,63 +452,55 @@ impl Desk {
         let (_, choices) = select_choices(&option.kind)?;
         choices.into_iter().find(|c| c.0 == value).map(|c| c.1)
     }
-
-    /// The agents switched on, each with its models, to choose one from.
-    /// `chosen` is ticked; picking one hands it to `set`.
-    pub(super) fn models_menu(
-        &self,
-        mut menu: PopupMenu,
-        desk: &Entity<Self>,
-        chosen: (Option<&str>, Option<&str>),
-        set: fn(&mut Self, Option<String>, Option<String>),
-    ) -> PopupMenu {
-        let pick = |label: String, on: bool, agent: Option<String>, model: Option<String>| {
-            Self::menu_item(desk, label, move |this, _, cx| {
-                set(this, agent.clone(), model.clone());
-                cx.notify();
-            })
-            .checked(on)
-        };
-        for slot in &self.slots {
-            let agent = slot.entry.id.clone();
-            let on = chosen.0 == Some(agent.as_str());
-            menu = menu.label(self.name_of(&agent)).item(pick(
-                crate::tr("Its default model").into(),
-                on && chosen.1.is_none(),
-                Some(agent.clone()),
-                None,
-            ));
-            let models = slot
-                .probe
-                .as_ref()
-                .and_then(|p| {
-                    p.options
-                        .iter()
-                        .find(|o| o.category == Some(Category::Model))
-                })
-                .and_then(|o| select_choices(&o.kind))
-                .map(|c| c.1)
-                .unwrap_or_default();
-            for (value, name, _) in models {
-                let is_chosen = on && chosen.1 == Some(value.as_str());
-                menu = menu.item(pick(name, is_chosen, Some(agent.clone()), Some(value)));
-            }
-        }
-        menu.min_w(px(300.))
-    }
 }
 
-/// A field for your instructions, `state`, under what it is for.
-fn instructions_row(
-    desk: &Desk,
+/// One instruction item in `What it writes` with Carbon `Textarea` and key label.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "renders one writer instruction card with id, copy, key tag, placeholder and state"
+)]
+fn instructions_item(
     id: &'static str,
-    name: &str,
-    about: &str,
+    name: &'static str,
+    about: &'static str,
+    key_label: &'static str,
+    placeholder: &'static str,
+    rows: usize,
     state: &Entity<TextareaState>,
-) -> SRow {
-    desk.local_srow(id, crate::tr(name), crate::tr(about))
-        .policy_key("writer")
-        .stacked()
-        .keywords(["instructions"])
-        .control(gpui::div().w_full().child(Textarea::new(state)))
+    faces: &Faces,
+) -> (SharedString, AnyElement) {
+    whole_row(
+        id,
+        format!("{name} {key_label} instructions"),
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .w_full()
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(16.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(ui::text(faces, crate::tr(name)))
+                            .child(ui::fine(faces, crate::tr(about))),
+                    )
+                    .child(ui::fine_mono(faces, key_label)),
+            )
+            .child(
+                CarbonTextarea::new(SharedString::from(format!("{id}-ta")), state)
+                    .label(crate::tr(name))
+                    .hide_label(true)
+                    .rows(rows)
+                    .layer(LayerLevel::Two)
+                    .placeholder(crate::tr(placeholder)),
+            ),
+    )
 }
