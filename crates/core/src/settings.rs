@@ -381,13 +381,16 @@ pub struct Settings {
     /// Ask whether a new thread works locally or in a new worktree each time.
     #[serde(default)]
     pub ask_worktree: bool,
-    /// Explicit default agent for new threads; none, the first enabled agent.
+    /// The agent a new thread begins with in a project that names none of
+    /// its own (`Prefs::agent`); none, that of the thread on screen.
     #[serde(default)]
     pub default_agent: Option<String>,
-    /// Global default model id for new threads; none, the agent's default.
+    /// The model a new thread of `default_agent` begins with, where nothing
+    /// was last chosen; none, the agent's default.
     #[serde(default)]
     pub default_model: Option<String>,
-    /// Global default mode id per agent for new threads.
+    /// The mode a new thread of each agent begins with, by its id, where
+    /// nothing was last chosen.
     #[serde(default)]
     pub default_modes: std::collections::BTreeMap<String, String>,
     /// Ask before `git push` runs in a thread, whatever mode the agent is in.
@@ -1517,7 +1520,7 @@ impl Settings {
     }
 
     /// The settings a project may hold otherwise than everywhere else.
-    pub const PROJECT: [&'static str; 26] = [
+    pub const PROJECT: [&'static str; 24] = [
         "merge",
         "uncredit",
         "auto_pull",
@@ -1538,8 +1541,6 @@ impl Settings {
         "tidy_after",
         "worktree",
         "ask_worktree",
-        "default_agent",
-        "default_model",
         "ask_before_push",
         "streaming",
         "settle_days",

@@ -53,7 +53,7 @@ u0 把设置保存在其主目录（`~/.u0`，或 `U0_HOME`）中的 `settings.j
 | `pull` | bool | `false` | 当默认分支已检出且没有任何改动时，在 u0 启动时以及每次获取时拉取（pull）它。 |
 | `icon` | `{"picture": path}` 或 `{"mark": {"text", "colour"}}` 或 `null` | `null` | 它的图标。`null`：如果它有自己的图标文件，就用该文件。 |
 | `linear` | Linear 团队标识或 `null` | `null` | 从这个 Linear 团队读取它的议题，而不是从它的仓库托管平台读取。 |
-| `over` | 对象 | `{}` | 该项目中与其他地方不同的设置（`merge`、`uncredit`、`auto_pull`、`sign_commits`、`run_git_hooks`、`pr_drafts`、`pr_templates`、`commit_style`、`review_guides`、`submodules`、`branch_prefix`、`branch_kind`、`branch_template`、`worktree_from`、`copy_untracked`、`worktree_cleanup`、`keep_dirty_worktrees`、`tidy_after`、`worktree`、`ask_worktree`、`default_agent`、`default_model`、`ask_before_push`、`streaming`、`settle_days`、`resume_at_reset`）。其他任何键都是错误。 |
+| `over` | 对象 | `{}` | 该项目中与其他地方不同的设置（`merge`、`uncredit`、`auto_pull`、`sign_commits`、`run_git_hooks`、`pr_drafts`、`pr_templates`、`commit_style`、`review_guides`、`submodules`、`branch_prefix`、`branch_kind`、`branch_template`、`worktree_from`、`copy_untracked`、`worktree_cleanup`、`keep_dirty_worktrees`、`tidy_after`、`worktree`、`ask_worktree`、`ask_before_push`、`streaming`、`settle_days`、`resume_at_reset`）。其他任何键都是错误。 |
 | `last` | 映射：智能体 ID → `{options, mode}` | `{}` | 在此处每个智能体的新线程中最后选择的选项（模型、思考强度等）和模式。 |
 | `dictionary` | 字符串列表 | `[]` | 项目专属听写词条。 |
 | `external_folders` | 路径列表 | `[]` | 关联到该项目的外部文件夹。 |
@@ -76,9 +76,9 @@ u0 把设置保存在其主目录（`~/.u0`，或 `U0_HOME`）中的 `settings.j
 | `working_section` | bool | `true` | 将运行中或等待你的线程置顶显示。 |
 | `two_line_projects` | bool | `false` | 在侧边栏项目名下显示当前分支。 |
 | `ask_worktree` | bool | `false` | 每次新建线程时询问是在本地检出还是新工作树中工作。 |
-| `default_agent` | 智能体 ID 或 `null` | `null` | 新线程的默认智能体（`null`：首个已开启的智能体）。 |
-| `default_model` | 模型 ID 或 `null` | `null` | 新线程的默认模型（`null`：智能体的默认模型）。 |
-| `default_modes` | 映射：智能体 ID → 模式 ID | `{}` | 各智能体新线程的默认模式。 |
+| `default_agent` | 智能体 ID 或 `null` | `null` | 未指定智能体的项目中，新线程开始时使用的智能体（`null`：屏幕上线程的智能体）。**新线程 › 任何地方 › 智能体**。 |
+| `default_model` | 模型 ID 或 `null` | `null` | 项目中没有上次所选时，`default_agent` 的新线程开始时使用的模型（`null`：智能体的默认模型）。**新线程 › 任何地方 › 模型**。 |
+| `default_modes` | 映射：智能体 ID → 模式 ID | `{}` | 项目中没有上次所选时，各智能体的新线程开始时使用的模式。**新线程 › 任何地方 › 模式**。 |
 | `ask_before_push` | bool | `true` | 在线程中执行 `git push` 前询问确认。 |
 | `streaming` | bool | `true` | 流式显示智能体回复。 |
 | `archive_after` | 天数或 `null` | `30` | 线程标为完成后多少天自动归档（`null`：从不）。 |

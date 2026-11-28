@@ -398,7 +398,7 @@ impl Desk {
                 ))
             }
             Tab::NewThreads => {
-                let groups = vec![SGroup::new(
+                let mut groups = vec![self.everywhere_group(cx), SGroup::new(
                     crate::tr("In a repository"),
                     vec![
                         self.global_segmented_srow(
@@ -476,6 +476,7 @@ impl Desk {
                         ),
                     ],
                 )];
+                groups.extend(self.per_project_group(cx));
                 let banners = div()
                     .flex()
                     .flex_col()
@@ -485,7 +486,9 @@ impl Desk {
                 Some(carbon_page(
                     "settings-new-threads",
                     tab.title(),
-                    crate::tr("How a thread begins in a repository."),
+                    crate::tr(
+                        "What a new thread begins with, until you change it on the composer.",
+                    ),
                     Some(banners.into_any_element()),
                     groups,
                     query,

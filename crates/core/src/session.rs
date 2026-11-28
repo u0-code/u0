@@ -778,6 +778,30 @@ impl Session {
         self.chosen_mode = Some(mode.to_owned());
     }
 
+    /// Begin it with the model `model` and the mode `mode`, where its
+    /// agent offers them: a mode among its modes, else as its option of
+    /// the mode category.
+    pub fn begin_with(&mut self, model: Option<&str>, mode: Option<&str>) {
+        use agent_client_protocol::v1::schema::SessionConfigOptionCategory as Category;
+        let option = |s: &Self, c: Category| {
+            (s.options.iter())
+                .find(|o| o.category == Some(c.clone()))
+                .map(|o| o.id.0.to_string())
+        };
+        if let Some(model) = model
+            && let Some(id) = option(self, Category::Model)
+        {
+            self.choose(&id, model);
+        }
+        let Some(mode) = mode else { return };
+        if (self.modes.as_ref()).is_some_and(|m| m.available_modes.iter().any(|x| *x.id.0 == *mode))
+        {
+            self.choose_mode(mode);
+        } else if let Some(id) = option(self, Category::Mode) {
+            self.choose(&id, mode);
+        }
+    }
+
     /// Whether a worktree is to be made for it before it is opened.
     pub fn needs_worktree(&self) -> bool {
         self.git_dir().is_some() && self.wants_worktree && self.meta.worktree.is_none()
@@ -1920,6 +1944,42 @@ fn around(line: &str, at: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_new_session_begins_with_the_model_and_mode_its_agent_offers() {
+        use agent_client_protocol::v1::schema::{
+            SessionConfigOption, SessionConfigOptionCategory as Category,
+            SessionConfigSelectOption, SessionMode, SessionModeState,
+        };
+        let pick = |id: &str, c: Category| {
+            SessionConfigOption::select(
+                id.to_owned(),
+                id.to_owned(),
+                "a",
+                vec![SessionConfigSelectOption::new("a", "A")],
+            )
+            .category(c)
+        };
+        let mut s = super::Session::new(1, "claude-acp", "/p".into());
+        s.options = vec![pick("model", Category::Model)];
+        s.modes = Some(SessionModeState::new(
+            "default",
+            vec![
+                SessionMode::new("default", "Default"),
+                SessionMode::new("plan", "Plan"),
+            ],
+        ));
+        s.begin_with(Some("opus"), Some("plan"));
+        assert_eq!(s.chosen, vec![("model".to_owned(), "opus".to_owned())]);
+        assert_eq!(s.chosen_mode.as_deref(), Some("plan"));
+
+        // A mode it does not list among its modes is its mode option's.
+        let mut s = super::Session::new(1, "codex-acp", "/p".into());
+        s.options = vec![pick("mode", Category::Mode)];
+        s.begin_with(Some("gpt"), Some("auto"));
+        assert_eq!(s.chosen, vec![("mode".to_owned(), "auto".to_owned())]);
+        assert_eq!(s.chosen_mode, None);
+    }
+
     #[test]
     fn what_was_said_is_found_at_its_item_and_line_the_latest_first() {
         use crate::store::Event;

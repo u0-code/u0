@@ -1104,10 +1104,11 @@ impl Desk {
     /// A new session of `agent` in the project `p`, as the start's
     /// composer draws it and as it is begun: its worktree as the project
     /// or the settings say, the repositories its folder was found to hold
-    /// (till its own look answers, which may come after it is sent), and
-    /// what was last chosen.
+    /// (till its own look answers, which may come after it is sent), the
+    /// model and mode the settings begin with, and what was last chosen.
     fn fresh(&self, key: u64, agent: &str, p: &Place) -> Session {
-        let worktree = (self.prefs(p).worktree).unwrap_or(self.settings_on(p.host).worktree);
+        let set = self.settings_on(p.host);
+        let worktree = (self.prefs(p).worktree).unwrap_or(set.worktree);
         let last = self.prefs(p).last.get(agent).cloned();
         let mut s = Session::new(key, agent, p.folder.clone());
         s.host = p.host;
@@ -1118,6 +1119,12 @@ impl Desk {
         if let Some(slot) = self.slot(p.host, agent) {
             slot.seed(&mut s);
         }
+        s.begin_with(
+            (set.default_agent.as_deref() == Some(agent))
+                .then_some(set.default_model.as_deref())
+                .flatten(),
+            set.default_modes.get(agent).map(String::as_str),
+        );
         // As t3code: what was last chosen in a session of this agent in
         // this project, its model, effort and mode.
         if let Some(last) = last {
@@ -1260,14 +1267,15 @@ impl Desk {
     }
 
     /// The agent a new session in the project `p` begins with, on its
-    /// server: the project's own, else that of the session on screen,
-    /// else the first there that can run.
+    /// server: the project's own, else the one its settings begin new
+    /// threads with, else that of the session on screen, else the first
+    /// there that can run.
     fn agent_for(&self, p: &Place) -> Option<String> {
         let on = |s: &&Slot| s.host == p.host;
-        self.prefs(p)
-            .agent
-            .and_then(|a| self.slot(p.host, &a))
-            .filter(|s| s.usable())
+        let chosen =
+            |a: Option<String>| a.and_then(|a| self.slot(p.host, &a)).filter(|s| s.usable());
+        chosen(self.prefs(p).agent)
+            .or_else(|| chosen(self.settings_on(p.host).default_agent.clone()))
             .or_else(|| (self.session()).and_then(|s| self.slot(p.host, &s.meta.agent)))
             .filter(|s| s.usable())
             .or_else(|| self.slots.iter().filter(on).find(|s| s.usable()))

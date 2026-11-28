@@ -239,6 +239,10 @@ choose one.
 Model ids of your own can be added on the agent's page (see
 [First run](first-run.md#an-agents-page)). What you last chose for an
 agent in a project is what its next new thread there starts with.
+Where nothing was chosen yet, **Settings › New threads › Everywhere**
+says the agent, model and mode it begins with (a project's own agent,
+on its page in **Projects**, comes first); **Per project** lists what
+each project last chose, and **Forget** clears it.
 
 ## Usage
 
