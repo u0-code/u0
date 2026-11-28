@@ -31,20 +31,12 @@ struct Mode {
 /// The session's modes, and the option they are values of when the agent
 /// says them as one rather than as modes.
 fn modes_of(s: &Session) -> Option<(Option<String>, Vec<Mode>)> {
-    use agent_client_protocol::v1::schema::{SessionConfigKind, SessionConfigSelectOptions};
     if let Some(o) = s
         .options
         .iter()
         .find(|o| o.category == Some(Category::Mode))
-        && let SessionConfigKind::Select(select) = &o.kind
+        && let Some((select, all)) = super::select_options(&o.kind)
     {
-        let all: Vec<_> = match &select.options {
-            SessionConfigSelectOptions::Ungrouped(o) => o.iter().collect(),
-            SessionConfigSelectOptions::Grouped(g) => {
-                g.iter().flat_map(|g| g.options.iter()).collect()
-            }
-            _ => Vec::new(),
-        };
         let modes = all
             .into_iter()
             .map(|m| Mode {

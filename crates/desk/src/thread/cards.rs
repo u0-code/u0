@@ -4,9 +4,14 @@
 use agent_client_protocol::v1::schema::StopReason;
 
 use gpui::{Context, Div, SharedString, div, prelude::*, px};
-use u0ui::components::alert::AlertVariant;
+use u0ui::{
+    components::button::{Button as CarbonButton, ButtonSize, ButtonVariant},
+    icons::CarbonIcon,
+    t3::timeline::{ThreadBannerKind, ThreadErrorBanner},
+    u0::thread::{NoteKind, NoteLine},
+};
 
-use super::{icon, meta, right, step, verb};
+use super::{step, verb};
 use crate::{
     desk::Desk,
     fonts::Faces,
@@ -16,6 +21,17 @@ use crate::{
     ui::{self, Weight},
     when,
 };
+
+fn copy_button(id: SharedString, text: String) -> CarbonButton {
+    CarbonButton::new(id, crate::tr("Copy"))
+        .variant(ButtonVariant::Ghost)
+        .size(ButtonSize::Sm)
+        .icon(CarbonIcon::Copy)
+        .icon_only(true)
+        .on_click(move |_, _, cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+        })
+}
 
 impl Desk {
     /// The files a turn changed, as git saw them from its checkpoint
@@ -155,9 +171,31 @@ impl Desk {
         div().px(px(10.)).child(head)
     }
 
+    fn handoff_buttons(
+        &self,
+        s: &Session,
+        prefix: &str,
+        cx: &mut Context<Self>,
+    ) -> Vec<CarbonButton> {
+        let key = s.key;
+        self.others(s.host, &s.meta.agent)
+            .into_iter()
+            .map(|(id, other)| {
+                CarbonButton::new(
+                    SharedString::from(format!("{prefix}-{id}")),
+                    crate::tr_with("Continue with %{name}", &[("name", &other)]),
+                )
+                .variant(ButtonVariant::Ghost)
+                .size(ButtonSize::Sm)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.hand_off(key, &id, window, cx);
+                }))
+            })
+            .collect()
+    }
+
     pub(super) fn ended(
         &self,
-        faces: &Faces,
         s: &Session,
         i: usize,
         reason: StopReason,
@@ -166,55 +204,45 @@ impl Desk {
     ) -> Div {
         let took = when::took(std::time::Duration::from_secs(secs));
         let name = self.name_of(&s.meta.agent);
-        let body = match reason {
+        let body: gpui::AnyElement = match reason {
             // A turn that ended as it should says nothing more: its
             // head says how long it took, its changes are under it.
-            StopReason::EndTurn => div(),
-            StopReason::Cancelled => step()
-                .child(icon("square"))
-                .child(verb(faces, crate::tr("You stopped this turn")))
-                .child(right(
-                    faces,
-                    crate::tr_with("after %{took}", &[("took", &took)]),
-                )),
-            StopReason::Refusal => step().child(icon("alert")).child(verb(
-                faces,
+            StopReason::EndTurn => div().into_any_element(),
+            StopReason::Cancelled => NoteLine::new(
+                NoteKind::Stopped,
+                format!(
+                    "{} · {}",
+                    crate::tr("You stopped this turn"),
+                    crate::tr_with("after %{took}", &[("took", &took)])
+                ),
+            )
+            .into_any_element(),
+            StopReason::Refusal => NoteLine::new(
+                NoteKind::Error,
                 crate::tr_with("%{name} refused to go on.", &[("name", &name)]),
-            )),
+            )
+            .into_any_element(),
             other => {
                 let words = crate::tr(if other == StopReason::MaxTokens {
                     "Stopped at the output limit."
                 } else {
                     "Stopped at the turn's limit of requests."
                 });
-                let key = s.key;
-                let mut go = div().flex().flex_1().justify_end().gap(px(2.)).child(
-                    ui::button(
+                let mut go = div().flex().flex_wrap().items_center().gap(px(2.)).child(
+                    CarbonButton::new(
                         SharedString::from(format!("continue-{i}")),
                         crate::tr("Continue"),
-                        Weight::Quiet,
                     )
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Sm)
                     .on_click(cx.listener(|this, _, _, cx| this.say("Continue", cx))),
                 );
-                // Or go on with another agent, the conversation with it.
-                for (id, other) in self.others(s.host, &s.meta.agent) {
-                    go = go.child(
-                        ui::button(
-                            SharedString::from(format!("continue-{i}-{id}")),
-                            crate::tr_with("Continue with %{name}", &[("name", &other)]),
-                            Weight::Quiet,
-                        )
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.hand_off(key, &id, window, cx);
-                            },
-                        )),
-                    );
+                for btn in self.handoff_buttons(s, &format!("continue-{i}"), cx) {
+                    go = go.child(btn);
                 }
-                step()
-                    .child(icon("alert"))
-                    .child(verb(faces, words))
-                    .child(go)
+                NoteLine::new(NoteKind::Limit, words)
+                    .action(go)
+                    .into_any_element()
             }
         };
         let checkpoint_err = s
@@ -228,16 +256,18 @@ impl Desk {
             .child(body)
             .children(Self::turn_changes(s, i, cx))
             .when_some(checkpoint_err, |d, why| {
+                let title = crate::tr("This turn can't be undone");
+                let msg = crate::tr_with(
+                    "Its files could not be checkpointed: %{why}",
+                    &[("why", &why)],
+                );
+                let copy = format!("{title}\n{msg}");
                 d.child(
-                    step()
-                        .child(icon("alert").text_color(theme::accent()))
-                        .child(verb(faces, crate::tr("This turn can't be undone")))
-                        .child(meta(
-                            faces,
-                            crate::tr_with(
-                                "Its files could not be checkpointed: %{why}",
-                                &[("why", &why)],
-                            ),
+                    ThreadErrorBanner::new(ThreadBannerKind::Warning, title)
+                        .body(msg)
+                        .action(copy_button(
+                            SharedString::from(format!("ckpt-copy-{i}")),
+                            copy,
                         )),
                 )
             })
@@ -333,58 +363,41 @@ impl Desk {
                     })),
                 );
         }
-        for (id, other) in self.others(s.host, &s.meta.agent) {
-            ways = ways.child(
-                ui::button(
-                    SharedString::from(format!("limit-{id}")),
-                    crate::tr_with("Continue with %{name}", &[("name", &other)]),
-                    Weight::Quiet,
-                )
-                .on_click(
-                    cx.listener(move |this, _, window, cx| this.hand_off(key, &id, window, cx)),
-                ),
-            );
+        for btn in self.handoff_buttons(s, "limit", cx) {
+            ways = ways.child(btn);
         }
         note.child(ways)
     }
 
     /// The agent stopped, or the session could not be opened
-    /// (`ThreadStates`: the agent failed to start): what it said, then
-    /// Restart thread.
+    /// (`ThreadStates`: the agent failed to start): what it said, with
+    /// recovery actions and one-click copy.
     pub(super) fn broken(&self, s: &Session, why: &str, cx: &mut Context<Self>) -> Div {
         let name = self.name_of(&s.meta.agent);
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .child(
-                ui::alert(
-                    SharedString::from(format!("broken-{}", s.key)),
-                    AlertVariant::Error,
+        let title = crate::tr_with("%{name} stopped", &[("name", &name)]);
+        let copy = format!("{title}\n{why}");
+        div().child(
+            ThreadErrorBanner::new(ThreadBannerKind::Error, title)
+                .body(why.to_owned())
+                .action(
+                    CarbonButton::new("restart", crate::tr("Try again"))
+                        .variant(ButtonVariant::Secondary)
+                        .size(ButtonSize::Sm)
+                        .on_click(cx.listener(|this, _, window, cx| this.restart(window, cx))),
                 )
-                .title(crate::tr_with("%{name} stopped", &[("name", &name)]))
-                .words(why.to_owned()),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        ui::button("restart", crate::tr("Try again"), Weight::Secondary)
-                            .on_click(cx.listener(|this, _, window, cx| this.restart(window, cx))),
-                    )
-                    .child(
-                        ui::button(
-                            "diagnose",
-                            crate::tr("Open Maintenance & diagnostics"),
-                            Weight::Quiet,
-                        )
+                .action(
+                    CarbonButton::new("diagnose", crate::tr("Open Maintenance & diagnostics"))
+                        .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::Sm)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.open_tab(crate::pages::Tab::Diagnostics, window, cx);
                         })),
-                    ),
-            )
+                )
+                .action(copy_button(
+                    SharedString::from(format!("broken-copy-{}", s.key)),
+                    copy,
+                )),
+        )
     }
 
     /// The agent asks to be signed in before it opens the session.

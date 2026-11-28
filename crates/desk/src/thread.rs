@@ -36,8 +36,9 @@ pub use welcome::Onboarding;
 use std::{path::Path, sync::Arc};
 
 use agent_client_protocol::v1::schema::{
-    Plan, PlanEntryStatus, SessionConfigKind, SessionConfigOptionCategory,
-    SessionConfigSelectOptions, ToolCallContent, ToolCallStatus, ToolKind,
+    Plan, PlanEntryStatus, SessionConfigKind, SessionConfigOptionCategory, SessionConfigSelect,
+    SessionConfigSelectOption, SessionConfigSelectOptions, ToolCallContent, ToolCallStatus,
+    ToolKind,
 };
 use gpui::component::{
     bubble::{Bubble, BubbleContent, BubbleVariant},
@@ -49,6 +50,18 @@ use gpui::component::{
     scroll::ScrollableElement as _,
 };
 use gpui::{AnyElement, Context, Div, Entity, SharedString, div, prelude::*, px};
+use u0ui::{
+    components::{
+        button::{Button as CarbonButton, ButtonSize, ButtonVariant},
+        dialog::{Dialog, DialogSize},
+    },
+    icons::{CarbonIcon, Icon as CarbonGlyph},
+    t3::timeline::{DividerKind, TimelineDivider},
+    u0::{
+        panels::image_viewer::{ImageViewer, ImageViewerTexts},
+        thread::{MessageImage, ThinkingBlock, ThinkingBlockTexts},
+    },
+};
 
 use crate::{
     desk::Desk,
@@ -60,6 +73,28 @@ use crate::{
     ui::{self, Mark},
     when,
 };
+
+/// Shared `u0ui::u0::panels::image_viewer::ImageViewer` builder for both
+/// in-thread images (`Desk::zoomed`) and composer attachments (`Desk::view_image`).
+pub(crate) fn image_viewer(
+    id: impl Into<gpui::ElementId>,
+    name: impl Into<SharedString>,
+    src: gpui::ImageSource,
+    bytes: &[u8],
+) -> ImageViewer {
+    let mut viewer = ImageViewer::new(id, name).src(src).texts(ImageViewerTexts {
+        zoom_out: crate::tr("Zoom out"),
+        zoom_in: crate::tr("Zoom in"),
+        fit: crate::tr("Fit"),
+        ..ImageViewerTexts::default()
+    });
+    if let Ok(dim) = imagesize::blob_size(bytes)
+        && let (Ok(w), Ok(h)) = (u32::try_from(dim.width), u32::try_from(dim.height))
+    {
+        viewer = viewer.dimensions(w, h);
+    }
+    viewer
+}
 
 /// A picture of the session's as GPUI draws it: decoded once, and known
 /// after that by its hash, as GPUI keeps an image of its own.
@@ -454,26 +489,31 @@ pub fn plan_steps(plan: &Plan) -> Vec<(kinds::Status, String)> {
         .collect()
 }
 
-/// The choices of a select option: `(id, name, current)` each, and the
-/// name of the current one.
 /// A menu's choices: `(id, name, current)` each.
 type Choices = Vec<(String, String, bool)>;
 
-pub(crate) fn select_choices(kind: &SessionConfigKind) -> Option<(String, Choices)> {
+pub(crate) fn select_options(
+    kind: &SessionConfigKind,
+) -> Option<(&SessionConfigSelect, Vec<&SessionConfigSelectOption>)> {
     let SessionConfigKind::Select(select) = kind else {
         return None;
     };
-    let all: Vec<_> = match &select.options {
+    let all = match &select.options {
         SessionConfigSelectOptions::Ungrouped(o) => o.iter().collect(),
         SessionConfigSelectOptions::Grouped(g) => g.iter().flat_map(|g| g.options.iter()).collect(),
         _ => return None,
     };
+    Some((select, all))
+}
+
+pub(crate) fn select_choices(kind: &SessionConfigKind) -> Option<(String, Choices)> {
+    let (select, all) = select_options(kind)?;
     let current = all
         .iter()
         .find(|o| o.value == select.current_value)
         .map_or_else(|| select.current_value.0.to_string(), |o| o.name.clone());
     let choices = all
-        .iter()
+        .into_iter()
         .map(|o| {
             (
                 o.value.0.to_string(),
@@ -579,20 +619,13 @@ impl Desk {
         let origin = self.origin_of(s).and_then(|k| self.sessions.at(k));
         let handoff = s.handoff_agent().map(|from| {
             let from_name = self.name_of(from);
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .mt(px(8.))
-                .child(div().flex_1().h(px(1.)).bg(theme::border()))
-                .child(meta(
-                    faces,
-                    crate::tr_with(
-                        "Handed off from %{from} to %{to} · context carried over",
-                        &[("from", &from_name), ("to", &name)],
-                    ),
-                ))
-                .child(div().flex_1().h(px(1.)).bg(theme::border()))
+            div().mt(px(8.)).child(TimelineDivider::new(
+                DividerKind::Handoff,
+                crate::tr_with(
+                    "Handed off from %{from} to %{to} · context carried over",
+                    &[("from", &from_name), ("to", &name)],
+                ),
+            ))
         });
         // Scripts run in the new worktree: what they were, whether the
         // session still waits for them, where to see them.
@@ -1061,47 +1094,18 @@ impl Desk {
                     .into_any_element()
             }
             Item::Thought { text, secs } => {
-                let open = self.expanded.contains(&key);
-                let toggle = key.clone();
-                let label = match secs {
-                    Some(n) => crate::tr_with("Thought for %{n}s", &[("n", &n)]),
-                    None => crate::tr("Thinking"),
-                };
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        step()
-                            .id(SharedString::from(key.clone()))
-                            .cursor_pointer()
-                            .hover(|st| st.bg(theme::hover()))
-                            .child(icon(if open {
-                                "chevron-down"
-                            } else {
-                                "chevron-right"
-                            }))
-                            .child(
-                                verb(faces, label)
-                                    .when(secs.is_none(), |d| d.text_color(theme::accent())),
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| this.toggle(&toggle, cx))),
-                    )
-                    .when(open, |d| {
-                        d.child(
-                            div()
-                                .ml(px(33.))
-                                .pl(px(12.))
-                                .border_l_1()
-                                .border_color(theme::tag_line())
-                                .child(
-                                    ui::text(faces, text.clone())
-                                        .text_size(px(crate::style::BODY))
-                                        .line_height(px(21.))
-                                        .text_color(theme::muted()),
-                                ),
-                        )
+                let mut block = ThinkingBlock::new(SharedString::from(key.clone()))
+                    .live(secs.is_none())
+                    .default_open(self.expanded.contains(&key))
+                    .texts(ThinkingBlockTexts {
+                        thinking: crate::tr("Thinking"),
+                        ..ThinkingBlockTexts::default()
                     })
-                    .into_any_element()
+                    .child(text.clone());
+                if let Some(n) = secs {
+                    block = block.seconds(*n);
+                }
+                block.into_any_element()
             }
             Item::Tool(tool) => self.tool(faces, s, i, tool, cx).into_any_element(),
             Item::Asked(asked) => self.asked(faces, s, &key, asked, cx).into_any_element(),
@@ -1116,24 +1120,34 @@ impl Desk {
             },
             Item::Plan(plan) => self.plan_card(s, i, plan, cx).into_any_element(),
             // An image, yours under what you said, the agent's in its
-            // reply, as high as its row is taken to be before the picture
-            // is read; a click looks at it large.
+            // reply; a click looks at it large in ImageViewer.
             Item::Image { image, yours } => {
-                let (w, h) = if *yours { (240., 180.) } else { (480., 360.) };
+                let (width, height) = imagesize::blob_size(&image.bytes)
+                    .map_or(if *yours { (240., 180.) } else { (320., 240.) }, |dim| {
+                        (dim.width as f32, dim.height as f32)
+                    });
+                let (width, height) = if *yours {
+                    let scale = (240. / width).min(180. / height).min(1.);
+                    (width * scale, height * scale)
+                } else {
+                    (width, height)
+                };
                 let at = (s.key, i);
+                let desk = cx.entity();
                 div()
                     .flex()
                     .px(px(10.))
                     .when(*yours, Styled::justify_end)
                     .child(
-                        div()
-                            .id(SharedString::from(format!("{key}-image")))
-                            .cursor_pointer()
-                            .child(gpui::img(picture(image)).max_w(px(w)).h(px(h)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.zoom = Some(at);
-                                cx.notify();
-                            })),
+                        MessageImage::new(SharedString::from(format!("{key}-image")), "")
+                            .src(picture(image))
+                            .dimensions(width, height)
+                            .on_open(move |_, cx| {
+                                desk.update(cx, |this, cx| {
+                                    this.zoom = Some(at);
+                                    cx.notify();
+                                });
+                            }),
                     )
                     .into_any_element()
             }
@@ -1202,42 +1216,35 @@ impl Desk {
                 };
                 let open = self.expanded.contains(&key);
                 let toggle = key.clone();
-                let mut col = div().flex().flex_col().gap(px(6.)).child(
-                    div()
-                        .id(SharedString::from(format!("{key}-compact")))
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .when(summary.is_some(), |d| {
-                            d.cursor_pointer().on_click(
-                                cx.listener(move |this, _, _, cx| this.toggle(&toggle, cx)),
-                            )
-                        })
-                        .child(div().flex_1().h(px(1.)).bg(theme::border()))
-                        .child(meta(faces, label))
-                        .when(summary.is_some(), |d| {
-                            d.child(
-                                ui::icon(
-                                    if open {
-                                        "chevron-down"
-                                    } else {
-                                        "chevron-right"
-                                    },
-                                    12.,
-                                )
-                                .text_color(theme::faint()),
-                            )
-                        })
-                        .child(div().flex_1().h(px(1.)).bg(theme::border())),
-                );
+                let divider = TimelineDivider::new(DividerKind::Compact, label);
+                let head = div()
+                    .id(SharedString::from(format!("{key}-compact")))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .when(summary.is_some(), |d| {
+                        d.cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| this.toggle(&toggle, cx)))
+                    })
+                    .child(div().flex_1().min_w(px(0.)).child(divider))
+                    .when(summary.is_some(), |d| {
+                        d.child(
+                            CarbonGlyph::carbon(if open {
+                                CarbonIcon::ChevronDown
+                            } else {
+                                CarbonIcon::ChevronRight
+                            })
+                            .size_length(px(12.))
+                            .color(theme::faint()),
+                        )
+                    });
+                let mut col = div().flex().flex_col().gap(px(6.)).child(head);
                 if open && let Some(sum) = summary {
                     col = col.child(well(faces).font_family(faces.ui.clone()).child(sum.clone()));
                 }
                 col.into_any_element()
             }
-            Item::Ended { reason, secs } => self
-                .ended(faces, s, i, *reason, *secs, cx)
-                .into_any_element(),
+            Item::Ended { reason, secs } => self.ended(s, i, *reason, *secs, cx).into_any_element(),
         }
     }
 
@@ -1340,12 +1347,12 @@ impl Desk {
         card
     }
 
-    /// The image looked at large, over the whole window: the session's
-    /// others before and after it a click away; a click outside closes it.
+    /// The image looked at large in `ImageViewer` inside a Carbon `Dialog`,
+    /// with previous/next navigation across the session's images.
     pub(crate) fn zoomed(
         &self,
-        faces: &Faces,
-        window: &gpui::Window,
+        _faces: &Faces,
+        _window: &gpui::Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
         let (key, item) = self.zoom?;
@@ -1361,78 +1368,79 @@ impl Desk {
             return None;
         };
         let at = images.iter().position(|n| *n == item)?;
-        let size = window.viewport_size();
-        let step = |id: &'static str, icon: &str, tip: &'static str, to: Option<usize>| {
-            ui::icon_button(id, icon, crate::tr(tip))
-                .size(px(36.))
-                .rounded_full()
-                .bg(theme::panel())
-                .text_color(theme::text2())
-                .when(to.is_none(), gpui::Styled::invisible)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    if let Some(to) = to {
-                        this.zoom = Some((key, to));
-                        cx.notify();
-                    }
-                }))
-        };
         let before = at.checked_sub(1).map(|n| images[n]);
         let after = images.get(at + 1).copied();
+        let title = if images.len() > 1 {
+            crate::tr_with(
+                "%{n} of %{all}",
+                &[("n", &(at + 1)), ("all", &images.len())],
+            )
+        } else {
+            crate::tr_with("Image %{n}", &[("n", &(at + 1))])
+        };
+        let desk_close = cx.entity();
+        let mut body = div().flex().flex_col().gap(px(8.)).child(image_viewer(
+            SharedString::from(format!("zoom-viewer-{key}-{item}")),
+            title.clone(),
+            picture(image),
+            &image.bytes,
+        ));
+        if images.len() > 1 {
+            let desk_prev = cx.entity();
+            let desk_next = cx.entity();
+            body = body.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        CarbonButton::new("zoom-before", crate::tr("The one before"))
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Sm)
+                            .icon(CarbonIcon::ChevronLeft)
+                            .disabled(before.is_none())
+                            .on_click(move |_, _, cx| {
+                                if let Some(to) = before {
+                                    desk_prev.update(cx, |this, cx| {
+                                        this.zoom = Some((key, to));
+                                        cx.notify();
+                                    });
+                                }
+                            }),
+                    )
+                    .child(
+                        CarbonButton::new("zoom-after", crate::tr("The one after"))
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Sm)
+                            .icon(CarbonIcon::ChevronRight)
+                            .disabled(after.is_none())
+                            .on_click(move |_, _, cx| {
+                                if let Some(to) = after {
+                                    desk_next.update(cx, |this, cx| {
+                                        this.zoom = Some((key, to));
+                                        cx.notify();
+                                    });
+                                }
+                            }),
+                    ),
+            );
+        }
         Some(
-            div()
-                .id("zoom")
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap(px(16.))
-                .bg(gpui::black().opacity(0.78))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.zoom = None;
-                    cx.notify();
-                }))
-                .child(step(
-                    "zoom-before",
-                    "chevron-left",
-                    "The one before",
-                    before,
-                ))
-                .child(
-                    gpui::img(picture(image))
-                        .max_w(size.width - px(160.))
-                        .max_h(size.height - px(120.)),
-                )
-                .child(step("zoom-after", "chevron-right", "The one after", after))
-                .child(
-                    div()
-                        .absolute()
-                        .top(px(14.))
-                        .right(px(14.))
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .child(
-                            ui::text(
-                                faces,
-                                crate::tr_with(
-                                    "%{n} of %{all}",
-                                    &[("n", &(at + 1)), ("all", &images.len())],
-                                ),
-                            )
-                            .text_size(px(crate::style::CAPTION))
-                            .text_color(theme::muted()),
-                        )
-                        .child(
-                            ui::icon_button("zoom-close", "x", crate::tr("Close"))
-                                .text_color(theme::text2())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.zoom = None;
-                                    cx.notify();
-                                })),
-                        ),
-                )
+            Dialog::new("zoom-dialog")
+                .open(true)
+                .size(DialogSize::Lg)
+                .passive(true)
+                .title(title)
+                .close_label(crate::tr("Close"))
+                .on_open_change(move |open, _, cx| {
+                    if !open {
+                        desk_close.update(cx, |this, cx| {
+                            this.zoom = None;
+                            cx.notify();
+                        });
+                    }
+                })
+                .child(body)
                 .into_any_element(),
         )
     }

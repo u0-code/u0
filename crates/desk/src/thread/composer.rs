@@ -12,7 +12,7 @@ use gpui::component::{
     menu::PopupMenu,
     popover::Popover,
     progress::ProgressCircle,
-    speech::{SpeechButton, SpeechIndicator, SpeechStatus},
+    speech::{SpeechButton, SpeechStatus},
 };
 use gpui::{
     AnyElement, Context, Div, Entity, FontWeight, InteractiveElement as _, IntoElement,
@@ -29,9 +29,10 @@ use u0ui::{
         AttachmentImage, AttachmentImageState, AttachmentTexts, BannerKind, CommandMenuItem,
         CommandMenuSection, ComposerAttachmentStrip, ComposerBanner, ComposerBannerStack,
         ComposerCommandMenu, ComposerPrimaryActions, ComposerState, ContextChip, ContextChipKind,
-        PrimaryActionTexts, ReadOnlyComposerBar,
+        PrimaryActionTexts, ReadOnlyComposerBar, VoiceInputPill, VoiceState, VoiceTexts,
     },
-    tokens::ColorRole,
+    tokens::{ColorRole, TypeStyle},
+    typography::TypeStyled as _,
     u0::composer::{ChipKind, ComposerChip},
 };
 
@@ -57,7 +58,7 @@ impl Desk {
         let Some(s) = self.session().or(unbegun.as_ref()) else {
             return div();
         };
-        if let Some(shut) = self.shut(faces, s, column, cx) {
+        if let Some(shut) = self.shut(s, column, cx) {
             return shut;
         }
         let name = self.name_of(&s.meta.agent);
@@ -243,7 +244,6 @@ impl Desk {
             )
             .children(self.replying_row(faces, cx))
             .children(ctx_strip)
-            .children(self.chip_preview_row(faces, cx))
             .children(self.note_row(faces, cx))
             .child(
                 div()
@@ -273,93 +273,46 @@ impl Desk {
             .w(px(column))
             .gap(px(8.))
             .children(self.queued_list(s, agent_name, cx))
-            .children(self.dictation_row(faces, cx))
+            .children(self.dictation_row(cx))
             .children(self.mention_chips(faces, s, cx))
             .child(box_el)
     }
 
-    /// `.tc-dict` (`ThreadComposer.dc.html`): Apple's on-device speech bar, or
+    /// `.tc-dict` (`VoiceInputPill`): Apple's on-device speech bar, or
     /// the Writer tidying punctuation and names.
-    fn dictation_row(&self, faces: &Faces, cx: &mut Context<Self>) -> Option<Div> {
+    fn dictation_row(&self, cx: &mut Context<Self>) -> Option<VoiceInputPill> {
         let d = self.dictation.as_ref()?;
         let speech = &self.speech.as_ref()?.state;
         let listening = speech.read(cx).status() == SpeechStatus::Recording;
-        let cleaning = d.cleaning.is_some();
-        let (word, detail, action_label, finish_on_click) = if cleaning {
-            (
-                crate::tr("Tidying"),
-                crate::tr("The Writer fixes punctuation and names"),
-                crate::tr("Skip"),
-                false,
-            )
+        let state = if d.cleaning.is_some() {
+            VoiceState::Cleaning
         } else if listening {
-            let text = if d.heard.is_empty() || !self.settings.voice.live_words {
-                crate::tr("Listening…")
-            } else {
-                SharedString::from(d.heard.clone())
-            };
-            (crate::tr("Listening"), text, crate::tr("Done"), true)
+            VoiceState::Recording
         } else {
-            let text = if d.heard.is_empty() {
-                crate::tr("Waiting for speech recognition…")
-            } else {
-                SharedString::from(d.heard.clone())
-            };
-            (crate::tr("Listening"), text, crate::tr("Cancel"), false)
+            VoiceState::Starting
         };
-        let desk_act = cx.entity();
+        let recording = if d.heard.is_empty() || !self.settings.voice.live_words {
+            crate::tr("Listening")
+        } else {
+            SharedString::from(d.heard.clone())
+        };
+        let (desk_stop, desk_cancel) = (cx.entity(), cx.entity());
         Some(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .min_h(px(36.))
-                .pl(px(12.))
-                .pr(px(4.))
-                .bg(theme::role(ColorRole::Layer01))
-                .border_1()
-                .border_color(theme::role(ColorRole::BorderSubtle01))
-                .child(if listening {
-                    SpeechIndicator::new(speech)
-                        .with_size(px(16.))
-                        .into_any_element()
-                } else {
-                    CarbonGlyph::carbon(CarbonIcon::Microphone)
-                        .size_length(px(16.))
-                        .color(theme::role(ColorRole::IconPrimary))
-                        .flex_none()
-                        .into_any_element()
+            VoiceInputPill::new("dictation", state)
+                .texts(VoiceTexts {
+                    recording,
+                    starting: crate::tr("Waiting for speech recognition…"),
+                    cleaning: crate::tr("Tidying"),
+                    discard: crate::tr("Cancel"),
+                    stop: crate::tr("Done"),
+                    ..VoiceTexts::default()
                 })
-                .child(
-                    ui::text(faces, word)
-                        .flex_none()
-                        .text_size(px(14.))
-                        .line_height(px(20.))
-                        .font_weight(FontWeight::SEMIBOLD),
-                )
-                .child(
-                    ui::text(faces, detail)
-                        .flex_1()
-                        .min_w(px(0.))
-                        .truncate()
-                        .text_size(px(14.))
-                        .line_height(px(20.))
-                        .text_color(theme::role(ColorRole::TextSecondary)),
-                )
-                .child(
-                    CarbonButton::new("dictation-end", action_label)
-                        .variant(ButtonVariant::Ghost)
-                        .size(ButtonSize::Sm)
-                        .on_click(move |_, window, cx| {
-                            desk_act.update(cx, |this, cx| {
-                                if finish_on_click {
-                                    this.finish_dictation(cx);
-                                } else {
-                                    this.cancel_dictation(window, cx);
-                                }
-                            });
-                        }),
-                ),
+                .on_stop(move |_, cx| {
+                    desk_stop.update(cx, Desk::finish_dictation);
+                })
+                .on_cancel(move |window, cx| {
+                    desk_cancel.update(cx, |this, cx| this.cancel_dictation(window, cx));
+                }),
         )
     }
 
@@ -506,7 +459,8 @@ impl Desk {
                     this.put_line("", window, cx);
                     cx.notify();
                     cx.stop_propagation();
-                } else if this.composer.previewing_chip.take().is_some()
+                } else if this.composer.noting.take().is_some()
+                    || this.composer.previewing_chip.take().is_some()
                     || this.composer.held.take().is_some()
                 {
                     cx.notify();
@@ -545,97 +499,24 @@ impl Desk {
         (*k == key && self.composer.input.read(cx).value().is_empty()).then_some(next.as_str())
     }
 
-    /// Read-only composer bar (`ReadOnlyComposerBar`) for archived or subagent
-    /// threads.
-    fn shut(&self, faces: &Faces, s: &Session, column: f32, cx: &mut Context<Self>) -> Option<Div> {
-        if let Some(m) = self
+    /// Read-only composer bar (`ReadOnlyComposerBar`) for remote read-only,
+    /// archived, or subagent threads.
+    fn shut(&self, s: &Session, column: f32, cx: &mut Context<Self>) -> Option<Div> {
+        let mut caption = None;
+        let bar = if let Some(m) = self
             .machine(s.host)
             .filter(|m| m.host != crate::hub::Host::HERE && m.scope == crate::access::Scope::Read)
         {
-            let placeholder = crate::tr_with(
-                "One at a time: write the next after %{host} answers.",
-                &[("host", &m.name)],
-            );
-            let note = crate::tr_with(
+            caption = Some(crate::tr_with(
                 "Read only: you watch the threads, diffs and files of %{host}'s projects, and change nothing. Permission cards, terminals and settings stay with %{host}.",
                 &[("host", &m.name)],
-            );
-            return Some(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_none()
-                    .items_center()
-                    .pb(px(16.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(12.))
-                            .w(px(column))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .bg(theme::role(u0ui::tokens::ColorRole::Layer01))
-                                    .child(
-                                        div()
-                                            .min_h(px(64.))
-                                            .px(px(16.))
-                                            .pt(px(12.))
-                                            .pb(px(8.))
-                                            .text_size(px(14.))
-                                            .line_height(px(20.))
-                                            .text_color(theme::role(
-                                                u0ui::tokens::ColorRole::TextDisabled,
-                                            ))
-                                            .child(placeholder),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(12.))
-                                            .h(px(36.))
-                                            .px(px(16.))
-                                            .text_size(px(12.))
-                                            .text_color(theme::role(
-                                                u0ui::tokens::ColorRole::TextDisabled,
-                                            ))
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(px(6.))
-                                                    .child(crate::tr("Attach"))
-                                                    .child(
-                                                        u0ui::Icon::carbon(
-                                                            u0ui::icons::CarbonIcon::Add,
-                                                        )
-                                                        .size_length(px(16.))
-                                                        .color(theme::role(
-                                                            u0ui::tokens::ColorRole::IconDisabled,
-                                                        )),
-                                                    ),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .child(crate::tr("Up to 4 files · 10 MB")),
-                                            )
-                                            .child(crate::tr("Send")),
-                                    ),
-                            )
-                            .child(
-                                ui::text(faces, note)
-                                    .text_size(px(12.))
-                                    .line_height(px(16.))
-                                    .text_color(theme::role(u0ui::tokens::ColorRole::TextHelper)),
-                            ),
-                    ),
-            );
-        }
-        let bar = if s.meta.flags.archived {
+            ));
+            ReadOnlyComposerBar::new(crate::tr_with(
+                "One at a time: write the next after %{host} answers.",
+                &[("host", &m.name)],
+            ))
+            .status(crate::tr("read only"))
+        } else if s.meta.flags.archived {
             let key = s.key;
             let desk = cx.entity();
             ReadOnlyComposerBar::new(crate::tr("Archived. Restore it to write in it again."))
@@ -669,12 +550,22 @@ impl Desk {
             )
         };
         Some(
-            div()
-                .flex()
-                .flex_none()
-                .justify_center()
-                .pb(px(18.))
-                .child(div().w(px(column)).child(bar)),
+            div().flex().flex_none().justify_center().pb(px(18.)).child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .w(px(column))
+                    .child(bar)
+                    .when_some(caption, |col, note| {
+                        col.child(
+                            div()
+                                .type_style(TypeStyle::Label01)
+                                .text_color(theme::role(ColorRole::TextHelper))
+                                .child(note),
+                        )
+                    }),
+            ),
         )
     }
 
@@ -1177,60 +1068,6 @@ impl Desk {
         Some(row)
     }
 
-    /// Preview card for an attached text/excerpt chip when clicked.
-    fn chip_preview_row(&self, faces: &Faces, cx: &mut Context<Self>) -> Option<Div> {
-        let n = self.composer.previewing_chip?;
-        let Some(mention::Attached::Text(chip)) = self.composer.draft.attached.get(n) else {
-            return None;
-        };
-        let preview: String = chip.text.lines().take(8).collect::<Vec<_>>().join("\n");
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .mx(px(10.))
-                .mt(px(8.))
-                .p(px(10.))
-                .bg(theme::well())
-                .border_1()
-                .border_color(theme::border())
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(
-                            ui::text(faces, crate::tr(chip.kind.name()))
-                                .flex_1()
-                                .text_size(px(crate::style::CAPTION))
-                                .text_color(theme::muted()),
-                        )
-                        .child(
-                            ui::button("chip-note-btn", crate::tr("Edit"), ui::Weight::Quiet)
-                                .h(px(22.))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.composer.previewing_chip = None;
-                                    this.begin_note(n, window, cx);
-                                })),
-                        )
-                        .child(
-                            ui::icon_button("chip-preview-close", "x", crate::tr("Close"))
-                                .size(px(20.))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.composer.previewing_chip = None;
-                                    cx.notify();
-                                })),
-                        ),
-                )
-                .child(
-                    ui::mono(faces, preview)
-                        .text_size(px(crate::style::CAPTION))
-                        .text_color(theme::text2()),
-                ),
-        )
-    }
-
     /// Notices above the composer (`ComposerBannerStack` + `ComposerBanner`).
     fn banners_above(
         &self,
@@ -1673,7 +1510,10 @@ impl Desk {
                             .in_composer(true)
                             .remove_label(remove_label)
                             .on_click(move |_, cx| {
-                                desk_click.update(cx, |this, cx| this.toggle_chip_preview(n, cx));
+                                desk_click.update(cx, |this, cx| {
+                                    this.composer.noting = None;
+                                    this.toggle_chip_preview(n, cx);
+                                });
                             })
                             .on_remove(move |_, cx| {
                                 desk_rm.update(cx, |this, cx| this.detach(n, cx));
@@ -1739,11 +1579,10 @@ impl Desk {
         )
     }
 
-    /// The attached image `n` at full size, in a dialog that fits the
-    /// window; a click outside it or Escape closes it.
+    /// The attached image `n` at full size in `ImageViewer`, in a dialog
+    /// that fits the window; a click outside it or Escape closes it.
     fn view_image(&self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
         use gpui::component::WindowExt as _;
-        use gpui::{ObjectFit, StyledImage as _};
         let Some(mention::Attached::Image { mime, bytes }) = self.composer.draft.attached.get(n)
         else {
             return;
@@ -1752,10 +1591,11 @@ impl Desk {
             gpui::ImageFormat::from_mime_type(mime.as_str()).unwrap_or(gpui::ImageFormat::Png),
             bytes.clone(),
         ));
+        let bytes = bytes.clone();
         let name = crate::tr_with("Image %{n}", &[("n", &(n + 1))]);
         window.open_dialog(cx, move |dialog, window, _| {
             let room = window.viewport_size();
-            let (w, h) = (room.width * 0.8, room.height * 0.8);
+            let w = (room.width * 0.72).min(px(960.));
             dialog
                 .w(w)
                 .p_0()
@@ -1764,22 +1604,21 @@ impl Desk {
                 .bg(theme::role(ColorRole::Layer01))
                 .overlay_closable(true)
                 .title(name.clone())
-                .child(
-                    div().flex().justify_center().p(px(16.)).child(
-                        gpui::img(gpui::ImageSource::Image(picture.clone()))
-                            .max_w(w - px(32.))
-                            .max_h(h - px(96.))
-                            .object_fit(ObjectFit::Contain),
-                    ),
-                )
+                .child(super::image_viewer(
+                    SharedString::from(format!("attached-image-viewer-{n}")),
+                    name.clone(),
+                    gpui::ImageSource::Image(picture.clone()),
+                    &bytes,
+                ))
         });
     }
 
     /// Expanded excerpt preview (`ComposerChip`) and note field when a text
-    /// chip is clicked (`self.composer.noting`).
+    /// chip is clicked (`self.composer.noting` or `self.composer.previewing_chip`).
     fn note_row(&self, _faces: &Faces, cx: &mut Context<Self>) -> Option<Div> {
         use crate::desk::mention::{Attached, Chip};
-        let n = self.composer.noting?;
+        let n = self.composer.noting.or(self.composer.previewing_chip)?;
+        let editing = self.composer.noting == Some(n);
         let Some(Attached::Text(chip)) = self.composer.draft.attached.get(n) else {
             return None;
         };
@@ -1791,6 +1630,8 @@ impl Desk {
         };
         let has_origin = matches!(chip, Chip { from: Some(_), .. });
         let desk_rm = cx.entity();
+        let desk_edit = cx.entity();
+        let desk_close = cx.entity();
         let desk_back = cx.entity();
         let desk_copy = cx.entity();
         let preview = ComposerChip::new("composer-chip-preview", kind, crate::tr(chip.kind.name()))
@@ -1798,6 +1639,88 @@ impl Desk {
             .on_remove(move |_, cx| {
                 desk_rm.update(cx, |this, cx| this.detach(n, cx));
             });
+
+        let footer = if editing {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .h(px(32.))
+                        .px(px(8.))
+                        .flex()
+                        .items_center()
+                        .bg(theme::role(ColorRole::Field02))
+                        .border_b_1()
+                        .border_color(theme::role(ColorRole::BorderStrong01))
+                        .child(KitInput::new(&self.composer.note).appearance(false).small()),
+                )
+                .when(has_origin, |d| {
+                    d.child(
+                        CarbonButton::new("chip-back", crate::tr("Show where"))
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Sm)
+                            .on_click(move |_, window, cx| {
+                                desk_back.update(cx, |this, cx| {
+                                    this.go_back(n, window, cx);
+                                });
+                            }),
+                    )
+                })
+                .child(
+                    CarbonButton::new("chips-copy", crate::tr("Copy chips"))
+                        .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::Sm)
+                        .on_click(move |_, _, cx| {
+                            desk_copy.update(cx, Self::copy_chips);
+                        }),
+                )
+        } else {
+            div()
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap(px(4.))
+                .when(has_origin, |d| {
+                    d.child(
+                        CarbonButton::new("chip-back", crate::tr("Show where"))
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Sm)
+                            .on_click(move |_, window, cx| {
+                                desk_back.update(cx, |this, cx| {
+                                    this.go_back(n, window, cx);
+                                });
+                            }),
+                    )
+                })
+                .child(
+                    CarbonButton::new("chip-note-btn", crate::tr("Edit"))
+                        .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::Sm)
+                        .on_click(move |_, window, cx| {
+                            desk_edit.update(cx, |this, cx| {
+                                this.composer.previewing_chip = None;
+                                this.begin_note(n, window, cx);
+                            });
+                        }),
+                )
+                .child(
+                    CarbonButton::new("chip-preview-close", crate::tr("Close"))
+                        .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::Sm)
+                        .icon(CarbonIcon::Close)
+                        .icon_only(true)
+                        .on_click(move |_, _, cx| {
+                            desk_close.update(cx, |this, cx| {
+                                this.composer.previewing_chip = None;
+                                cx.notify();
+                            });
+                        }),
+                )
+        };
 
         Some(
             div()
@@ -1807,47 +1730,7 @@ impl Desk {
                 .px(px(16.))
                 .pt(px(10.))
                 .child(preview)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .h(px(32.))
-                                .px(px(8.))
-                                .flex()
-                                .items_center()
-                                .bg(theme::role(ColorRole::Field02))
-                                .border_b_1()
-                                .border_color(theme::role(ColorRole::BorderStrong01))
-                                .child(
-                                    KitInput::new(&self.composer.note).appearance(false).small(),
-                                ),
-                        )
-                        .when(has_origin, |d| {
-                            d.child(
-                                CarbonButton::new("chip-back", crate::tr("Show where"))
-                                    .variant(ButtonVariant::Ghost)
-                                    .size(ButtonSize::Sm)
-                                    .on_click(move |_, window, cx| {
-                                        desk_back.update(cx, |this, cx| {
-                                            this.go_back(n, window, cx);
-                                        });
-                                    }),
-                            )
-                        })
-                        .child(
-                            CarbonButton::new("chips-copy", crate::tr("Copy chips"))
-                                .variant(ButtonVariant::Ghost)
-                                .size(ButtonSize::Sm)
-                                .on_click(move |_, _, cx| {
-                                    desk_copy.update(cx, Self::copy_chips);
-                                }),
-                        ),
-                ),
+                .child(footer),
         )
     }
 

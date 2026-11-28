@@ -30,16 +30,6 @@ impl Desk {
             let laid_out = self.page == Page::Thread && self.guest_machine().is_none();
             left = left.child(Self::sidebar_folded(!laid_out, cx));
         }
-        if !matches!(
-            self.page,
-            Page::Thread | Page::Forge(_) | Page::Workflows | Page::Usage
-        ) {
-            left = left.child(
-                ui::icon_button("back", "chevron-left", crate::tr("Back · Esc")).on_click(
-                    cx.listener(|this, _, window, cx| this.open_page(Page::Thread, window, cx)),
-                ),
-            );
-        }
         match &self.page {
             Page::Thread => {
                 if let Some(m) = self.guest_machine() {

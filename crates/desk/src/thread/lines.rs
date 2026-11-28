@@ -15,6 +15,7 @@ use gpui::component::{
     message_scroller::{MessageScroller, MessageScrollerState},
     tab::{Tab, TabBar},
 };
+use u0ui::t3::timeline::{DividerKind, TimelineDivider};
 
 use super::{fold, step, verb};
 use crate::{
@@ -103,11 +104,8 @@ fn shown(view: crate::settings::View, items: &[Item], row: &fold::Row) -> bool {
 }
 
 impl Desk {
-    /// The lines of the session on screen, now; none for a draft not begun.
-    fn lines_now(&self) -> Vec<Line> {
-        let Some(s) = self.session() else {
-            return Vec::new();
-        };
+    /// The lines of `s` as projected through `fold::rows` and `shown`; empty for a draft.
+    pub(super) fn session_lines(&self, s: &Session) -> Vec<Line> {
         if s.is_draft() {
             return Vec::new();
         }
@@ -163,6 +161,12 @@ impl Desk {
             out.push(Line::State);
         }
         out
+    }
+
+    /// The lines of the session on screen, now; none for a draft not begun.
+    fn lines_now(&self) -> Vec<Line> {
+        self.session()
+            .map_or_else(Vec::new, |s| self.session_lines(s))
     }
 
     /// Bring the list in step with the session on screen: another session
@@ -404,6 +408,26 @@ impl Desk {
         let (Some(line), Some(s)) = (self.lines.get(ix), self.session()) else {
             return div().into_any_element();
         };
+        let before = ix.checked_sub(1).and_then(|p| self.lines.get(p));
+        let last = ix + 1 == self.lines.len();
+        self.render_line(&faces, s, line, before, last, column, cx)
+    }
+
+    /// Render one projected `Line` of `s` in a reading column of `column` px.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "renders one timeline line for either the active thread or an unfocused split pane"
+    )]
+    pub(super) fn render_line(
+        &self,
+        faces: &fonts::Faces,
+        s: &Session,
+        line: &Line,
+        before: Option<&Line>,
+        last: bool,
+        column: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         // A one-line row (a quiet call, a fold) sits right under another;
         // everything else stands 12 apart.
         let one = |l: &Line| match l {
@@ -414,29 +438,19 @@ impl Desk {
             Line::Row(fold::Row::Group { .. }) => true,
             _ => false,
         };
-        let before = ix.checked_sub(1).and_then(|p| self.lines.get(p));
         let gap = match before {
             None => 28.,
             Some(b) if one(b) && one(line) => 0.,
             Some(_) => 12.,
         };
-        let last = ix + 1 == self.lines.len();
         let el: AnyElement = match line {
-            Line::Head => self.turn_header(&faces, s, cx).into_any_element(),
-            Line::Said(you) => self.said_head(&faces, s, *you, cx).into_any_element(),
-            Line::Row(row) => self.row(&faces, s, row, cx),
-            Line::Since => div()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .child(div().flex_1().h(px(1.)).bg(theme::link().opacity(0.35)))
-                .child(
-                    ui::text(&faces, crate::tr("New since you last looked"))
-                        .text_size(px(crate::style::CAPTION))
-                        .text_color(theme::link()),
-                )
-                .child(div().flex_1().h(px(1.)).bg(theme::link().opacity(0.35)))
-                .into_any_element(),
+            Line::Head => self.turn_header(faces, s, cx).into_any_element(),
+            Line::Said(you) => self.said_head(faces, s, *you, cx).into_any_element(),
+            Line::Row(row) => self.row(faces, s, row, cx),
+            Line::Since => {
+                TimelineDivider::new(DividerKind::Now, crate::tr("New since you last looked"))
+                    .into_any_element()
+            }
             Line::State => match &s.state {
                 // One the agent keeps, of which u0 has no record: the agent
                 // says it all again, recorded as it comes.
@@ -452,11 +466,11 @@ impl Desk {
                             .items_center()
                             .gap(px(8.))
                             .child(gpui::component::spinner::Spinner::new().color(theme::faint()))
-                            .child(verb(&faces, crate::tr("Reading…"))),
+                            .child(verb(faces, crate::tr("Reading…"))),
                     )
                     .child(
                         ui::text(
-                            &faces,
+                            faces,
                             crate::tr_with(
                                 "u0 has no record of this thread yet, so %{name} sends it again; it shows at once next time.",
                                 &[("name", &self.name_of(&s.meta.agent))],
@@ -472,7 +486,7 @@ impl Desk {
                     .child(div().mx(px(2.)).child(ui::live_dot()))
                     .child(
                         verb(
-                            &faces,
+                            faces,
                             crate::tr_with(
                                 // One the agent keeps is opened (all that was
                                 // said in it said again, for a long one a
@@ -488,7 +502,7 @@ impl Desk {
                         .text_color(theme::accent()),
                     )
                     .into_any_element(),
-                State::SignIn => self.sign_in_card(&faces, s, cx).into_any_element(),
+                State::SignIn => self.sign_in_card(faces, s, cx).into_any_element(),
                 State::Broken(why) => self.broken(s, why, cx).into_any_element(),
                 _ => div().into_any_element(),
             },

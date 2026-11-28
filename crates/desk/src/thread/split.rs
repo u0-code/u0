@@ -270,20 +270,24 @@ impl Desk {
         cx: &mut Context<Self>,
     ) -> Div {
         let col = self.settings.width.column(pane_width);
-        let start = s.items.len().saturating_sub(40);
-        let mut items = div().flex().flex_col().gap(px(14.)).w(px(col)).py(px(24.));
-        if s.items.is_empty() {
+        let lines = self.session_lines(s);
+        let mut items = div().flex().flex_col().w_full();
+        if lines.is_empty() {
             items = items.child(
                 div()
-                    .py(px(40.))
+                    .w(px(col))
+                    .self_center()
+                    .py(px(64.))
                     .text_center()
                     .type_style(TypeStyle::Body01)
                     .text_color(theme::role(ColorRole::TextSecondary))
                     .child(crate::tr("Click to write in this thread")),
             );
         } else {
-            for (offset, item) in s.items[start..].iter().enumerate() {
-                items = items.child(self.item(faces, s, start + offset, item, cx));
+            for (ix, line) in lines.iter().enumerate() {
+                let before = ix.checked_sub(1).and_then(|p| lines.get(p));
+                let last = ix + 1 == lines.len();
+                items = items.child(self.render_line(faces, s, line, before, last, col, cx));
             }
         }
         let agent_name = self.name_of(&s.meta.agent);

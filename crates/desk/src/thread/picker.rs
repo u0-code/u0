@@ -8,7 +8,6 @@ use std::rc::Rc;
 
 use agent_client_protocol::v1::schema::{
     SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory as Category,
-    SessionConfigSelectOptions,
 };
 use gpui::component::{Selectable as _, kbd::Kbd, popover::Popover};
 use gpui::{Anchor, App, Context, Entity, SharedString, Window, div, prelude::*, px};
@@ -764,17 +763,11 @@ fn picker_option(o: &SessionConfigOption) -> Option<PickerOption> {
 
 /// What the agent says of its choice `value` of a select option.
 fn about_of(kind: &SessionConfigKind, value: &str) -> Option<String> {
-    let SessionConfigKind::Select(select) = kind else {
-        return None;
-    };
-    let found = match &select.options {
-        SessionConfigSelectOptions::Ungrouped(o) => o.iter().find(|o| &*o.value.0 == value),
-        SessionConfigSelectOptions::Grouped(g) => {
-            (g.iter().flat_map(|g| g.options.iter())).find(|o| &*o.value.0 == value)
-        }
-        _ => None,
-    };
-    found?.description.clone()
+    let (_, all) = super::select_options(kind)?;
+    all.into_iter()
+        .find(|o| &*o.value.0 == value)?
+        .description
+        .clone()
 }
 
 /// Whether a choice stands when `query` (lower case) is typed.
