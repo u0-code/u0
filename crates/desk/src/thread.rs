@@ -123,6 +123,12 @@ enum Object {
     Plain,
 }
 
+/// The key a call is opened under: its id, so that what is opened is
+/// that call alone, wherever the thread's items move it.
+fn tool_key(session: u64, tool: &Tool) -> String {
+    format!("{session}-call-{}", tool.call.tool_call_id)
+}
+
 /// What of a call's input its `title` names: the title itself when it is
 /// one of the strings the call was given (a command, a pattern, an
 /// address), or what follows the one word the agent put before such a
@@ -317,6 +323,32 @@ fn row_of(tool: &Tool, folder: &Path) -> Row {
         verb,
         object,
         kind,
+    }
+}
+
+/// Whether a command runs over more than one line (a script given to
+/// `python3 -c`, a heredoc): its row shows the first.
+fn several_lines(command: &str) -> bool {
+    command.trim().lines().skip(1).any(|l| !l.trim().is_empty())
+}
+
+/// What a command's row says of it, when it runs over several lines: its
+/// command, or the agent's title for it, as the row shows it (`row_of`).
+/// The row shows its first line, and opens to the whole of it.
+fn whole_command(call: &agent_client_protocol::v1::schema::ToolCall) -> Option<String> {
+    let said =
+        given(&call.title, call.raw_input.as_ref()).unwrap_or_else(|| call.title.trim().to_owned());
+    (call.kind == ToolKind::Execute && several_lines(&said)).then_some(said)
+}
+
+/// A command's first line, with "…" after it when more follow, so that
+/// its row stays one line.
+fn first_line(command: &str) -> String {
+    let first = command.trim().lines().next().unwrap_or_default().trim_end();
+    if several_lines(command) {
+        format!("{first} …")
+    } else {
+        first.to_owned()
     }
 }
 
@@ -1641,18 +1673,26 @@ impl Desk {
             .into_any_element()
     }
 
-    /// Whether the call at `i` is open: an edit and a command with output
+    /// Whether `tool` is open: an edit and a command with output
     /// start open, the rest closed; a click turns either over.
-    fn tool_open(&self, session: u64, i: usize, tool: &Tool) -> bool {
+    fn tool_open(&self, session: u64, tool: &Tool) -> bool {
         let call = &tool.call;
         if !has_body(tool) {
             return false;
         }
+        // A command starts open for what it printed (as text, or only as
+        // its raw result's fields), not for its own lines: a script of
+        // several shows its first until asked.
+        let printed = !tool.output_facts().is_empty()
+            || call.content.iter().any(|c| {
+                matches!(c, ToolCallContent::Content(x) if !text_of(&x.content).trim().is_empty())
+            });
         let first = match call.kind {
-            ToolKind::Edit | ToolKind::Execute => true,
+            ToolKind::Edit => true,
+            ToolKind::Execute => printed,
             _ => call.status == ToolCallStatus::Failed,
         };
-        first != self.expanded.contains(&format!("{session}-{i}"))
+        first != self.expanded.contains(&tool_key(session, tool))
     }
 
     fn tool(
@@ -1664,9 +1704,9 @@ impl Desk {
         cx: &mut Context<Self>,
     ) -> Div {
         let call = &tool.call;
-        let key = format!("{}-{i}", s.key);
+        let key = tool_key(s.key, tool);
         let row = row_of(tool, &s.meta.folder);
-        let open = self.tool_open(s.key, i, tool);
+        let open = self.tool_open(s.key, tool);
         let running = matches!(
             call.status,
             ToolCallStatus::Pending | ToolCallStatus::InProgress
@@ -1681,7 +1721,9 @@ impl Desk {
         });
 
         let object: AnyElement = match row.kind {
-            Object::Command => command(faces, &row.object, crate::style::LABEL).into_any_element(),
+            Object::Command => {
+                command(faces, &first_line(&row.object), crate::style::LABEL).into_any_element()
+            }
             Object::Mono => ui::one_line(
                 ui::mono(faces, row.object.clone())
                     .text_size(px(crate::style::LABEL))
@@ -1697,7 +1739,13 @@ impl Desk {
                     .into_any_element()
             }
             Object::Plain => {
-                ui::one_line(ui::text(faces, row.object.clone()).text_color(theme::text()))
+                // A command's own title of several lines shows its first.
+                let said = if call.kind == ToolKind::Execute {
+                    first_line(&row.object)
+                } else {
+                    row.object.clone()
+                };
+                ui::one_line(ui::text(faces, said).text_color(theme::text()))
                     .w_auto()
                     .min_w(px(0.))
                     .into_any_element()
@@ -1782,9 +1830,13 @@ impl Desk {
             );
         }
         let toggle = key.clone();
+        // A command of several lines shows its first; the whole of it on
+        // hover, and opened.
+        let whole = whole_command(call);
         let mut line = step()
             .id(SharedString::from(format!("{key}-row")))
             .group(group)
+            .when_some(whole.clone(), |d, whole| d.tooltip(ui::tip(whole)))
             .child(mark)
             .children(row.verb.map(|said| {
                 verb(faces, crate::tr(said)).when(running, |d| d.text_color(theme::accent()))
@@ -1793,8 +1845,9 @@ impl Desk {
             .when(added + gone > 0 && call.kind != ToolKind::Execute, |d| {
                 d.child(ui::counts(faces, added, gone, crate::style::CAPTION).gap(px(8.)))
             })
-            .children(tail)
-            .child(div().flex_1())
+            // What is said at the right (how long, failed) takes the room
+            // left and ends at the row's end, so that every row's lines up.
+            .child(tail.unwrap_or_else(|| div().flex_1().into_any_element()))
             .children(open_diff)
             .child(handy);
         if has_body(tool) {
@@ -1811,7 +1864,12 @@ impl Desk {
 
         // Opened, a call is its line and under it what it did, on the
         // well's ground: one surface, not a box round a box.
-        let mut body = div().flex().flex_col().gap(px(6.)).child(line);
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(line)
+            .children(whole.map(|whole| well(faces).child(whole)));
         let mut diff_n = 0;
         for (j, c) in call.content.iter().enumerate() {
             match c {
@@ -1955,7 +2013,8 @@ impl Desk {
 /// Whether a call has anything to open: a diff, an image, structured output,
 /// or output with words in it.
 fn has_body(tool: &Tool) -> bool {
-    !tool.images().is_empty()
+    whole_command(&tool.call).is_some()
+        || !tool.images().is_empty()
         || tool.external_url().is_some()
         || !tool.output_facts().is_empty()
         || tool.call.content.iter().any(|c| match c {
@@ -2134,6 +2193,41 @@ mod tests {
         assert_eq!(verb("pending"), Some("Wants to edit"));
         assert_eq!(verb("in_progress"), Some("Editing"));
         assert_eq!(verb("completed"), Some("Edited"));
+    }
+
+    #[test]
+    fn a_command_of_several_lines_shows_its_first_on_its_row() {
+        let script = "python3 -c \"\n import re, html\n s = open('a').read()\n\"";
+        assert!(several_lines(script));
+        assert_eq!(first_line(script), "python3 -c \" …");
+        assert!(!several_lines("cargo test\n"));
+        assert_eq!(first_line("cargo test\n"), "cargo test");
+    }
+
+    #[test]
+    fn a_command_opens_to_the_whole_of_what_its_row_shows() {
+        let call = |title: &str,
+                    input: serde_json::Value|
+         -> agent_client_protocol::v1::schema::ToolCall {
+            serde_json::from_value(serde_json::json!({
+                "toolCallId": "x", "title": title, "kind": "execute",
+                "status": "completed", "rawInput": input,
+            }))
+            .unwrap()
+        };
+        let script = "python3 -c \"\nprint(1)\n\"";
+        // Its title the command it was given.
+        let given = call(script, serde_json::json!({"CommandLine": script}));
+        assert_eq!(whole_command(&given).as_deref(), Some(script));
+        // The agent's own title, of several lines, with nothing that names it.
+        let own = call("Check the build\nthen the tests", serde_json::json!({}));
+        assert_eq!(
+            whole_command(&own).as_deref(),
+            Some("Check the build\nthen the tests")
+        );
+        // One line: nothing more to open to.
+        let short = call("cargo test", serde_json::json!({"command": "cargo test"}));
+        assert_eq!(whole_command(&short), None);
     }
 
     #[test]

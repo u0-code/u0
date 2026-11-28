@@ -22,11 +22,15 @@ The thread is the same for every agent:
   pattern or address it was given), the row says it in u0's words, in
   the tense of where the call stands: Reading or Read, Edited, Running or
   Ran, Searched, Fetched, Ran a subagent, and so on. Otherwise the row is
-  the agent's own title for the call, as it wrote it. A row opens to its
-  diff, what a command printed, or the text the call returned: set as
+  the agent's own title for the call, as it wrote it. Each row is one
+  line, how long a command took at its end; a command of several lines
+  shows its first, the whole of it on hover and opened. A row opens to
+  its diff, what a command printed, or the text the call returned: set as
   Markdown, except a file's text and a search's list of files and lines,
   which stay as printed. Past 400 lines, **Show all** opens the rest in
-  the right column. A finished turn's calls fold into one line
+  the right column. An edit and a command that printed something start
+  open, and what you open or close is that row alone. A finished turn's
+  calls fold into one line
   ("Read 3 files, ran 2 commands…"); a turn still running never folds.
 - **The plan**, with how many steps are done, **Copy the plan**, and
   **Keep it as PLAN.md in the folder**.
