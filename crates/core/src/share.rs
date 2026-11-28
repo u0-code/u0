@@ -402,6 +402,15 @@ impl Server {
         let (port, named) = (kept.port, kept.named.is_some());
         let bound = crate::policy::allows(crate::policy::Limit::Remote)
             .and_then(|()| link::take(port, |port| held(port, window && !named, named), spare()));
+        self.listen_bound(bound)
+    }
+
+    /// Hand an already-bound listener (and any port it moved from) to
+    /// `Sharing::listening`, then start network listening and awake hold.
+    fn listen_bound(
+        self: &Arc<Self>,
+        bound: Result<(std::net::TcpListener, Option<u16>), String>,
+    ) -> Result<(), String> {
         let mut sharing = self.sharing();
         if sharing.port().is_some() {
             return Ok(());
@@ -494,9 +503,9 @@ impl Server {
         let Ok(kept) = self.access().kept() else {
             return;
         };
-        let free = |p: u16| {
+        let bind = |p: u16| {
             std::net::TcpListener::bind(("127.0.0.1", p))
-                .map(drop)
+                .and_then(|l| l.set_nonblocking(true).map(|()| l))
                 .map_err(|e| format!("127.0.0.1:{p}: {e}"))
         };
         let checked = (1024..=u16::MAX)
@@ -505,28 +514,38 @@ impl Server {
             .ok_or_else(|| "A port is a number from 1024 to 65535".to_owned())
             .and_then(|()| {
                 if now == Some(port) {
-                    Ok(())
+                    Ok(None)
                 } else {
-                    free(port)
+                    bind(port).map(Some)
                 }
             })
-            .and_then(|()| match (kept.bind, port.checked_add(1)) {
-                (Bind::Here, _) => Ok(()),
+            .and_then(|listener| match (kept.bind, port.checked_add(1)) {
+                (Bind::Here, _) => Ok(listener),
                 (_, None) => Err("No port follows 65535 for the network".to_owned()),
-                (_, Some(next)) if network == Some(next) => Ok(()),
-                (_, Some(next)) => free(next),
+                (_, Some(next)) if network == Some(next) => Ok(listener),
+                (_, Some(next)) => bind(next).map(|_| listener),
             });
-        if let Err(why) = checked {
-            let what = format!("u0 cannot listen on port {port}");
-            return self.say(Event::Notice(Err((what, why))));
-        }
+        let listener = match checked {
+            Ok(listener) => listener,
+            Err(why) => {
+                let what = format!("u0 cannot listen on port {port}");
+                return self.say(Event::Notice(Err((what, why))));
+            }
+        };
         self.keep_port(kept.port, port);
         let mut sharing = self.sharing();
-        if sharing.listening.is_some() && sharing.port() != Some(port) {
+        if sharing.listening.is_some()
+            && sharing.port() != Some(port)
+            && let Some(listener) = listener
+        {
             sharing.stop_tunnel();
             sharing.stop_listening();
             drop(sharing);
-            self.share_as_kept(true);
+            let allowed =
+                crate::policy::allows(crate::policy::Limit::Remote).map(|()| (listener, None));
+            if self.listen_bound(allowed).is_ok() && kept.tunnel {
+                self.tunnel();
+            }
         }
     }
 
@@ -910,6 +929,16 @@ mod tests {
         first.share(Share::Serve(false));
     }
 
+    /// A port outside OS ephemeral and `spare()` ranges with `port + 1` free too.
+    fn free_pair() -> u16 {
+        (30000..32768)
+            .find(|&p| {
+                std::net::TcpListener::bind(("127.0.0.1", p)).is_ok()
+                    && std::net::TcpListener::bind(("127.0.0.1", p + 1)).is_ok()
+            })
+            .expect("free port pair")
+    }
+
     #[test]
     fn a_port_chosen_is_listened_on_at_once_with_the_service_and_one_taken_is_refused() {
         let home = tempfile::tempdir().unwrap();
@@ -918,7 +947,7 @@ mod tests {
         serving(&heard).0.unwrap();
         server.access().change(|k| k.port = 4317);
         service_at(home.path(), 4317);
-        let chosen = held().0;
+        let chosen = free_pair();
         server.share(Share::Port(chosen));
         let (now, said) = serving(&heard);
         assert_eq!(now, Ok(chosen));
