@@ -73,7 +73,10 @@ one of two ways:
   `trycloudflare.com` address each time it starts, so devices must pair
   again with a new link. To keep one address, use a named tunnel of yours:
   enter its host name and its tunnel token, then **Use**. **Use a quick
-  tunnel** goes back.
+  tunnel** goes back. While a quick tunnel is up, the page warns of it
+  with its address and how many paired devices may do everything, and
+  **Stop tunnel**. Where your organisation's policy forbids listening,
+  the switch is off and says so.
 - **SSH port forwarding**, from the controlling Mac:
   `ssh -L 4317:127.0.0.1:4317 host`, then pair with the `127.0.0.1` link.
 - **A network.** Under **Reach › Listen on**, choose **Tailscale**, or

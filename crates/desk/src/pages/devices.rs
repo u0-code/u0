@@ -117,6 +117,18 @@ impl Desk {
             }
             Some(Some(Err(_)) | None) => crate::tr("Off: nothing listens, and no device comes in."),
         };
+        // This Mac's organisation may forbid it listening at all: the
+        // server refuses then, and the switch says so before it is tried.
+        let forbidden = self.pages.on == Host::HERE
+            && crate::policy::allows(crate::policy::Limit::Remote).is_err();
+        let about = if forbidden {
+            crate::tr_with(
+                "Off by %{org}'s policy.",
+                &[("org", &crate::policy::organization().unwrap_or_default())],
+            )
+        } else {
+            about
+        };
         // The switch says what runs: on only while it listens. Asked for
         // and failed, it is off, and why stands under it as trouble; a
         // click lets go of the wish, and the next asks again.
@@ -144,7 +156,7 @@ impl Desk {
                         }
                     },
                 )
-                .disabled(!known)
+                .disabled(!known || (forbidden && !asked))
                 .into_any_element()
             },
         );
@@ -233,6 +245,9 @@ impl Desk {
                     .collect::<Vec<_>>(),
             ),
         );
+        if listening && let Some(tunnel) = self.quick_tunnel(w) {
+            page = page.group(Group::new().item(tunnel));
+        }
         if listening {
             page = page
                 .group(group(
@@ -471,6 +486,42 @@ impl Desk {
                     .into_any_element()
             }),
         ]
+    }
+
+    /// A warning while this Mac is reached through a quick tunnel: an
+    /// address anyone may find, and how many paired devices may do
+    /// everything through it; with the way to stop it.
+    fn quick_tunnel(&self, w: &WeakEntity<Desk>) -> Option<super::srow::Item> {
+        let shared = self.pages.shared.as_ref()?;
+        let (Tunnel::Up(host), None) = (&shared.tunnel, &shared.named) else {
+            return None;
+        };
+        let full = (shared
+            .devices
+            .as_ref()
+            .map_or(&[][..], Vec::as_slice)
+            .iter())
+        .filter(|d| !d.waiting && d.scope == Scope::Full)
+        .count();
+        let words = crate::tr_with(
+            "At %{host}, a new address each start; %{n} paired may do everything.",
+            &[("host", host), ("n", &full)],
+        );
+        Some(whole(w, &["tunnel"], move |_, _, cx| {
+            let desk = cx.entity().downgrade();
+            let stop = u0ui::components::alert::AlertAction::new(crate::tr("Stop tunnel"))
+                .on_click(move |_, cx| {
+                    let _ = desk.update(cx, |d, _| d.share(Share::Tunnel(false)));
+                });
+            crate::desk::banners::banner(
+                "quick-tunnel",
+                u0ui::components::alert::AlertVariant::Warning,
+                crate::tr("Reached through a quick tunnel"),
+                words.clone(),
+                None,
+                Some(stop),
+            )
+        }))
     }
 
     /// How this Mac is reached: the tunnel, its address, staying awake.
