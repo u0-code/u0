@@ -9,7 +9,7 @@ use gpui::{
 
 use super::{
     Tab,
-    prefs::managed_info_banner,
+    prefs::managed_banner,
     srow::{SGroup, SRow, carbon_page},
 };
 use crate::{desk::Desk, fonts::Faces, settings::Settings, theme};
@@ -58,7 +58,7 @@ impl Desk {
         ]
         .into_iter()
         .any(|k| crate::policy::locked(k).is_some());
-        let banner = any_managed.then(|| managed_info_banner(faces).into_any_element());
+        let banner = any_managed.then(managed_banner);
         let state = self.pages.diff_preview.clone();
         let mode = if self.settings.side_by_side {
             DiffMode::Split

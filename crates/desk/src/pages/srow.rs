@@ -5,19 +5,18 @@
 
 use std::rc::Rc;
 
-use gpui::component::{
-    Sizable as _, input::Input, input::InputState, scroll::ScrollableElement as _,
-};
+use gpui::component::{input::InputState, scroll::ScrollableElement as _};
 use gpui::{
     AnyElement, App, BoxShadow, Context, ElementId, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
-    WeakEntity, Window, div, point, prelude::FluentBuilder as _, px,
+    Window, div, point, prelude::FluentBuilder as _, px,
 };
 use u0ui::{
     components::{
         badge::{Badge, BadgeSize, BadgeVariant},
         button::{Button, ButtonSize, ButtonVariant},
         form::FieldSize,
+        input::Input as CarbonInput,
         list_box::ListItem,
         select::Select,
         switch::{Switch, SwitchSize},
@@ -45,13 +44,14 @@ type ResetHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 /// in words with their icon, never by colour or a bare dot alone.
 #[allow(
     clippy::struct_excessive_bools,
-    reason = "each flag is an independent SRow state: overridden, modified, managed, unreadable, disabled"
+    reason = "each flag is an independent SRow layout/state flag: overridden, modified, managed, unreadable, disabled, stacked"
 )]
 #[derive(IntoElement)]
 pub struct SRow {
     id: ElementId,
     title: SharedString,
     desc: SharedString,
+    keywords: Vec<SharedString>,
     control: Option<AnyElement>,
     overridden: bool,
     overridden_by: Option<SharedString>,
@@ -63,6 +63,7 @@ pub struct SRow {
     error: Option<SharedString>,
     unreadable: bool,
     disabled: bool,
+    stacked: bool,
     on_reset: Option<ResetHandler>,
 }
 
@@ -73,6 +74,7 @@ impl SRow {
             id: id.into(),
             title: title.into(),
             desc: SharedString::default(),
+            keywords: Vec::new(),
             control: None,
             overridden: false,
             overridden_by: None,
@@ -84,6 +86,7 @@ impl SRow {
             error: None,
             unreadable: false,
             disabled: false,
+            stacked: false,
             on_reset: None,
         }
     }
@@ -94,16 +97,42 @@ impl SRow {
         self
     }
 
+    /// Extra words the settings search finds this row by.
+    pub fn keywords(mut self, words: impl IntoIterator<Item = impl Into<SharedString>>) -> Self {
+        self.keywords.extend(words.into_iter().map(Into::into));
+        self
+    }
+
+    /// Place the control full-width below the title and description rather
+    /// than on the right rail (multi-line fields, schedule editors).
+    pub fn stacked(mut self) -> Self {
+        self.stacked = true;
+        self
+    }
+
     /// Check organization policy for `key` (`settings.json` top-level key, or
     /// prefix before `-`): when locked, marks the row `managed` and records who
-    /// locked it.
+    /// locked it; when defaulted, shows who set the policy default.
     pub fn policy_key(mut self, key: &str) -> Self {
         let prefix = key.split_once('-').map_or(key, |(k, _)| k);
         if let Some(by) = crate::policy::locked(key).or_else(|| crate::policy::locked(prefix)) {
             self.managed = true;
             self.policy = Some(crate::tr_with("Managed by %{by}", &[("by", &by)]));
+        } else if let Some((by, _)) =
+            crate::policy::default_of(key).or_else(|| crate::policy::default_of(prefix))
+        {
+            self.policy = Some(crate::tr_with(
+                "Default from %{by}’s policy",
+                &[("by", &by)],
+            ));
         }
         self
+    }
+
+    /// Turn this `SRow` into a searchable `(words, element)` pair for `SGroup::of`.
+    pub fn into_search_row(self) -> (SharedString, AnyElement) {
+        let words = format!("{} {} {}", self.title, self.desc, self.keywords.join(" ")).into();
+        (words, self.into_any_element())
     }
 
     /// `settings.json` did not read: locks the control and shows the alert line
@@ -231,7 +260,16 @@ impl SRow {
     /// `240px` `field-02` text input (`mono: true` for paths, prefixes and
     /// commands).
     pub fn text_input(mut self, state: &Entity<InputState>, faces: &Faces, mono: bool) -> Self {
-        let field = field(Input::new(state), faces, mono, self.is_locked()).w(px(240.));
+        let locked = self.is_locked();
+        let field = div()
+            .w(px(240.))
+            .when(mono, |d| d.font_family(faces.mono.clone()))
+            .child(
+                CarbonInput::new((self.id.clone(), "input"), state)
+                    .layer(LayerLevel::Two)
+                    .size(FieldSize::Sm)
+                    .disabled(locked),
+            );
         self.control = Some(field.into_any_element());
         self
     }
@@ -353,12 +391,14 @@ impl RenderOnce for SRow {
                 .flex()
                 .items_start()
                 .gap(px(4.))
-                .child(
-                    CarbonGlyph::carbon(CarbonIcon::Locked)
-                        .size_length(px(14.))
-                        .color(theme::role(ColorRole::IconSecondary))
-                        .flex_none(),
-                )
+                .when(self.managed, |d| {
+                    d.child(
+                        CarbonGlyph::carbon(CarbonIcon::Locked)
+                            .size_length(px(14.))
+                            .color(theme::role(ColorRole::IconSecondary))
+                            .flex_none(),
+                    )
+                })
                 .child(
                     ui::text(faces, p)
                         .text_size(px(crate::style::CAPTION))
@@ -394,10 +434,30 @@ impl RenderOnce for SRow {
                 )
         });
 
+        let text_col = div()
+            .flex()
+            .flex_col()
+            .when(!self.stacked, |d| d.flex_1().min_w(px(0.)))
+            .gap(px(4.))
+            .child(title_row)
+            .when(!self.desc.is_empty(), |d| {
+                d.child(
+                    ui::text(faces, self.desc)
+                        .text_size(px(crate::style::CAPTION))
+                        .line_height(px(16.))
+                        .text_color(theme::text2()),
+                )
+            })
+            .children(overridden_note)
+            .children(policy_line)
+            .children(error_line)
+            .children(modified_note);
+
         let right_ctl = div()
             .relative()
             .flex()
-            .flex_none()
+            .when(!self.stacked, gpui::Styled::flex_none)
+            .when(self.stacked, gpui::Styled::w_full)
             .items_center()
             .gap(px(12.))
             .children(self.managed_state.map(|state| {
@@ -415,10 +475,11 @@ impl RenderOnce for SRow {
         div()
             .id(id)
             .flex()
+            .when(self.stacked, |d| d.flex_col().gap(px(10.)))
+            .when(!self.stacked, |d| {
+                d.items_center().gap(px(32.)).min_h(px(64.))
+            })
             .w_full()
-            .items_center()
-            .gap(px(32.))
-            .min_h(px(64.))
             .py(px(16.))
             .px(px(20.))
             .when(has_error, |d| {
@@ -430,27 +491,7 @@ impl RenderOnce for SRow {
                     inset: true,
                 }])
             })
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .gap(px(4.))
-                    .child(title_row)
-                    .when(!self.desc.is_empty(), |d| {
-                        d.child(
-                            ui::text(faces, self.desc)
-                                .text_size(px(crate::style::CAPTION))
-                                .line_height(px(16.))
-                                .text_color(theme::text2()),
-                        )
-                    })
-                    .children(overridden_note)
-                    .children(policy_line)
-                    .children(error_line)
-                    .children(modified_note),
-            )
+            .child(text_col)
             .child(right_ctl)
     }
 }
@@ -530,28 +571,6 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
         .into_any_element()
 }
 
-/// Carbon's `ContentSwitcher` over choices that each carry what picking
-/// it does, the one now chosen marked.
-pub fn picks(
-    id: impl Into<SharedString>,
-    choices: Vec<(impl Into<SharedString>, bool, ui::Pick)>,
-) -> AnyElement {
-    let id: SharedString = id.into();
-    let mut labels = Vec::new();
-    let mut picks: Vec<ui::Pick> = Vec::new();
-    let mut now = 0;
-    for (n, (label, on, pick)) in choices.into_iter().enumerate() {
-        labels.push((label.into(), n));
-        picks.push(pick);
-        if on {
-            now = n;
-        }
-    }
-    segmented(id, labels, now, false, move |n, window, cx| {
-        picks[n](&vec![n], window, cx);
-    })
-}
-
 /// Carbon's `Select` (`sm` 32px on `field-02`, `240px..320px`).
 pub fn select<T: Clone + PartialEq + 'static>(
     id: impl Into<ElementId>,
@@ -588,29 +607,23 @@ pub fn select<T: Clone + PartialEq + 'static>(
         .into_any_element()
 }
 
-/// A Carbon `sm` text field on `field-02` (32px, a `border-strong-01` rule
-/// under it): gpui-kit's `input` drawn bare inside it, as wide as its
-/// caller sets; `mono` for paths, commands and names.
-pub fn field(input: Input, faces: &Faces, mono: bool, locked: bool) -> gpui::Div {
-    div()
-        .h(px(32.))
-        .px(px(10.))
-        .flex()
-        .items_center()
-        .bg(theme::role(ColorRole::Field02))
-        .border_b_1()
-        .border_color(if locked {
-            theme::role(ColorRole::BorderSubtle01)
-        } else {
-            theme::role(ColorRole::BorderStrong01)
-        })
-        .when(mono, |d| d.font_family(faces.mono.clone()))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.))
-                .child(input.appearance(false).small().disabled(locked)),
-        )
+/// A custom full-width row inside an [`SGroup::of`], indexed by `words`
+/// for settings search.
+pub fn whole_row(
+    id: impl Into<ElementId>,
+    words: impl Into<SharedString>,
+    content: impl IntoElement,
+) -> (SharedString, AnyElement) {
+    (
+        words.into(),
+        div()
+            .id(id)
+            .w_full()
+            .px(px(20.))
+            .py(px(12.))
+            .child(content)
+            .into_any_element(),
+    )
 }
 
 /// A titled Carbon settings section holding rows on `layer-01`: `SRow`s, or
@@ -623,16 +636,7 @@ pub struct SGroup {
 
 impl SGroup {
     pub fn new(title: impl Into<SharedString>, rows: Vec<SRow>) -> Self {
-        let rows = rows
-            .into_iter()
-            .map(|r| {
-                (
-                    format!("{} {}", r.title, r.desc).into(),
-                    r.into_any_element(),
-                )
-            })
-            .collect();
-        Self::of(title, rows)
+        Self::of(title, rows.into_iter().map(SRow::into_search_row).collect())
     }
 
     /// A section of rows already drawn, each with the words it is found by.
@@ -779,248 +783,4 @@ pub fn carbon_page_with_tail(
         // gpui-kit's scroll area, as the settings' page list (see there).
         .overflow_y_scrollbar()
         .into_any_element()
-}
-
-/// How the desk draws a control or a row, as the page is drawn.
-type Draw = dyn Fn(&mut Desk, &Faces, &mut Context<Desk>) -> AnyElement;
-
-/// A control the desk, `w`, draws once its page is laid out: the desk is
-/// not borrowed then, as it is while it builds the page.
-#[derive(IntoElement)]
-struct Drawn {
-    w: WeakEntity<Desk>,
-    draw: Rc<Draw>,
-}
-
-impl RenderOnce for Drawn {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        self.w
-            .update(cx, |d, cx| {
-                let faces = crate::fonts::faces(cx).clone();
-                (self.draw)(d, &faces, cx)
-            })
-            .unwrap_or_else(|_| div().into_any_element())
-    }
-}
-
-/// A setting on a page: an `SRow` of its name, what it does and its
-/// control, or something the page draws whole.
-pub struct Item {
-    name: SharedString,
-    about: SharedString,
-    words: Vec<SharedString>,
-    drawn: Drawn,
-    whole: bool,
-    stacked: bool,
-    disabled: bool,
-}
-
-impl Item {
-    /// The words it is found by besides its name and what it does.
-    pub fn keywords(mut self, words: impl IntoIterator<Item = impl Into<SharedString>>) -> Self {
-        self.words.extend(words.into_iter().map(Into::into));
-        self
-    }
-
-    /// Its control under its name, as wide as the row: a field to write in.
-    pub fn stacked(mut self) -> Self {
-        self.stacked = true;
-        self
-    }
-
-    /// Its control shown, but not to be changed.
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
-        self
-    }
-
-    fn into_row(self, id: SharedString, faces: &Faces) -> (SharedString, AnyElement) {
-        let words = format!("{} {} {}", self.name, self.about, self.words.join(" ")).into();
-        let row = if self.stacked {
-            div()
-                .id(id)
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .w_full()
-                .px(px(20.))
-                .py(px(16.))
-                .child(
-                    ui::text(faces, self.name)
-                        .text_size(px(crate::style::BODY))
-                        .line_height(px(20.))
-                        .text_color(theme::text()),
-                )
-                .when(!self.about.is_empty(), |d| {
-                    d.child(
-                        ui::text(faces, self.about)
-                            .text_size(px(crate::style::CAPTION))
-                            .line_height(px(16.))
-                            .text_color(theme::text2()),
-                    )
-                })
-                .child(self.drawn)
-                .into_any_element()
-        } else if self.whole {
-            div()
-                .id(id)
-                .w_full()
-                .px(px(20.))
-                .py(px(12.))
-                .child(self.drawn)
-                .into_any_element()
-        } else {
-            SRow::new(id, self.name)
-                .description(self.about)
-                .disabled(self.disabled)
-                .control(self.drawn)
-                .into_any_element()
-        };
-        (words, row)
-    }
-}
-
-/// A setting: what it is, said plainly (and found by the search), and its
-/// control, which the desk, `w`, draws.
-pub(crate) fn item(
-    w: &WeakEntity<Desk>,
-    name: impl Into<SharedString>,
-    about: impl Into<SharedString>,
-    control: impl Fn(&mut Desk, &Faces, &mut Context<Desk>) -> AnyElement + 'static,
-) -> Item {
-    Item {
-        name: crate::tr(&name.into()),
-        about: crate::tr(&about.into()),
-        words: Vec::new(),
-        drawn: Drawn {
-            w: w.clone(),
-            draw: Rc::new(control),
-        },
-        whole: false,
-        stacked: false,
-        disabled: false,
-    }
-}
-
-/// What the desk, `w`, draws whole as one setting, found by `words`.
-pub(crate) fn whole(
-    w: &WeakEntity<Desk>,
-    words: &[&'static str],
-    draw: impl Fn(&mut Desk, &Faces, &mut Context<Desk>) -> AnyElement + 'static,
-) -> Item {
-    Item {
-        name: SharedString::default(),
-        about: SharedString::default(),
-        words: words.iter().copied().map(SharedString::from).collect(),
-        drawn: Drawn {
-            w: w.clone(),
-            draw: Rc::new(draw),
-        },
-        whole: true,
-        stacked: false,
-        disabled: false,
-    }
-}
-
-/// Settings under a heading, or under none.
-#[derive(Default)]
-pub struct Group {
-    title: SharedString,
-    about: Option<SharedString>,
-    items: Vec<Item>,
-}
-
-impl Group {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn title(mut self, title: impl Into<SharedString>) -> Self {
-        self.title = title.into();
-        self
-    }
-
-    pub fn description(mut self, about: impl Into<SharedString>) -> Self {
-        self.about = Some(about.into());
-        self
-    }
-
-    pub fn item(mut self, item: Item) -> Self {
-        self.items.push(item);
-        self
-    }
-
-    pub fn items(mut self, items: impl IntoIterator<Item = Item>) -> Self {
-        self.items.extend(items);
-        self
-    }
-}
-
-/// Settings under `caption`.
-pub(crate) fn group(caption: impl Into<SharedString>, items: Vec<Item>) -> Group {
-    Group::new().title(crate::tr(&caption.into())).items(items)
-}
-
-/// A settings page: its title, what it is for, and its groups, drawn as
-/// every page is (`carbon_page`).
-pub struct Page {
-    title: SharedString,
-    lede: SharedString,
-    groups: Vec<Group>,
-}
-
-impl Page {
-    pub fn new(title: impl Into<SharedString>) -> Self {
-        Self {
-            title: title.into(),
-            lede: SharedString::default(),
-            groups: Vec::new(),
-        }
-    }
-
-    pub fn description(mut self, lede: impl Into<SharedString>) -> Self {
-        self.lede = lede.into();
-        self
-    }
-
-    pub fn group(mut self, group: Group) -> Self {
-        self.groups.push(group);
-        self
-    }
-
-    pub fn groups(mut self, groups: impl IntoIterator<Item = Group>) -> Self {
-        self.groups.extend(groups);
-        self
-    }
-
-    /// The page drawn, `banner` over its groups, showing what `query` finds.
-    pub fn draw(
-        self,
-        id: &str,
-        banner: Option<AnyElement>,
-        query: &str,
-        faces: &Faces,
-    ) -> AnyElement {
-        let groups = (self.groups.into_iter().enumerate())
-            .map(|(g, group)| {
-                let rows = (group.items.into_iter().enumerate())
-                    .map(|(i, item)| item.into_row(format!("{id}-{g}-{i}").into(), faces))
-                    .collect();
-                let section = SGroup::of(group.title, rows);
-                match group.about {
-                    Some(about) => section.description(about),
-                    None => section,
-                }
-            })
-            .collect();
-        carbon_page(
-            SharedString::from(id.to_owned()),
-            self.title,
-            self.lede,
-            banner,
-            groups,
-            query,
-            faces,
-        )
-    }
 }

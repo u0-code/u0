@@ -7,18 +7,18 @@
 use std::time::SystemTime;
 
 use gpui::component::{Sizable as _, input::Input, kbd::Kbd, scroll::ScrollableElement as _};
-use gpui::{
-    AnyElement, App, Context, Div, Pixels, SharedString, WeakEntity, Window, div, prelude::*, px,
-    rgb,
-};
+use gpui::{AnyElement, Context, Div, Pixels, SharedString, Window, div, prelude::*, px, rgb};
 use u0ui::{
     components::{
+        alert::{AlertAction, AlertVariant},
         badge::{Badge, BadgeSize},
         breadcrumb::{Breadcrumb, BreadcrumbItem, BreadcrumbSize},
         button::{Button as CarbonButton, ButtonSize, ButtonVariant},
+        empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle},
         form::FieldSize,
         list_box::ListItem,
         select::{Select, SelectType},
+        spinner::{Spinner, SpinnerSize},
     },
     icons::{CarbonIcon, Icon as CarbonGlyph},
     t3::workspace::settings::SettingsBadgeTone,
@@ -26,7 +26,7 @@ use u0ui::{
     tokens::ColorRole,
 };
 
-use super::srow::{Group, Item, Page, group, item, whole};
+use super::srow::{SGroup, SRow, carbon_page, whole_row};
 use crate::fonts::Weighted as _;
 use crate::{
     desk::Desk,
@@ -269,46 +269,9 @@ impl Tab {
                 | Self::About
         )
     }
-
-    fn index(self) -> usize {
-        Self::ALL.iter().position(|&t| t == self).unwrap_or(0)
-    }
 }
 
 impl Desk {
-    /// The page of `tab` that is not drawn row by row (`carbon_tab`).
-    fn tab_page(&self, tab: Tab, w: &WeakEntity<Desk>, cx: &App) -> Page {
-        let paged = |lede: &str, groups: Vec<Group>| {
-            Page::new(tab.title())
-                .description(crate::tr(lede))
-                .groups(groups)
-        };
-        match tab {
-            Tab::Agents => paged("Turn on the agents you use.", self.agents(w, cx)),
-            Tab::Archive => paged(
-                "Threads and projects put away. Restore one to put it back in the sidebar.",
-                self.sessions_tab(w),
-            ),
-            Tab::Diagnostics => paged(
-                "What u0 runs on this Mac, and what went wrong.",
-                self.diagnostics(w),
-            ),
-            Tab::Tasks => paged(
-                "Prompts said to an agent on a schedule, a webhook or an event, even with the window closed.",
-                self.tasks(w),
-            ),
-            Tab::Telemetry => paged(
-                "How much this machine tells the people who make u0.",
-                self.telemetry_tab(w),
-            ),
-            Tab::Projects => self.projects_tab(w),
-            Tab::Devices => self.devices_tab(w),
-            _ => self
-                .own_tab(tab, w, cx)
-                .unwrap_or_else(|| Page::new(tab.title())),
-        }
-    }
-
     /// Select `tab` inside the open settings dialog.
     pub(crate) fn pick_settings_tab(
         &mut self,
@@ -481,18 +444,9 @@ impl Desk {
             .flatten();
         let body: AnyElement = if let Some(id) = agent {
             self.agent_tab(&faces, self.pages.on, &id, cx)
-        } else if let Some(carbon) = self.carbon_tab(self.pages.tab, &query, &faces, cx) {
-            carbon
         } else {
-            let w = cx.entity().downgrade();
-            let tab = self.pages.tab;
-            let banner = self.carbon_settings_banner(tab, cx);
-            self.tab_page(tab, &w, cx).draw(
-                &format!("settings-{}", tab.index()),
-                banner,
-                &query,
-                &faces,
-            )
+            self.carbon_tab(self.pages.tab, &query, &faces, cx)
+                .unwrap_or_else(|| div().into_any_element())
         };
 
         div()
@@ -929,8 +883,13 @@ impl Desk {
     }
 
     /// The agents of the registry: switched on and off, installed.
-    fn agents(&self, w: &WeakEntity<Desk>, cx: &App) -> Vec<Group> {
-        let query = self
+    pub(super) fn agents_tab(
+        &self,
+        query: &str,
+        faces: &Faces,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let search = self
             .pages
             .agent_search
             .read(cx)
@@ -943,9 +902,9 @@ impl Desk {
             .iter()
             .filter(|e| self.edited().enabled.contains(&e.id) || !matches!(e.way(), Way::None))
             .filter(|e| {
-                query.is_empty()
-                    || e.name.to_lowercase().contains(&query)
-                    || e.id.to_lowercase().contains(&query)
+                search.is_empty()
+                    || e.name.to_lowercase().contains(&search)
+                    || e.id.to_lowercase().contains(&search)
             })
             .collect();
         let host = self.pages.on;
@@ -963,160 +922,150 @@ impl Desk {
                 e.name.to_lowercase(),
             )
         });
-        let mut head: Vec<Item> = Vec::new();
+        let mut head: Vec<(SharedString, AnyElement)> = Vec::new();
         if let Some(first) = self.slots_on(host).next() {
             let id = first.entry.id.clone();
-            head.push(item(
-                w,
-                crate::tr("Default for new threads"),
-                crate::tr("The first agent switched on."),
-                move |d, faces, cx| {
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(ui::mark(faces, &d.mark_of(&id), 14.))
-                        .child(
-                            ui::text(faces, d.name_of(&id))
-                                .text_size(px(crate::style::CAPTION))
-                                .text_color(theme::text2()),
-                        )
-                        .children(
-                            crate::keys::keys_of(cx, "new_session")
-                                .into_iter()
-                                .map(Kbd::new),
-                        )
-                        .into_any_element()
-                },
-            ));
+            head.push(
+                SRow::new("agents-default-row", crate::tr("Default for new threads"))
+                    .description(crate::tr("The first agent switched on."))
+                    .control(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(ui::mark(faces, &self.mark_of(&id), 14.))
+                            .child(
+                                ui::text(faces, self.name_of(&id))
+                                    .text_size(px(crate::style::CAPTION))
+                                    .text_color(theme::text2()),
+                            )
+                            .children(
+                                crate::keys::keys_of(cx, "new_session")
+                                    .into_iter()
+                                    .map(Kbd::new),
+                            ),
+                    )
+                    .into_search_row(),
+            );
         }
         if let Some(trouble) = self.registry_trouble.clone() {
             let empty_reg = self.registry.agents.is_empty();
-            head.push(whole(w, &[], move |_, _, cx| {
-                use u0ui::components::alert::{AlertAction, AlertVariant};
-                use u0ui::components::empty::{
-                    Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle,
-                };
-                use u0ui::prelude::*;
-                if empty_reg {
-                    Empty::new()
-                        .child(
-                            EmptyHeader::new()
-                                .child(EmptyTitle::new(crate::tr("Registry not read yet")))
-                                .child(EmptyDescription::new(trouble.clone())),
-                        )
-                        .child(
-                            EmptyContent::new().child(
-                                Button::new(
-                                    "empty-refresh-registry",
-                                    crate::tr("Read the registry again"),
-                                )
-                                .variant(ButtonVariant::Secondary)
-                                .size(ButtonSize::Sm)
-                                .icon(CarbonIcon::Renew)
-                                .on_click(cx.listener(|this, _, _, cx| this.refresh_registry(cx))),
-                            ),
-                        )
-                        .into_any_element()
-                } else {
-                    let desk = cx.entity();
-                    let again = AlertAction::new(crate::tr("Read the registry again"))
-                        .on_click(move |_, cx| desk.update(cx, Self::refresh_registry));
-                    crate::desk::banners::banner(
-                        "registry-trouble",
-                        AlertVariant::Error,
-                        crate::tr("Registry not read yet"),
-                        trouble.clone(),
-                        None,
-                        Some(again),
+            let shown = if empty_reg {
+                Empty::new()
+                    .child(
+                        EmptyHeader::new()
+                            .child(EmptyTitle::new(crate::tr("Registry not read yet")))
+                            .child(EmptyDescription::new(trouble)),
+                    )
+                    .child(
+                        EmptyContent::new().child(
+                            CarbonButton::new(
+                                "empty-refresh-registry",
+                                crate::tr("Read the registry again"),
+                            )
+                            .variant(ButtonVariant::Secondary)
+                            .size(ButtonSize::Sm)
+                            .icon(CarbonIcon::Renew)
+                            .on_click(cx.listener(|this, _, _, cx| this.refresh_registry(cx))),
+                        ),
                     )
                     .into_any_element()
-                }
-            }));
+            } else {
+                let desk = cx.entity();
+                let again = AlertAction::new(crate::tr("Read the registry again"))
+                    .on_click(move |_, cx| desk.update(cx, Self::refresh_registry));
+                crate::desk::banners::banner(
+                    "registry-trouble",
+                    AlertVariant::Error,
+                    crate::tr("Registry not read yet"),
+                    trouble,
+                    None,
+                    Some(again),
+                )
+            };
+            head.push(whole_row("registry-trouble-row", "", shown));
         }
         if self.registry.agents.is_empty() && self.registry_trouble.is_none() {
-            head.push(whole(w, &[], |_, _, _| {
-                use u0ui::components::spinner::{Spinner, SpinnerSize};
+            head.push(whole_row(
+                "registry-reading-row",
+                "",
                 Spinner::new("registry-reading")
                     .size(SpinnerSize::Inline)
-                    .description(crate::tr("Reading the registry…"))
-                    .into_any_element()
-            }));
+                    .description(crate::tr("Reading the registry…")),
+            ));
         }
         for slot in self.slots_on(host) {
             if let crate::hub::Stage::Missing(m @ crate::registry::Missing::Runner(_)) = &slot.stage
             {
                 let (agent_id, name) = (slot.entry.id.clone(), self.name_of(&slot.entry.id));
                 let body = m.say(&name);
-                head.push(whole(w, &[], move |_, _, cx| {
-                    use u0ui::components::alert::{AlertAction, AlertVariant};
-                    let desk = cx.entity();
-                    let id = agent_id.clone();
-                    let again = AlertAction::new(crate::tr("Try again")).on_click(move |_, cx| {
-                        let id = id.clone();
-                        desk.update(cx, |this, cx| this.recheck(host, &id, cx));
-                    });
+                let desk = cx.entity();
+                let id = agent_id.clone();
+                let again = AlertAction::new(crate::tr("Try again")).on_click(move |_, cx| {
+                    let id = id.clone();
+                    desk.update(cx, |this, cx| this.recheck(host, &id, cx));
+                });
+                head.push(whole_row(
+                    SharedString::from(format!("missing-runner-row-{agent_id}")),
+                    "",
                     crate::desk::banners::banner(
                         SharedString::from(format!("missing-runner-{agent_id}")),
                         AlertVariant::Error,
                         crate::tr_with("%{name} cannot start yet", &[("name", &name)]),
-                        body.clone(),
+                        body,
                         None,
                         Some(again),
-                    )
-                    .into_any_element()
-                }));
+                    ),
+                ));
             }
         }
         let acts = self.settings_on(host).outside_acts;
-        head.push(item(
-            w,
-            crate::tr("Agents outside u0 may act"),
-            crate::tr("Off, they only read. On, they may write or stop a turn, asking you first."),
-            move |_, _, cx| {
-                super::srow::flip(
-                    "outside-acts",
-                    crate::tr("Agents outside u0 may act"),
-                    acts,
-                    cx,
-                    move |this, _, cx| {
-                        this.settings_on_mut(host).outside_acts = !acts;
+        let desk_acts = cx.entity();
+        head.push(
+            SRow::new("outside-acts-row", crate::tr("Agents outside u0 may act"))
+                .description(crate::tr(
+                    "Off, they only read. On, they may write or stop a turn, asking you first.",
+                ))
+                .switch(acts, move |on, _, cx| {
+                    desk_acts.update(cx, |this, cx| {
+                        this.settings_on_mut(host).outside_acts = on;
                         this.save_settings_on(host);
                         cx.notify();
-                    },
+                    });
+                })
+                .into_search_row(),
+        );
+        head.push(
+            SRow::new("new-tools-key-row", crate::tr("Key for agents outside u0"))
+                .description(crate::tr(
+                    "The key survives restarts; a new key revokes the old one.",
+                ))
+                .control(
+                    gpui::component::button::Button::new("new-tools-key")
+                        .small()
+                        .label(crate::tr("New key"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.call(host, crate::proto::Call::NewToolsKey);
+                            cx.notify();
+                        })),
                 )
-                .into_any_element()
-            },
-        ));
-        head.push(item(
-            w,
-            crate::tr("Key for agents outside u0"),
-            crate::tr("The key survives restarts; a new key revokes the old one."),
-            move |_, _, cx| {
-                gpui::component::button::Button::new("new-tools-key")
-                    .small()
-                    .label(crate::tr("New key"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.call(host, crate::proto::Call::NewToolsKey);
-                        cx.notify();
-                    }))
-                    .into_any_element()
-            },
-        ));
-        head.push(whole(w, &["search"], |d, _, _| {
-            Input::new(&d.pages.agent_search)
+                .into_search_row(),
+        );
+        head.push(whole_row(
+            "agent-search-row",
+            "search",
+            Input::new(&self.pages.agent_search)
                 .small()
-                .prefix(ui::icon("search", 14.).text_color(theme::faint()))
-                .into_any_element()
-        }));
-        let rows = agents
+                .prefix(ui::icon("search", 14.).text_color(theme::faint())),
+        ));
+        let rows: Vec<(SharedString, AnyElement)> = agents
             .into_iter()
             .map(|e| {
-                let id = e.id.clone();
-                whole(w, &[], move |d, faces, cx| {
-                    d.agent_row(faces, &id, cx).into_any_element()
-                })
-                .keywords([e.name.clone(), e.id.clone()])
+                whole_row(
+                    SharedString::from(format!("agent-row-{}", e.id)),
+                    format!("{} {}", e.name, e.id),
+                    self.agent_row(faces, &e.id, cx),
+                )
             })
             .collect();
         let read = self.registry_read.map_or_else(
@@ -1126,28 +1075,43 @@ impl Desk {
                 ago => crate::tr_with("Registry checked %{ago} ago", &[("ago", &ago)]),
             },
         );
-        vec![
-            Group::new().items(head),
-            group(crate::tr("Agents"), rows).description(crate::tr_with(
+        let groups = vec![
+            SGroup::of("", head),
+            SGroup::of(crate::tr("Agents"), rows).description(crate::tr_with(
                 "u0 keeps its settings and the agents it installs in %{home}.",
                 &[("home", &Desk::shown(self.home_on(self.pages.on)))],
             )),
-            Group::new().item(item(w, read, "", |_, _, cx| {
-                super::srow::button(
-                    "refresh",
-                    crate::tr("Read the registry again"),
-                    Weight::Secondary,
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.refresh_registry(cx)))
-                .into_any_element()
-            })),
-            group(
-                crate::tr("Add u0 to an agent"),
-                vec![whole(w, &["mcp", "tools"], |_, _, _| {
-                    super::pairing::add_u0_to_agent_card("agents-mcp").into_any_element()
-                })],
+            SGroup::new(
+                "",
+                vec![
+                    SRow::new("registry-refresh-row", read).control(
+                        super::srow::button(
+                            "refresh",
+                            crate::tr("Read the registry again"),
+                            Weight::Secondary,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.refresh_registry(cx))),
+                    ),
+                ],
             ),
-        ]
+            SGroup::of(
+                crate::tr("Add u0 to an agent"),
+                vec![whole_row(
+                    "agents-mcp-row",
+                    "mcp tools",
+                    super::pairing::add_u0_to_agent_card("agents-mcp"),
+                )],
+            ),
+        ];
+        carbon_page(
+            "settings-agents",
+            Tab::Agents.title(),
+            crate::tr("Turn on the agents you use."),
+            self.carbon_settings_banner(Tab::Agents, cx),
+            groups,
+            query,
+            faces,
+        )
     }
 
     fn agent_row(&self, faces: &Faces, id: &str, cx: &mut Context<Self>) -> Div {
@@ -1234,11 +1198,12 @@ impl Desk {
             .child(control)
     }
 
-    pub(super) fn storage(&self, w: &WeakEntity<Desk>) -> Group {
+    pub(super) fn storage(&self, faces: &Faces, cx: &mut Context<Self>) -> SGroup {
         use crate::tidy::Tidy;
         let free = self.pages.sizes.free_bytes;
-        let mut items: Vec<Item> = (self.pages.sizes.buckets.iter())
-            .map(|b| {
+        let mut items: Vec<(SharedString, AnyElement)> = (self.pages.sizes.buckets.iter())
+            .enumerate()
+            .map(|(n, b)| {
                 let size = match b.cleanable {
                     Some(c) if c > 0 => crate::tr_with(
                         "%{size} · %{freed} can be freed",
@@ -1259,22 +1224,22 @@ impl Desk {
                 } else {
                     b.detail.clone()
                 };
-                item(w, b.label.clone(), detail, move |_, faces, _| {
-                    ui::fine(faces, size.clone()).into_any_element()
-                })
+                SRow::new(SharedString::from(format!("storage-{n}")), b.label.clone())
+                    .description(detail)
+                    .control(ui::fine(faces, size))
+                    .into_search_row()
             })
             .collect();
         if self.store_refused(self.pages.on).is_none() {
+            let button = |id: &'static str, label: &'static str, what: Tidy| {
+                super::srow::button(id, crate::tr(label), Weight::Secondary)
+                    .on_click(cx.listener(move |this, _, _, cx| this.tidy(what, cx)))
+            };
             items.push(
-                item(
-                    w,
-                    crate::tr("Tidy"),
-                    self.pages.tidied.clone().unwrap_or_default(),
-                    |_, _, cx| {
-                        let button = |id: &'static str, label: &'static str, what: Tidy| {
-                            super::srow::button(id, crate::tr(label), Weight::Secondary)
-                                .on_click(cx.listener(move |this, _, _, cx| this.tidy(what, cx)))
-                        };
+                SRow::new("storage-tidy", crate::tr("Tidy"))
+                    .description(self.pages.tidied.clone().unwrap_or_default())
+                    .stacked()
+                    .control(
                         div()
                             .flex()
                             .flex_wrap()
@@ -1293,72 +1258,84 @@ impl Desk {
                                 "tidy-checkpoints",
                                 "Remove checkpoints of earlier runs",
                                 Tidy::Checkpoints,
-                            ))
-                            .into_any_element()
-                    },
-                )
-                .stacked(),
+                            )),
+                    )
+                    .into_search_row(),
             );
         }
         if let Some(refused) = self.store_refused(self.pages.on).cloned() {
-            items.push(whole(w, &[], move |_, _, _| {
-                ui::trouble("store-refused", refused.clone()).into_any_element()
-            }));
+            items.push(whole_row(
+                "store-refused-row",
+                "",
+                ui::trouble("store-refused", refused),
+            ));
         }
-        group(crate::tr("What u0 keeps"), items).description(crate::tr_with(
+        SGroup::of(crate::tr("What u0 keeps"), items).description(crate::tr_with(
             "In %{home}. Uncommitted worktrees are kept; undo covers this run only.",
             &[("home", &Desk::shown(self.home_on(self.pages.on)))],
         ))
     }
 
-    fn archived_projects(&self, w: &WeakEntity<Desk>) -> Option<Group> {
-        let items: Vec<Item> = (self.edited().prefs.iter())
+    fn archived_projects(&self, cx: &mut Context<Self>) -> Option<SGroup> {
+        let items: Vec<SRow> = (self.edited().prefs.iter())
             .filter(|(_, p)| p.archived)
             .enumerate()
             .map(|(n, (folder, _))| {
                 let f = crate::desk::Place::new(self.pages.on, folder.clone());
-                item(
-                    w,
+                SRow::new(
+                    SharedString::from(format!("archived-project-{n}")),
                     self.project_name(&f),
-                    Desk::shown(folder),
-                    move |_, _, cx| {
-                        let f = f.clone();
-                        super::srow::button(
-                            SharedString::from(format!("restore-p-{n}")),
-                            crate::tr("Restore"),
-                            Weight::Secondary,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| this.restore_project(&f, cx)))
-                        .into_any_element()
-                    },
+                )
+                .description(Desk::shown(folder))
+                .control(
+                    super::srow::button(
+                        SharedString::from(format!("restore-p-{n}")),
+                        crate::tr("Restore"),
+                        Weight::Secondary,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.restore_project(&f, cx))),
                 )
             })
             .collect();
-        (!items.is_empty()).then(|| group(crate::tr("Archived projects"), items))
+        (!items.is_empty()).then(|| SGroup::new(crate::tr("Archived projects"), items))
     }
 
-    fn sessions_tab(&self, w: &WeakEntity<Desk>) -> Vec<Group> {
-        let mut list: Vec<Item> = (self.sessions.all.iter())
+    pub(super) fn archive_tab(
+        &self,
+        query: &str,
+        faces: &Faces,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut list: Vec<(SharedString, AnyElement)> = (self.sessions.all.iter())
             .filter(|s| s.meta.flags.archived && !self.deleting(s.key))
             .map(|s| {
-                let key = s.key;
-                whole(w, &[], move |d, faces, cx| {
-                    d.archived_row(faces, key, cx).into_any_element()
-                })
-                .keywords([s.meta.title.clone()])
+                whole_row(
+                    SharedString::from(format!("archived-row-{}", s.key)),
+                    s.meta.title.clone(),
+                    self.archived_row(faces, s.key, cx),
+                )
             })
             .collect();
         if list.is_empty() {
-            list.push(item(
-                w,
-                crate::tr("Nothing archived"),
-                crate::tr("Threads you archive from their menu show here, read only."),
-                |_, _, _| div().into_any_element(),
-            ));
+            list.push(
+                SRow::new("archive-empty", crate::tr("Nothing archived"))
+                    .description(crate::tr(
+                        "Threads you archive from their menu show here, read only.",
+                    ))
+                    .into_search_row(),
+            );
         }
-        let mut groups = vec![group(crate::tr("Archived threads"), list)];
-        groups.extend(self.archived_projects(w));
-        groups
+        let mut groups = vec![SGroup::of(crate::tr("Archived threads"), list)];
+        groups.extend(self.archived_projects(cx));
+        carbon_page(
+            "settings-archive",
+            Tab::Archive.title(),
+            crate::tr("Threads and projects put away. Restore one to put it back in the sidebar."),
+            self.carbon_settings_banner(Tab::Archive, cx),
+            groups,
+            query,
+            faces,
+        )
     }
 
     fn archived_row(&self, faces: &Faces, key: u64, cx: &mut Context<Self>) -> Div {
@@ -1443,15 +1420,23 @@ mod tests {
     /// (`overflow_y_scrollbar`) is held to the dialog.
     #[test]
     fn the_settings_page_list_and_pages_scroll_in_gpui_kits_scroll_area() {
-        for (file, source) in [
-            ("settings.rs", include_str!("settings.rs")),
-            ("srow.rs", include_str!("srow.rs")),
-        ] {
-            let code = source.split("#[cfg(test)]").next().unwrap_or(source);
-            assert!(
-                !code.contains(".overflow_y_scroll()"),
-                "{file} scrolls a settings column outside gpui-kit's scroll area"
-            );
+        fn check(dir: &std::path::Path) {
+            for entry in std::fs::read_dir(dir).expect("pages dir reads") {
+                let path = entry.expect("entry reads").path();
+                if path.is_dir() {
+                    check(&path);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    let source = std::fs::read_to_string(&path).expect("page file reads");
+                    let code = source.split("#[cfg(test)]").next().unwrap_or(&source);
+                    assert!(
+                        !code.contains(".overflow_y_scroll()"),
+                        "{} scrolls a settings column outside gpui-kit's scroll area",
+                        path.display()
+                    );
+                }
+            }
         }
+        let pages_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/pages");
+        check(&pages_dir);
     }
 }

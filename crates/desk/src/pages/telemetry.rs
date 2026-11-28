@@ -7,7 +7,7 @@ use gpui::component::{
     WindowExt as _,
     slider::{SliderEvent, SliderState},
 };
-use gpui::{AnyElement, Context, Entity, WeakEntity, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, Entity, SharedString, Window, div, prelude::*, px};
 use u0ui::{
     components::slider::Slider,
     icons::{CarbonIcon, Icon as CarbonGlyph},
@@ -15,7 +15,7 @@ use u0ui::{
     u0::settings::{Payload, TelemetryPreview, TelemetryPreviewTexts},
 };
 
-use super::srow::{Group, group, item, whole};
+use super::srow::{SGroup, SRow, carbon_page, whole_row};
 use crate::{
     desk::Desk,
     fonts::{Faces, Weighted as _},
@@ -174,30 +174,40 @@ fn levels(state: &Entity<SliderState>, faces: &Faces, cx: &gpui::App) -> AnyElem
 
 impl Desk {
     /// The Telemetry tab, of the server the settings are of.
-    pub(super) fn telemetry_tab(&self, w: &WeakEntity<Desk>) -> Vec<Group> {
-        let tells = vec![whole(w, &["telemetry", "level"], |d, faces, cx| {
-            levels(&d.pages.level, faces, cx)
-        })];
-        let mut install = vec![item(
-            w,
-            crate::tr("Show what is sent"),
-            crate::tr("The next day's batch at this level, exactly as it goes."),
-            |_, _, cx| {
-                let desk = cx.entity();
-                super::srow::button("telemetry-show", crate::tr("Show"), ui::Weight::Secondary)
-                    .on_click(move |_, _, cx| {
-                        desk.update(cx, |this, cx| {
-                            let level = level_of(this.pages.level.read(cx));
-                            this.call(this.pages.on, Call::Telemetry(Ask::Show(level)));
-                        });
-                    })
-                    .into_any_element()
-            },
+    pub(super) fn telemetry_tab(
+        &self,
+        query: &str,
+        faces: &Faces,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let tells = vec![whole_row(
+            "telemetry-levels",
+            "telemetry level",
+            levels(&self.pages.level, faces, cx),
         )];
+        let desk_show = cx.entity();
+        let mut install: Vec<(SharedString, AnyElement)> = vec![
+            SRow::new("telemetry-show-row", crate::tr("Show what is sent"))
+                .description(crate::tr(
+                    "The next day's batch at this level, exactly as it goes.",
+                ))
+                .control(
+                    super::srow::button("telemetry-show", crate::tr("Show"), ui::Weight::Secondary)
+                        .on_click(move |_, _, cx| {
+                            desk_show.update(cx, |this, cx| {
+                                let level = level_of(this.pages.level.read(cx));
+                                this.call(this.pages.on, Call::Telemetry(Ask::Show(level)));
+                            });
+                        }),
+                )
+                .into_search_row(),
+        ];
         if self.pages.sent.iter().any(Option::is_some) {
-            install.push(whole(w, &["telemetry", "json"], |d, _, cx| {
-                let at = level_of(d.pages.level.read(cx));
-                let sent = d.pages.sent[usize::from(u8::from(at))].clone();
+            let at = level_of(self.pages.level.read(cx));
+            let sent = self.pages.sent[usize::from(u8::from(at))].clone();
+            install.push(whole_row(
+                "telemetry-preview-row",
+                "telemetry json",
                 TelemetryPreview::new(
                     "telemetry-sent",
                     u32::from(u8::from(at)),
@@ -210,46 +220,55 @@ impl Desk {
                     copy: crate::tr("Copy JSON"),
                     copied: crate::tr("Copied"),
                     ..TelemetryPreviewTexts::default()
-                })
-                .into_any_element()
-            }));
+                }),
+            ));
         }
-        install.push(item(
-            w,
-            crate::tr("Reset install id"),
-            crate::tr("Later batches go under a new random id, unlinked from the old."),
-            |d, faces, cx| {
-                let id = d.pages.install_id.clone();
-                let desk = cx.entity();
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .children(id.map(|s| ui::fine_mono(faces, s)))
-                    .child(
-                        super::srow::button(
-                            "telemetry-forget",
-                            crate::tr("Reset"),
-                            ui::Weight::Secondary,
-                        )
-                        .on_click(move |_, _, cx| {
-                            desk.update(cx, |this, cx| {
-                                this.call(this.pages.on, Call::Telemetry(Ask::Forget));
-                                this.pages.sent = Default::default();
-                                this.pages.install_id = None;
-                                cx.notify();
-                            });
-                        }),
-                    )
-                    .into_any_element()
-            },
-        ));
-        vec![
-            group(crate::tr("What u0 tells"), tells).description(crate::tr(
+        let id = self.pages.install_id.clone();
+        let desk_forget = cx.entity();
+        install.push(
+            SRow::new("telemetry-forget-row", crate::tr("Reset install id"))
+                .description(crate::tr(
+                    "Later batches go under a new random id, unlinked from the old.",
+                ))
+                .control(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .children(id.map(|s| ui::fine_mono(faces, s)))
+                        .child(
+                            super::srow::button(
+                                "telemetry-forget",
+                                crate::tr("Reset"),
+                                ui::Weight::Secondary,
+                            )
+                            .on_click(move |_, _, cx| {
+                                desk_forget.update(cx, |this, cx| {
+                                    this.call(this.pages.on, Call::Telemetry(Ask::Forget));
+                                    this.pages.sent = Default::default();
+                                    this.pages.install_id = None;
+                                    cx.notify();
+                                });
+                            }),
+                        ),
+                )
+                .into_search_row(),
+        );
+        let groups = vec![
+            SGroup::of(crate::tr("What u0 tells"), tells).description(crate::tr(
                 "Counts of how u0 is used, never what you or your agents write.",
             )),
-            group(crate::tr("This install"), install),
-        ]
+            SGroup::of(crate::tr("This install"), install),
+        ];
+        carbon_page(
+            "settings-telemetry",
+            super::Tab::Telemetry.title(),
+            crate::tr("How much this machine tells the people who make u0."),
+            self.carbon_settings_banner(super::Tab::Telemetry, cx),
+            groups,
+            query,
+            faces,
+        )
     }
 
     /// Ask, as u0 first opens, how much it may tell: Carbon `ConsentSheet`

@@ -4,143 +4,142 @@
 
 use std::path::PathBuf;
 
-use gpui::{WeakEntity, prelude::*};
-use u0ui::components::{Button, ButtonSize, ButtonVariant};
-
-use super::{
-    prefs::managed,
-    srow::{Item, Page, group, item},
+use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};
+use u0ui::{
+    components::{Button, ButtonSize, ButtonVariant, form::FieldSize, input::Input as CarbonInput},
+    theme::LayerLevel,
 };
-use crate::{desk::Desk, servers::Host, settings::PagesIn, ui};
+
+use super::srow::{SGroup, SRow, carbon_page};
+use crate::{
+    desk::Desk,
+    fonts::Faces,
+    settings::{PagesIn, Settings},
+    ui,
+};
 
 impl Desk {
     /// The Browser tab.
-    pub(super) fn browser_tab(&self, w: &WeakEntity<Desk>) -> Page {
-        let mut page = Page::new(super::Tab::Browser.title()).description(crate::tr(
-            "Dev servers, links and HTML files open in u0's web view or your browser.",
-        ));
-        page = page
-            .group(group(crate::tr("Pages"), Self::pages_items(w)))
-            .group(group(
+    pub(super) fn browser_tab(
+        &self,
+        query: &str,
+        faces: &Faces,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let defaults = Settings::default();
+        let any_managed = ["open_pages", "cmd_click_urls", "browser"]
+            .into_iter()
+            .any(|k| crate::policy::locked(k).is_some());
+        let banner = self
+            .carbon_settings_banner(super::Tab::Browser, cx)
+            .or_else(|| any_managed.then(super::prefs::managed_banner));
+        let forward_locked = self.settings_readonly(crate::hub::Host::HERE);
+        let mut groups = vec![
+            SGroup::new(crate::tr("Pages"), self.pages_rows(faces, &defaults, cx)),
+            SGroup::new(
                 crate::tr("Dev servers"),
                 vec![
-                    item(
-                        w,
+                    self.local_srow(
+                        "forward_port",
                         crate::tr("First port for forwarding"),
                         crate::tr("Another Mac's dev server opens here on it, or the next free."),
-                        |d, faces, _| {
-                            super::srow::field(
-                                gpui::component::input::Input::new(&d.pages.forward_port),
-                                faces,
-                                true,
-                                false,
-                            )
-                            .w(gpui::px(120.))
-                            .into_any_element()
-                        },
                     )
-                    .keywords(["port", "forward", "localhost"]),
+                    .keywords(["port", "forward", "localhost"])
+                    .control(
+                        div().w(px(120.)).font_family(faces.mono.clone()).child(
+                            CarbonInput::new("forward-port", &self.pages.forward_port)
+                                .layer(LayerLevel::Two)
+                                .size(FieldSize::Sm)
+                                .disabled(forward_locked),
+                        ),
+                    ),
                 ],
-            ))
-            .group(group(crate::tr("Your browser"), self.browsers(w)));
+            ),
+            SGroup::new(crate::tr("Your browser"), self.browsers(faces, cx)),
+        ];
         #[cfg(target_os = "macos")]
         {
-            page = page.group(group(
+            groups.push(SGroup::new(
                 crate::tr("Preview's data"),
-                vec![Self::website_data(w)],
+                vec![self.website_data()],
             ));
         }
-        page
+        carbon_page(
+            "settings-browser",
+            super::Tab::Browser.title(),
+            crate::tr("Dev servers, links and HTML files open in u0's web view or your browser."),
+            banner,
+            groups,
+            query,
+            faces,
+        )
     }
 
-    fn pages_items(w: &WeakEntity<Desk>) -> Vec<Item> {
+    fn pages_rows(&self, faces: &Faces, defaults: &Settings, cx: &mut Context<Self>) -> Vec<SRow> {
+        let safari = (self.browsers.iter())
+            .find(|b| b.id == "com.apple.Safari")
+            .and_then(|b| b.version.clone());
+        let engine = match safari {
+            Some(v) => crate::tr_with("WebKit · Safari %{v}", &[("v", &v)]),
+            None if cfg!(target_os = "macos") => crate::tr("WebKit, macOS's own"),
+            None => crate::tr("None yet on this system"),
+        };
+        let desk_cmd = cx.entity();
+        let desk_cmd_reset = cx.entity();
+        let cmd_now = self.settings.cmd_click_urls;
+        let cmd_def = defaults.cmd_click_urls;
         vec![
-            item(
-                w,
-                crate::tr("Open pages in"),
-                crate::tr("Preview shows pages in the right column."),
-                |d, _, cx| {
-                    d.pick(
-                        "open_pages",
-                        [
-                            (crate::tr("u0's Preview"), PagesIn::Preview),
-                            (crate::tr("Your browser"), PagesIn::Browser),
-                        ],
-                        d.settings.open_pages,
-                        |s, v| s.open_pages = v,
-                        cx,
-                    )
-                },
+            self.global_segmented_srow(
+                "open_pages",
+                "Open pages in",
+                "Preview shows pages in the right column.",
+                [
+                    ("u0's Preview", PagesIn::Preview),
+                    ("Your browser", PagesIn::Browser),
+                ],
+                self.settings.open_pages,
+                defaults.open_pages,
+                |s, v| s.open_pages = v,
+                false,
+                cx,
             )
             .keywords(["Preview", "browser", "web view", "page"]),
-            item(
-                w,
-                crate::tr("Web engine"),
-                crate::tr("The system's own engine; without one, pages open in your browser."),
-                |d, faces, _| {
-                    let safari = (d.browsers.iter())
-                        .find(|b| b.id == "com.apple.Safari")
-                        .and_then(|b| b.version.clone());
-                    ui::text(
-                        faces,
-                        match safari {
-                            Some(v) => crate::tr_with("WebKit · Safari %{v}", &[("v", &v)]),
-                            None if cfg!(target_os = "macos") => crate::tr("WebKit, macOS's own"),
-                            None => crate::tr("None yet on this system"),
-                        },
-                    )
-                    .text_color(crate::theme::text2())
-                    .into_any_element()
-                },
-            ),
-            item(
-                w,
+            SRow::new("web-engine", crate::tr("Web engine"))
+                .description(crate::tr(
+                    "The system's own engine; without one, pages open in your browser.",
+                ))
+                .control(ui::text(faces, engine).text_color(crate::theme::text2())),
+            self.local_srow(
+                "cmd_click_urls",
                 crate::tr("⌘-click a printed address"),
                 crate::tr("Opens where pages open; ⌥⌘-click opens it in your browser."),
-                |d, _, cx| {
-                    let switch = super::srow::flip(
-                        "cmd-click-urls",
-                        crate::tr("⌘-click a printed address"),
-                        d.settings.cmd_click_urls,
-                        cx,
-                        |this, _, cx| {
-                            this.settings.cmd_click_urls = !this.settings.cmd_click_urls;
-                            this.save_settings();
-                            cx.notify();
-                        },
-                    )
-                    .disabled(d.held_here("cmd_click_urls"));
-                    Self::as_held("cmd_click_urls", switch)
-                },
-            ),
+            )
+            .modified(cmd_now != cmd_def, move |_, cx| {
+                desk_cmd_reset.update(cx, |this, cx| {
+                    this.settings.cmd_click_urls = cmd_def;
+                    this.save_settings();
+                    cx.notify();
+                });
+            })
+            .switch(cmd_now, move |on, _, cx| {
+                desk_cmd.update(cx, |this, cx| {
+                    this.settings.cmd_click_urls = on;
+                    this.save_settings();
+                    cx.notify();
+                });
+            }),
         ]
-    }
-
-    /// Whether the setting `key` of this Mac's is kept from being changed
-    /// here: an organisation's policy locks it, or the settings did not read.
-    fn held_here(&self, key: &str) -> bool {
-        crate::policy::locked(key).is_some() || self.settings_readonly(Host::HERE)
-    }
-
-    /// `control` for the setting `key`, said to be managed where a policy
-    /// locks it (as `pick`'s are).
-    fn as_held(key: &str, control: impl IntoElement) -> gpui::AnyElement {
-        match crate::policy::locked(key) {
-            Some(by) => managed(control, by),
-            None => control.into_any_element(),
-        }
     }
 
     /// The browsers on this Mac, as the settings dialog opened: the
     /// system's default first, then each other, the one in use said so.
-    fn browsers(&self, w: &WeakEntity<Desk>) -> Vec<Item> {
+    fn browsers(&self, faces: &Faces, cx: &mut Context<Self>) -> Vec<SRow> {
         let name = |app: &PathBuf| {
             app.file_stem()
                 .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
         };
         let default = self.browsers.iter().find(|b| b.default);
-        let mut rows = vec![Self::browser_row(
-            w,
+        let mut rows = vec![self.browser_row(
             0,
             match default {
                 Some(b) => crate::tr_with("System default · %{name}", &[("name", &name(&b.app))]),
@@ -148,14 +147,17 @@ impl Desk {
             },
             crate::tr("What macOS opens links with"),
             None,
+            faces,
+            cx,
         )];
         for (n, b) in self.browsers.iter().filter(|b| !b.default).enumerate() {
-            rows.push(Self::browser_row(
-                w,
+            rows.push(self.browser_row(
                 n + 1,
                 name(&b.app).into(),
                 Desk::shown(&b.app).into(),
                 Some(b.app.clone()),
+                faces,
+                cx,
             ));
         }
         rows
@@ -164,40 +166,45 @@ impl Desk {
     /// The browser of row `n`, `app` (`None`: the system's default), and
     /// the way to use it.
     fn browser_row(
-        w: &WeakEntity<Desk>,
+        &self,
         n: usize,
-        title: gpui::SharedString,
-        about: gpui::SharedString,
+        title: SharedString,
+        about: SharedString,
         app: Option<PathBuf>,
-    ) -> Item {
-        let id = gpui::SharedString::from(format!("browser-{n}"));
-        item(w, title, about, move |d, faces, cx| {
-            if d.settings.browser == app {
-                return ui::text(faces, crate::tr("In use")).into_any_element();
-            }
-            let app = app.clone();
-            let button = Button::new(id.clone(), crate::tr("Use this browser"))
-                .variant(ButtonVariant::Ghost)
-                .size(ButtonSize::Sm)
-                .disabled(d.held_here("browser"))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.settings.browser.clone_from(&app);
+        faces: &Faces,
+        cx: &mut Context<Self>,
+    ) -> SRow {
+        let row = SRow::new(SharedString::from(format!("browser-{n}")), title)
+            .description(about)
+            .policy_key("browser")
+            .unreadable(self.settings_refused.is_some());
+        if self.settings.browser == app {
+            return row.control(ui::text(faces, crate::tr("In use")));
+        }
+        let desk = cx.entity();
+        row.button(
+            crate::tr("Use this browser"),
+            ButtonVariant::Ghost,
+            move |_, cx| {
+                let app = app.clone();
+                desk.update(cx, |this, cx| {
+                    this.settings.browser = app;
                     this.save_settings();
                     cx.notify();
-                }));
-            Self::as_held("browser", button)
-        })
+                });
+            },
+        )
     }
 
     /// The website data the pages kept, and Clear…, asked first.
     #[cfg(target_os = "macos")]
-    fn website_data(w: &WeakEntity<Desk>) -> Item {
-        item(
-            w,
-            crate::tr("Website data"),
-            crate::tr("Cookies, storage and cache, kept apart from your browser's."),
-            |d, _, _| {
-                let tx = d.tx.clone();
+    fn website_data(&self) -> SRow {
+        let tx = self.tx.clone();
+        SRow::new("website-data", crate::tr("Website data"))
+            .description(crate::tr(
+                "Cookies, storage and cache, kept apart from your browser's.",
+            ))
+            .control(
                 Button::new("website-data-clear", crate::tr("Clear…"))
                     .variant(ButtonVariant::Ghost)
                     .size(ButtonSize::Sm)
@@ -218,9 +225,7 @@ impl Desk {
                                     true
                                 })
                         });
-                    })
-                    .into_any_element()
-            },
-        )
+                    }),
+            )
     }
 }

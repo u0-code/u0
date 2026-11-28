@@ -8,11 +8,9 @@
 //! that asks before pairing, which can pair both ways.
 
 use gpui::component::{Sizable as _, input::Input};
-use gpui::{
-    AnyElement, ClipboardItem, Context, SharedString, WeakEntity, Window, div, prelude::*, px,
-};
+use gpui::{AnyElement, ClipboardItem, Context, SharedString, Window, div, prelude::*, px};
 
-use super::srow::{Group, Page, group, item, whole};
+use super::srow::{SGroup, SRow, carbon_page, whole_row};
 use crate::{
     access::{Grant, Named, Scope},
     desk::Desk,
@@ -92,7 +90,12 @@ fn standing(d: &crate::access::Device) -> String {
 
 impl Desk {
     /// Devices: this Mac controlled from others, and others from it.
-    pub(super) fn devices_tab(&self, w: &WeakEntity<Desk>) -> Page {
+    pub(super) fn devices_tab(
+        &self,
+        query: &str,
+        faces: &Faces,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let on = (self.machine(self.pages.on))
             .filter(|_| self.pages.on != Host::HERE)
             .map_or_else(|| crate::tr("this Mac").to_string(), |m| m.name.clone());
@@ -139,137 +142,122 @@ impl Desk {
         let known = serving.is_some();
         let listening = matches!(serving, Some(Some(Ok(_))));
         let asked = matches!(serving, Some(Some(_)));
-        let serve = item(
-            w,
+        let desk_serve = cx.entity();
+        let serve = SRow::new(
+            "serve-row",
             crate::tr_with("Let other devices control %{on}", &[("on", &on)]),
-            about,
-            move |_, _, cx| {
-                super::srow::flip(
-                    "serve",
-                    crate::tr("Let other devices control this Mac"),
-                    listening,
-                    cx,
-                    move |this, _, _| {
-                        this.share(Share::Serve(!asked));
-                        if !asked {
-                            this.new_link();
-                        }
-                    },
-                )
-                .disabled(!known || (forbidden && !asked))
-                .into_any_element()
-            },
-        );
+        )
+        .description(about)
+        .disabled(!known || (forbidden && !asked))
+        .switch(listening, move |_, _, cx| {
+            desk_serve.update(cx, |this, _| {
+                this.share(Share::Serve(!asked));
+                if !asked {
+                    this.new_link();
+                }
+            });
+        })
+        .into_search_row();
         // The port kept, listened on or not: another where something else
         // holds it. None while devices.json does not read.
         let port = (self.pages.shared.as_ref().filter(|s| s.devices.is_ok())).map(|s| {
-            item(
-                w,
-                crate::tr("Port"),
-                crate::tr_with(
+            SRow::new("devices-port-row", crate::tr("Port"))
+                .description(crate::tr_with(
                     "Now %{port}; a network takes the next. Devices paired before a change pair again.",
                     &[("port", &s.port)],
-                ),
-                |d, _, cx| {
+                ))
+                .control(
                     div()
                         .flex()
                         .gap(px(6.))
-                        .child(div().w(px(90.)).child(Input::new(&d.pages.port).small()))
+                        .child(div().w(px(90.)).child(Input::new(&self.pages.port).small()))
                         .child(
                             ui::button("set-port", crate::tr("Use"), Weight::Secondary).on_click(
                                 cx.listener(|this, _, window, cx| this.set_port(window, cx)),
                             ),
-                        )
-                        .into_any_element()
-                },
-            )
+                        ),
+                )
+                .into_search_row()
         });
         let control = self.controls();
-        let controlling = item(
-            w,
-            crate::tr("Control other Macs"),
-            if control {
+        let desk_ctl = cx.entity();
+        let controlling = SRow::new("control-row", crate::tr("Control other Macs"))
+            .description(crate::tr(if control {
                 "Paired Macs show in this window; pair one with its link."
             } else {
                 "Off: this Mac controls only itself."
-            },
-            move |_, _, cx| {
-                super::srow::flip(
-                    "control",
-                    crate::tr("Control other Macs"),
-                    control,
-                    cx,
-                    move |this, window, cx| {
-                        this.set_control(!control, window, cx);
-                    },
-                )
-                .into_any_element()
-            },
-        );
-        let mut page = Page::new(crate::tr("Devices")).description(crate::tr(
-            "Use u0 from another Mac. Each pairs with its own key, kept on it.",
-        ));
+            }))
+            .switch(control, move |_, window, cx| {
+                desk_ctl.update(cx, |this, cx| this.set_control(!control, window, cx));
+            })
+            .into_search_row();
         let devices_err = self
             .pages
             .shared
             .as_ref()
             .and_then(|s| s.devices.as_ref().err().cloned());
-        page = page.group(
-            Group::new().items(
-                std::iter::once(serve)
-                    .chain(devices_err.map(|why| {
-                        whole(w, &[], move |d, _, _| {
-                            crate::desk::banners::banner(
-                                "devices-bad-file",
-                                u0ui::components::alert::AlertVariant::Error,
-                                crate::tr("devices.json does not read"),
-                                d.tidy_why(&why),
-                                None,
-                                None,
-                            )
-                        })
-                    }))
-                    .chain(
-                        failed
-                            .filter(|_| {
-                                self.pages.shared.as_ref().is_none_or(|s| s.devices.is_ok())
-                            })
-                            .map(|why| {
-                                whole(w, &[], move |_, _, _| {
-                                    ui::trouble("devices-failed", why.clone()).into_any_element()
-                                })
-                            }),
-                    )
-                    .chain(port)
-                    .chain([controlling])
-                    .collect::<Vec<_>>(),
-            ),
-        );
-        if listening && let Some(tunnel) = self.quick_tunnel(w) {
-            page = page.group(Group::new().item(tunnel));
+        let mut head_rows: Vec<(SharedString, AnyElement)> = vec![serve];
+        if let Some(why) = devices_err {
+            head_rows.push(whole_row(
+                "devices-bad-file-row",
+                "",
+                crate::desk::banners::banner(
+                    "devices-bad-file",
+                    u0ui::components::alert::AlertVariant::Error,
+                    crate::tr("devices.json does not read"),
+                    self.tidy_why(&why),
+                    None,
+                    None,
+                ),
+            ));
+        }
+        if let Some(why) =
+            failed.filter(|_| self.pages.shared.as_ref().is_none_or(|s| s.devices.is_ok()))
+        {
+            head_rows.push(whole_row(
+                "devices-failed-row",
+                "",
+                ui::trouble("devices-failed", why),
+            ));
+        }
+        head_rows.extend(port);
+        head_rows.push(controlling);
+        let mut groups = vec![SGroup::of("", head_rows)];
+        if listening && let Some(tunnel) = self.quick_tunnel(cx) {
+            groups.push(SGroup::of("", vec![tunnel]));
         }
         if listening {
-            page = page
-                .group(group(
-                    crate::tr("Pair a device with this Mac"),
-                    self.pairing_link(w),
-                ))
-                .group(group(crate::tr("Reach"), self.reached(w)))
-                .group(group(
-                    crate::tr("Devices that control this Mac"),
-                    self.devices(w),
-                ));
+            groups.push(SGroup::of(
+                crate::tr("Pair a device with this Mac"),
+                self.pairing_link(cx),
+            ));
+            groups.push(SGroup::of(crate::tr("Reach"), self.reached(cx)));
+            groups.push(SGroup::of(
+                crate::tr("Devices that control this Mac"),
+                self.devices(cx),
+            ));
         }
         if control || self.pages.servers_refused.is_some() {
-            page = page.group(group(crate::tr("Macs this Mac controls"), self.machines(w)));
+            groups.push(SGroup::of(
+                crate::tr("Macs this Mac controls"),
+                self.machines(faces, cx),
+            ));
             if control {
-                page = page.group(group(
+                groups.push(SGroup::of(
                     crate::tr("Pair with another Mac"),
-                    vec![Self::pair_field(w)],
+                    vec![self.pair_field(cx)],
                 ));
             }
         }
-        page
+        carbon_page(
+            "settings-devices",
+            super::Tab::Devices.title(),
+            crate::tr("Use u0 from another Mac. Each pairs with its own key, kept on it."),
+            self.carbon_settings_banner(super::Tab::Devices, cx),
+            groups,
+            query,
+            faces,
+        )
     }
 
     /// Whether this Mac controls others, as kept.
@@ -279,113 +267,79 @@ impl Desk {
 
     /// The pairing link offered, its QR code under it; or the way to make
     /// another.
-    fn pairing_link(&self, w: &WeakEntity<Desk>) -> Vec<super::srow::Item> {
+    fn pairing_link(&self, cx: &mut Context<Self>) -> Vec<(SharedString, AnyElement)> {
         let grant = self.pages.grant;
-        // What the next link lets in: each choice set, and a link made
-        // for it at once.
-        let choose = |change: fn(&mut Grant), cx: &mut Context<Desk>| -> ui::Pick {
-            Box::new(cx.listener(move |this, _, _, cx| {
-                change(&mut this.pages.grant);
-                this.new_link();
-                cx.notify();
-            }))
-        };
-        let scope = item(
-            w,
-            crate::tr("What it may do"),
-            crate::tr("Read only sees threads, diffs and files, and changes nothing."),
-            move |_, _, cx| {
-                super::srow::picks(
-                    "grant-scope",
-                    vec![
-                        (
-                            crate::tr("Everything"),
-                            grant.scope == Scope::Full,
-                            choose(|g| g.scope = Scope::Full, cx),
-                        ),
-                        (
-                            crate::tr("Read only"),
-                            grant.scope == Scope::Read,
-                            choose(|g| g.scope = Scope::Read, cx),
-                        ),
-                    ],
-                )
-                .into_any_element()
-            },
-        );
-        let ends = item(
-            w,
-            crate::tr("For how long"),
-            crate::tr("After that it is turned away, and pairs again with a new link."),
-            move |_, _, cx| {
-                super::srow::picks(
-                    "grant-days",
-                    vec![
-                        (
-                            crate::tr("Until revoked"),
-                            grant.days.is_none(),
-                            choose(|g| g.days = None, cx),
-                        ),
-                        (
-                            crate::tr("A day"),
-                            grant.days == Some(1),
-                            choose(|g| g.days = Some(1), cx),
-                        ),
-                        (
-                            crate::tr("A week"),
-                            grant.days == Some(7),
-                            choose(|g| g.days = Some(7), cx),
-                        ),
-                        (
-                            crate::tr("30 days"),
-                            grant.days == Some(30),
-                            choose(|g| g.days = Some(30), cx),
-                        ),
-                    ],
-                )
-                .into_any_element()
-            },
-        );
-        let ask = item(
-            w,
-            crate::tr("Ask me before letting it in"),
-            crate::tr("It waits under Devices until you let it in."),
-            move |_, _, cx| {
-                super::srow::flip(
-                    "grant-ask",
-                    crate::tr("Ask me before letting it in"),
-                    grant.ask,
-                    cx,
-                    move |this, _, cx| {
-                        this.pages.grant.ask = !grant.ask;
+        let desk_scope = cx.entity();
+        let scope = SRow::new("grant-scope-row", crate::tr("What it may do"))
+            .description(crate::tr(
+                "Read only sees threads, diffs and files, and changes nothing.",
+            ))
+            .segmented(
+                [
+                    (crate::tr("Everything"), Scope::Full),
+                    (crate::tr("Read only"), Scope::Read),
+                ],
+                grant.scope,
+                move |picked, _, cx| {
+                    desk_scope.update(cx, |this, cx| {
+                        this.pages.grant.scope = picked;
                         this.new_link();
                         cx.notify();
-                    },
-                )
-                .into_any_element()
-            },
-        );
+                    });
+                },
+            )
+            .into_search_row();
+        let desk_days = cx.entity();
+        let ends = SRow::new("grant-days-row", crate::tr("For how long"))
+            .description(crate::tr(
+                "After that it is turned away, and pairs again with a new link.",
+            ))
+            .segmented(
+                [
+                    (crate::tr("Until revoked"), None),
+                    (crate::tr("A day"), Some(1)),
+                    (crate::tr("A week"), Some(7)),
+                    (crate::tr("30 days"), Some(30)),
+                ],
+                grant.days,
+                move |picked, _, cx| {
+                    desk_days.update(cx, |this, cx| {
+                        this.pages.grant.days = picked;
+                        this.new_link();
+                        cx.notify();
+                    });
+                },
+            )
+            .into_search_row();
+        let desk_ask = cx.entity();
+        let ask = SRow::new("grant-ask-row", crate::tr("Ask me before letting it in"))
+            .description(crate::tr("It waits under Devices until you let it in."))
+            .switch(grant.ask, move |on, _, cx| {
+                desk_ask.update(cx, |this, cx| {
+                    this.pages.grant.ask = on;
+                    this.new_link();
+                    cx.notify();
+                });
+            })
+            .into_search_row();
         // Whether this Mac pairs back: asked of a link for everything alone.
-        let both = item(
-            w,
-            crate::tr("Pair both ways"),
-            crate::tr("Pair back when asked and control the other Mac too. For your own Macs."),
-            move |_, _, cx| {
-                super::srow::flip(
-                    "grant-both",
-                    crate::tr("Pair both ways"),
-                    grant.both && grant.scope == Scope::Full,
-                    cx,
-                    move |this, _, cx| {
-                        this.pages.grant.both = !grant.both;
+        let desk_both = cx.entity();
+        let both = SRow::new("grant-both-row", crate::tr("Pair both ways"))
+            .description(crate::tr(
+                "Pair back when asked and control the other Mac too. For your own Macs.",
+            ))
+            .disabled(grant.scope != Scope::Full)
+            .switch(
+                grant.both && grant.scope == Scope::Full,
+                move |on, _, cx| {
+                    desk_both.update(cx, |this, cx| {
+                        this.pages.grant.both = on;
                         this.new_link();
                         cx.notify();
-                    },
-                )
-                .disabled(grant.scope != Scope::Full)
-                .into_any_element()
-            },
-        );
+                    });
+                },
+            )
+            .into_search_row();
         // Which way the link names: each this Mac is reached by now.
         let mut kinds: Vec<Route> = (self.pages.shared.as_ref())
             .and_then(|s| s.routes.as_ref().ok())
@@ -393,52 +347,47 @@ impl Desk {
             .unwrap_or_default();
         kinds.dedup();
         let chosen = self.pages.route;
-        let way = item(
-            w,
-            crate::tr("Reached by"),
-            crate::tr("On a network, the link pins this Mac's certificate."),
-            move |_, _, cx| {
-                let pick = |route: Option<Route>, cx: &mut Context<Desk>| -> ui::Pick {
-                    Box::new(cx.listener(move |this, _, _, cx| {
-                        this.pages.route = route;
-                        this.new_link();
-                        cx.notify();
-                    }))
-                };
-                let mut choices = vec![(crate::tr("Best"), chosen.is_none(), pick(None, cx))];
-                for r in &kinds {
-                    choices.push((crate::tr(r.name()), chosen == Some(*r), pick(Some(*r), cx)));
-                }
-                super::srow::picks("link-route", choices).into_any_element()
-            },
-        );
-        let renew = |w: &WeakEntity<Desk>, about: &str| {
-            item(
-                w,
-                crate::tr("Pairing link"),
-                about.to_owned(),
-                |_, _, cx| {
-                    super::srow::button("pair", crate::tr("New link"), Weight::Primary)
-                        .on_click(cx.listener(|this, _, _, _| this.new_link()))
-                        .into_any_element()
-                },
-            )
-        };
+        let mut route_choices = vec![(crate::tr("Best"), None)];
+        for r in kinds {
+            route_choices.push((crate::tr(r.name()), Some(r)));
+        }
+        let desk_route = cx.entity();
+        let way = SRow::new("link-route-row", crate::tr("Reached by"))
+            .description(crate::tr(
+                "On a network, the link pins this Mac's certificate.",
+            ))
+            .segmented(route_choices, chosen, move |picked, _, cx| {
+                desk_route.update(cx, |this, cx| {
+                    this.pages.route = picked;
+                    this.new_link();
+                    cx.notify();
+                });
+            })
+            .into_search_row();
         // The link this desk made, while the server says it is still good.
         let live = self.pages.shared.as_ref().and_then(|s| s.offer);
         let Some((link, at, made_for)) =
             (self.pages.offered.clone()).filter(|(_, made, grant)| live == Some((*made, *grant)))
         else {
+            let desk_pair = cx.entity();
             return vec![
                 scope,
                 ends,
                 ask,
                 both,
                 way,
-                renew(
-                    w,
-                    "The last link was used, or is out of date: make another.",
-                ),
+                SRow::new("pair-renew-row", crate::tr("Pairing link"))
+                    .description(crate::tr(
+                        "The last link was used, or is out of date: make another.",
+                    ))
+                    .button(
+                        crate::tr("New link"),
+                        u0ui::components::button::ButtonVariant::Primary,
+                        move |_, cx| {
+                            desk_pair.update(cx, |this, _| this.new_link());
+                        },
+                    )
+                    .into_search_row(),
             ];
         };
         let lets_in = granted(made_for);
@@ -450,15 +399,12 @@ impl Desk {
             ask,
             both,
             way,
-            item(
-                w,
-                link.clone(),
-                crate::tr_with(
+            SRow::new("pair-link-row", link.clone())
+                .description(crate::tr_with(
                     "%{lets_in}. Works once, within 10 minutes (made %{ago}).",
                     &[("lets_in", &lets_in), ("ago", &ago(at))],
-                ),
-                move |_, _, cx| {
-                    let copy = copy.clone();
+                ))
+                .control(
                     div()
                         .flex()
                         .gap(px(6.))
@@ -471,27 +417,27 @@ impl Desk {
                         .child(
                             super::srow::button("pair", crate::tr("New link"), Weight::Quiet)
                                 .on_click(cx.listener(|this, _, _, _| this.new_link())),
-                        )
-                        .into_any_element()
-                },
-            ),
+                        ),
+                )
+                .into_search_row(),
             // Its QR code under it, for a camera to read off this screen.
-            whole(w, &[], move |_, _, _| {
+            whole_row(
+                "pair-qr-row",
+                "",
                 div()
                     .w_full()
                     .p(px(16.))
                     .flex()
                     .justify_center()
-                    .child(qr(&link))
-                    .into_any_element()
-            }),
+                    .child(qr(&link)),
+            ),
         ]
     }
 
     /// A warning while this Mac is reached through a quick tunnel: an
     /// address anyone may find, and how many paired devices may do
     /// everything through it; with the way to stop it.
-    fn quick_tunnel(&self, w: &WeakEntity<Desk>) -> Option<super::srow::Item> {
+    fn quick_tunnel(&self, cx: &mut Context<Self>) -> Option<(SharedString, AnyElement)> {
         let shared = self.pages.shared.as_ref()?;
         let (Tunnel::Up(host), None) = (&shared.tunnel, &shared.named) else {
             return None;
@@ -507,25 +453,28 @@ impl Desk {
             "At %{host}, a new address each start; %{n} paired may do everything.",
             &[("host", host), ("n", &full)],
         );
-        Some(whole(w, &["tunnel"], move |_, _, cx| {
-            let desk = cx.entity().downgrade();
-            let stop = u0ui::components::alert::AlertAction::new(crate::tr("Stop tunnel"))
-                .on_click(move |_, cx| {
-                    let _ = desk.update(cx, |d, _| d.share(Share::Tunnel(false)));
-                });
+        let desk = cx.entity().downgrade();
+        let stop = u0ui::components::alert::AlertAction::new(crate::tr("Stop tunnel")).on_click(
+            move |_, cx| {
+                let _ = desk.update(cx, |d, _| d.share(Share::Tunnel(false)));
+            },
+        );
+        Some(whole_row(
+            "quick-tunnel-row",
+            "tunnel",
             crate::desk::banners::banner(
                 "quick-tunnel",
                 u0ui::components::alert::AlertVariant::Warning,
                 crate::tr("Reached through a quick tunnel"),
-                words.clone(),
+                words,
                 None,
                 Some(stop),
-            )
-        }))
+            ),
+        ))
     }
 
     /// How this Mac is reached: the tunnel, its address, staying awake.
-    fn reached(&self, w: &WeakEntity<Desk>) -> Vec<super::srow::Item> {
+    fn reached(&self, cx: &mut Context<Self>) -> Vec<(SharedString, AnyElement)> {
         let Some(shared) = &self.pages.shared else {
             return Vec::new();
         };
@@ -543,47 +492,39 @@ impl Desk {
             ),
             Tunnel::Down(why) => (crate::tr_with("Stopped: %{why}", &[("why", why)]), false),
         };
-        let tunnel = item(
-            w,
-            crate::tr("Tunnel (cloudflared)"),
-            status,
-            move |_, _, cx| {
+        let tunnel = SRow::new("tunnel-row", crate::tr("Tunnel (cloudflared)"))
+            .description(status)
+            .control(
                 super::srow::button(
                     "tunnel",
                     crate::tr(if running { "Stop" } else { "Start" }),
                     Weight::Secondary,
                 )
-                .on_click(cx.listener(move |this, _, _, _| this.share(Share::Tunnel(!running))))
-                .into_any_element()
-            },
-        );
+                .on_click(cx.listener(move |this, _, _, _| this.share(Share::Tunnel(!running)))),
+            )
+            .into_search_row();
         let named = shared.named.is_some();
         let address = match &shared.named {
             Some(host) => crate::tr_with("A named tunnel of yours, at %{host}.", &[("host", host)]),
-            None => "A quick tunnel: a new address each start, so pair again.".into(),
+            None => crate::tr("A quick tunnel: a new address each start, so pair again."),
         };
-        let mode = item(w, crate::tr("Address"), address, move |d, _, cx| {
-            if named {
-                return super::srow::button(
-                    "unname",
-                    crate::tr("Use a quick tunnel"),
-                    Weight::Quiet,
-                )
+        let mode_ctl = if named {
+            super::srow::button("unname", crate::tr("Use a quick tunnel"), Weight::Quiet)
                 .on_click(cx.listener(|this, _, _, _| this.share(Share::Named(None))))
-                .into_any_element();
-            }
+                .into_any_element()
+        } else {
             div()
                 .flex()
                 .gap(px(6.))
                 .child(
                     div()
                         .w(px(150.))
-                        .child(Input::new(&d.pages.named_host).small()),
+                        .child(Input::new(&self.pages.named_host).small()),
                 )
                 .child(
                     div()
                         .w(px(150.))
-                        .child(Input::new(&d.pages.named_token).small()),
+                        .child(Input::new(&self.pages.named_token).small()),
                 )
                 .child(
                     super::srow::button("name", crate::tr("Use"), Weight::Secondary).on_click(
@@ -597,71 +538,63 @@ impl Desk {
                     ),
                 )
                 .into_any_element()
-        });
+        };
+        let mode = SRow::new("tunnel-address-row", crate::tr("Address"))
+            .description(address)
+            .control(mode_ctl)
+            .into_search_row();
         let awake = shared.awake;
-        let keep_awake = item(
-            w,
+        let desk_awake = cx.entity();
+        let keep_awake = SRow::new(
+            "serve-awake-row",
             crate::tr("Keep the Mac awake while serving"),
-            crate::tr("So that it can be reached with its lid open and no one at it."),
-            move |_, _, cx| {
-                super::srow::flip(
-                    "serve-awake",
-                    crate::tr("Keep the Mac awake while serving"),
-                    awake,
-                    cx,
-                    move |this, _, _| this.share(Share::Awake(!awake)),
-                )
-                .into_any_element()
-            },
-        );
+        )
+        .description(crate::tr(
+            "So that it can be reached with its lid open and no one at it.",
+        ))
+        .switch(awake, move |on, _, cx| {
+            desk_awake.update(cx, |this, _| this.share(Share::Awake(on)));
+        })
+        .into_search_row();
         let bind = shared.bind;
-        let listen = item(
-            w,
-            crate::tr("Listen on"),
-            crate::tr("Also on Tailscale or every network, with TLS on the next port."),
-            move |_, _, cx| {
-                let pick = |to: Bind, cx: &mut Context<Desk>| -> ui::Pick {
-                    Box::new(cx.listener(move |this, _, _, _| this.share(Share::Bind(to))))
-                };
-                super::srow::picks(
-                    "listen-on",
-                    vec![
-                        (
-                            crate::tr("This Mac"),
-                            bind == Bind::Here,
-                            pick(Bind::Here, cx),
-                        ),
-                        (
-                            crate::tr("Tailscale"),
-                            bind == Bind::Tailscale,
-                            pick(Bind::Tailscale, cx),
-                        ),
-                        (
-                            crate::tr("Every network"),
-                            bind == Bind::Network,
-                            pick(Bind::Network, cx),
-                        ),
-                    ],
+        let desk_bind = cx.entity();
+        let listen = SRow::new("listen-on-row", crate::tr("Listen on"))
+            .description(crate::tr(
+                "Also on Tailscale or every network, with TLS on the next port.",
+            ))
+            .segmented(
+                [
+                    (crate::tr("This Mac"), Bind::Here),
+                    (crate::tr("Tailscale"), Bind::Tailscale),
+                    (crate::tr("Every network"), Bind::Network),
+                ],
+                bind,
+                move |to, _, cx| {
+                    desk_bind.update(cx, |this, _| this.share(Share::Bind(to)));
+                },
+            )
+            .into_search_row();
+        let routes: Vec<(SharedString, AnyElement)> = match &shared.routes {
+            Err(why) => vec![whole_row(
+                "routes-trouble-row",
+                "",
+                ui::alert(
+                    "routes-trouble",
+                    u0ui::components::alert::AlertVariant::Warning,
                 )
-                .into_any_element()
-            },
-        );
-        let none = |_: &mut Desk, _: &Faces, _: &mut Context<Desk>| div().into_any_element();
-        let routes = match &shared.routes {
-            Err(why) => {
-                let why = why.clone();
-                vec![whole(w, &[], move |_, _, _| {
-                    ui::alert(
-                        "routes-trouble",
-                        u0ui::components::alert::AlertVariant::Warning,
-                    )
-                    .title(crate::tr("Not on a network"))
-                    .words(why.clone())
-                    .into_any_element()
-                })]
-            }
+                .title(crate::tr("Not on a network"))
+                .words(why.clone()),
+            )],
             Ok(routes) => (routes.iter())
-                .map(|(route, host)| item(w, crate::tr(route.name()), host.clone(), none))
+                .enumerate()
+                .map(|(n, (route, host))| {
+                    SRow::new(
+                        SharedString::from(format!("route-{n}")),
+                        crate::tr(route.name()),
+                    )
+                    .description(host.clone())
+                    .into_search_row()
+                })
                 .collect(),
         };
         [tunnel, mode, listen]
@@ -682,21 +615,20 @@ impl Desk {
     }
 
     /// The devices paired with this Mac, each by its key's fingerprint.
-    fn devices(&self, w: &WeakEntity<Desk>) -> Vec<super::srow::Item> {
-        let none = |_: &mut Desk, _: &Faces, _: &mut Context<Desk>| div().into_any_element();
+    fn devices(&self, cx: &mut Context<Self>) -> Vec<(SharedString, AnyElement)> {
         match self.pages.shared.as_ref().map(|s| &s.devices) {
             None => Vec::new(),
-            Some(Err(why)) => {
-                let why = why.clone();
-                vec![whole(w, &[], move |_, _, _| {
-                    ui::alert("devices-trouble", u0ui::components::alert::AlertVariant::Error)
-                        .title(crate::tr("Devices"))
-                        .words(why.clone())
-                        .into_any_element()
-                })]
-            }
+            Some(Err(why)) => vec![whole_row(
+                "devices-trouble-row",
+                "",
+                ui::alert("devices-trouble", u0ui::components::alert::AlertVariant::Error)
+                    .title(crate::tr("Devices"))
+                    .words(why.clone()),
+            )],
             Some(Ok(devices)) if devices.is_empty() => {
-                vec![item(w, crate::tr("No device is paired"), "", none)]
+                vec![
+                    SRow::new("devices-empty", crate::tr("No device is paired")).into_search_row(),
+                ]
             }
             Some(Ok(devices)) => (devices.iter())
                 .map(|d| {
@@ -734,41 +666,41 @@ impl Desk {
                             ],
                         )
                     };
-                    item(w, d.label.clone(), about, move |_, _, cx| {
-                        let (let_in, away) = (public.clone(), public.clone());
-                        div()
-                            .flex()
-                            .gap(px(6.))
-                            .when(waiting, |d| {
-                                d.child(
-                                    super::srow::button(
-                                        SharedString::from(format!("approve-{print}")),
-                                        crate::tr("Let in"),
-                                        Weight::Primary,
-                                    )
-                                    .on_click(cx.listener(
-                                        move |this, _, _, _| {
+                    let (let_in, away) = (public.clone(), public);
+                    SRow::new(SharedString::from(format!("device-{print}")), d.label.clone())
+                        .description(about)
+                        .control(
+                            div()
+                                .flex()
+                                .gap(px(6.))
+                                .when(waiting, |d| {
+                                    d.child(
+                                        super::srow::button(
+                                            SharedString::from(format!("approve-{print}")),
+                                            crate::tr("Let in"),
+                                            Weight::Primary,
+                                        )
+                                        .on_click(cx.listener(move |this, _, _, _| {
                                             this.share(Share::Approve(let_in.clone()));
+                                        })),
+                                    )
+                                })
+                                .child(
+                                    super::srow::button(
+                                        SharedString::from(format!("revoke-{print}")),
+                                        if waiting {
+                                            crate::tr("Turn away")
+                                        } else {
+                                            crate::tr("Revoke")
                                         },
-                                    )),
-                                )
-                            })
-                            .child(
-                                super::srow::button(
-                                    SharedString::from(format!("revoke-{print}")),
-                                    if waiting {
-                                        crate::tr("Turn away")
-                                    } else {
-                                        crate::tr("Revoke")
-                                    },
-                                    Weight::Secondary,
-                                )
-                                .on_click(cx.listener(move |this, _, _, _| {
-                                    this.share(Share::Revoke(away.clone()));
-                                })),
-                            )
-                            .into_any_element()
-                    })
+                                        Weight::Secondary,
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, _| {
+                                        this.share(Share::Revoke(away.clone()));
+                                    })),
+                                ),
+                        )
+                        .into_search_row()
                 })
                 .collect(),
         }
@@ -776,22 +708,24 @@ impl Desk {
 
     /// The Macs paired with, each in this window: how it stands, the way
     /// to reach it again and to forget it.
-    fn machines(&self, w: &WeakEntity<Desk>) -> Vec<super::srow::Item> {
+    fn machines(&self, faces: &Faces, cx: &mut Context<Self>) -> Vec<(SharedString, AnyElement)> {
         let port = crate::access::Access::new(&self.home)
             .kept()
             .map_or(0, |k| k.port);
-        let mut rows: Vec<super::srow::Item> = Vec::new();
+        let mut rows: Vec<(SharedString, AnyElement)> = Vec::new();
         if let Some(why) = self.pages.servers_refused.clone() {
-            rows.push(whole(w, &[], move |d, _, _| {
+            rows.push(whole_row(
+                "servers-bad-row",
+                "",
                 crate::desk::banners::banner(
                     "servers-bad",
                     u0ui::components::alert::AlertVariant::Error,
                     crate::tr("Couldn't read your servers"),
-                    d.tidy_why(&why),
+                    self.tidy_why(&why),
                     None,
                     None,
-                )
-            }));
+                ),
+            ));
         }
         rows.extend((self.pages.servers.held(port)).map(|s| {
             let name = s.name.clone();
@@ -817,16 +751,22 @@ impl Desk {
             } else {
                 runs.to_string()
             };
-            item(w, s.name.clone(), runs, move |d, faces, cx| {
-                d.server_control(&name, faces, cx)
-            })
+            SRow::new(
+                SharedString::from(format!("machine-{name}")),
+                s.name.clone(),
+            )
+            .description(runs)
+            .control(self.server_control(&name, faces, cx))
+            .into_search_row()
         }));
         if rows.is_empty() {
-            rows.push(whole(w, &[], |_, _, cx| {
-                use u0ui::components::empty::{
-                    Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle,
-                };
-                use u0ui::prelude::*;
+            use u0ui::components::empty::{
+                Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle,
+            };
+            use u0ui::prelude::*;
+            rows.push(whole_row(
+                "machines-empty-row",
+                "",
                 Empty::new()
                     .child(
                         EmptyHeader::new()
@@ -845,36 +785,34 @@ impl Desk {
                                     this.pages.pair_link.update(cx, |i, cx| i.focus(window, cx));
                                 })),
                         ),
-                    )
-                    .into_any_element()
-            }));
+                    ),
+            ));
         }
         rows
     }
 
     /// Where a link from another Mac is pasted to pair with it.
-    fn pair_field(w: &WeakEntity<Desk>) -> super::srow::Item {
-        item(
-            w,
-            crate::tr("Pair with a link"),
-            crate::tr("Paste the link the other Mac shows under Pair a device with this Mac."),
-            |d, _, cx| {
+    fn pair_field(&self, cx: &mut Context<Self>) -> (SharedString, AnyElement) {
+        SRow::new("pair-field-row", crate::tr("Pair with a link"))
+            .description(crate::tr(
+                "Paste the link the other Mac shows under Pair a device with this Mac.",
+            ))
+            .control(
                 div()
                     .flex()
                     .gap(px(6.))
                     .child(
                         div()
                             .w(px(260.))
-                            .child(Input::new(&d.pages.pair_link).small()),
+                            .child(Input::new(&self.pages.pair_link).small()),
                     )
                     .child(
                         super::srow::button("add-server", crate::tr("Pair"), Weight::Primary)
-                            .loading(d.pages.pairing)
+                            .loading(self.pages.pairing)
                             .on_click(cx.listener(|this, _, window, cx| this.pair(window, cx))),
-                    )
-                    .into_any_element()
-            },
-        )
+                    ),
+            )
+            .into_search_row()
     }
 
     /// How the server paired with as `name` stands in this window, the way

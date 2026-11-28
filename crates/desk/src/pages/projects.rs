@@ -2,17 +2,17 @@
 //! page, where it is named, its icon shown, the agent and the way of
 //! working its new sessions take chosen, pinned, archived, or removed.
 
+use std::path::{Path, PathBuf};
+
 use gpui::component::{
     Sizable as _,
     button::{Button, ButtonVariants as _},
     input::Input,
     menu::{DropdownMenu as _, PopupMenuItem},
 };
-use std::path::{Path, PathBuf};
+use gpui::{AnyElement, Context, Div, SharedString, Window, div, prelude::*, px};
 
-use gpui::{AnyElement, Context, Div, SharedString, WeakEntity, Window, div, prelude::*, px};
-
-use super::srow::{Group, Item, Page, group, item, whole};
+use super::srow::{SGroup, SRow, carbon_page, whole_row};
 use crate::{
     desk::{Desk, Place, Renaming},
     fonts::Faces,
@@ -22,84 +22,101 @@ use crate::{
 impl Desk {
     /// The projects, each a row that opens its page; archived ones too.
     /// With a project chosen, its page.
-    pub(super) fn projects_tab(&self, w: &WeakEntity<Desk>) -> Page {
+    pub(super) fn projects_tab(
+        &self,
+        query: &str,
+        faces: &Faces,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         if let Some(folder) = self.pages.project.clone() {
-            return self.project_page(w, &folder);
+            return self.project_page(&folder, query, faces, cx);
         }
-        let mut words: Vec<&'static str> = vec!["projects", "folders"];
-        words.extend(["pinned", "archived"]);
-        let list = whole(w, &words, |d, faces, cx| {
-            d.project_list(faces, cx).into_any_element()
-        });
-        let adding = vec![
-            item(
-                w,
-                crate::tr("New projects go in"),
-                crate::tr_with(
-                    "%{folder}: a project made or cloned in the palette.",
-                    &[("folder", &Desk::shown(&self.projects_in(self.pages.on)))],
-                ),
-                |_, _, cx| {
-                    // macOS's folder picker shows this Mac's folders.
-                    super::srow::button("projects-in", crate::tr("Choose…"), ui::Weight::Secondary)
-                        .on_click(cx.listener(|_, _, _, cx| Desk::choose_parent(cx)))
-                        .into_any_element()
-                },
+        let desk_folders = cx.entity();
+        let host_folders = self.edited().host_folders;
+        let groups = vec![
+            SGroup::of(
+                "",
+                vec![
+                    whole_row(
+                        "projects-list",
+                        "projects folders pinned archived",
+                        self.project_list(faces, cx),
+                    ),
+                    whole_row(
+                        "projects-actions",
+                        "add clone",
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .child(
+                                super::srow::button(
+                                    "projects-add",
+                                    crate::tr("Add project"),
+                                    ui::Weight::Secondary,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.close_settings(window, cx);
+                                        this.add_project_page(window, cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                super::srow::button(
+                                    "projects-clone",
+                                    crate::tr("Clone a repository…"),
+                                    ui::Weight::Secondary,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.close_settings(window, cx);
+                                        this.clone_page(window, cx);
+                                    },
+                                )),
+                            ),
+                    ),
+                ],
             ),
-            item(
-                w,
-                crate::tr("Clone into host folders"),
-                crate::tr("A clone goes in <host>/<owner>/<repo> there, as ghq lays them out."),
-                |d, _, cx| {
-                    super::srow::flip(
-                        "host-folders",
-                        crate::tr("Clone into host folders"),
-                        d.edited().host_folders,
-                        cx,
-                        |this, _, cx| {
-                            let on = &mut this.edited_mut().host_folders;
-                            *on = !*on;
-                            this.save_edited();
-                            cx.notify();
-                        },
-                    )
-                    .into_any_element()
-                },
+            SGroup::new(
+                crate::tr("New projects"),
+                vec![
+                    SRow::new("projects-in-row", crate::tr("New projects go in"))
+                        .description(crate::tr_with(
+                            "%{folder}: a project made or cloned in the palette.",
+                            &[("folder", &Desk::shown(&self.projects_in(self.pages.on)))],
+                        ))
+                        .control(
+                            // macOS's folder picker shows this Mac's folders.
+                            super::srow::button(
+                                "projects-in",
+                                crate::tr("Choose…"),
+                                ui::Weight::Secondary,
+                            )
+                            .on_click(cx.listener(|_, _, _, cx| Desk::choose_parent(cx))),
+                        ),
+                    SRow::new("host-folders", crate::tr("Clone into host folders"))
+                        .description(crate::tr(
+                            "A clone goes in <host>/<owner>/<repo> there, as ghq lays them out.",
+                        ))
+                        .switch(host_folders, move |on, _, cx| {
+                            desk_folders.update(cx, |this, cx| {
+                                this.edited_mut().host_folders = on;
+                                this.save_edited();
+                                cx.notify();
+                            });
+                        }),
+                ],
             ),
         ];
-        let page = Page::new(crate::tr("Projects")).description(crate::tr(
-            "Each project is a folder: one repository, several, or none.",
-        ));
-        let add = whole(w, &["add", "clone"], |_, _, cx| {
-            div()
-                .flex()
-                .gap(px(8.))
-                .child(
-                    super::srow::button(
-                        "projects-add",
-                        crate::tr("Add project"),
-                        ui::Weight::Secondary,
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.close_settings(window, cx);
-                        this.add_project_page(window, cx);
-                    })),
-                )
-                .child(
-                    super::srow::button(
-                        "projects-clone",
-                        crate::tr("Clone a repository…"),
-                        ui::Weight::Secondary,
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.close_settings(window, cx);
-                        this.clone_page(window, cx);
-                    })),
-                )
-                .into_any_element()
-        });
-        page.group(Group::new().item(list).item(add))
-            .group(group(crate::tr("New projects"), adding))
+        carbon_page(
+            "settings-projects",
+            super::Tab::Projects.title(),
+            crate::tr("Each project is a folder: one repository, several, or none."),
+            self.carbon_settings_banner(super::Tab::Projects, cx),
+            groups,
+            query,
+            faces,
+        )
     }
 
     /// The projects, each a row that opens its page, with its threads
@@ -196,143 +213,18 @@ impl Desk {
     }
 
     /// One project's page.
-    fn project_page(&self, w: &WeakEntity<Desk>, folder: &Place) -> Page {
-        let dir = folder.clone();
-        let mut rows = vec![
-            item(
-                w,
-                crate::tr("Name"),
-                crate::tr("What the sidebar calls it."),
-                {
-                    let dir = dir.clone();
-                    move |d, faces, cx| d.project_name_control(&dir, faces, cx)
-                },
-            ),
-            item(
-                w,
-                crate::tr("Icon"),
-                crate::tr(
-                    "An image, or letters or an emoji on a colour. Automatic uses its own icon.",
-                ),
-                {
-                    let dir = dir.clone();
-                    move |d, _, cx| {
-                        let icon = d.icon_of(&dir);
-                        d.icon_control(&dir, icon, cx).into_any_element()
-                    }
-                },
-            ),
-            item(
-                w,
-                crate::tr("Agent"),
-                crate::tr("The agent its new threads begin with."),
-                {
-                    let dir = dir.clone();
-                    move |d, _, cx| d.project_agent(&dir, cx)
-                },
-            ),
-        ];
-        if self.held.get(folder).is_some_and(|h| h.repo) {
-            let dir = dir.clone();
-            rows.push(item(
-                w,
-                crate::tr("New threads"),
-                crate::tr("In the folder, or a worktree on a new branch."),
-                move |d, _, cx| {
-                    let worktree = d
-                        .prefs(&dir)
-                        .worktree
-                        .unwrap_or(d.settings_on(dir.host).worktree);
-                    let (local, own): (ui::Pick, ui::Pick) = (
-                        Box::new(Self::on_project(cx, &dir, |d, f, _, cx| {
-                            d.set_project_worktree(f, false, cx);
-                        })),
-                        Box::new(Self::on_project(cx, &dir, |d, f, _, cx| {
-                            d.set_project_worktree(f, true, cx);
-                        })),
-                    );
-                    super::srow::picks(
-                        "project-worktree",
-                        vec![
-                            (crate::tr("Local"), !worktree, local),
-                            (crate::tr("New worktree"), worktree, own),
-                        ],
-                    )
-                    .into_any_element()
-                },
-            ));
-        }
-        let switch =
-            |id: &'static str,
-             on: fn(&crate::settings::Prefs) -> bool,
-             flip: fn(&mut Desk, &Place, &mut Window, &mut Context<Desk>)| {
-                let dir = dir.clone();
-                move |d: &mut Desk, _: &Faces, cx: &mut Context<Desk>| {
-                    let dir = dir.clone();
-                    super::srow::flip(id, id, on(&d.prefs(&dir)), cx, move |d, window, cx| {
-                        flip(d, &dir, window, cx);
-                    })
-                    .into_any_element()
-                }
-            };
-        rows.push(item(
-            w,
-            crate::tr("Pinned"),
-            crate::tr("Pinned projects come first in the sidebar and in project pickers."),
-            switch(
-                "project-pinned",
-                |p| p.pinned,
-                |d, f, _, cx| d.toggle_project_pin(f, cx),
-            ),
-        ));
-        rows.push(item(
-            w,
-            crate::tr("Pull its default branch"),
-            crate::tr("On start and each fetch, when clean and it can fast-forward."),
-            switch(
-                "project-pull",
-                |p| p.pull,
-                |d, f, _, cx| {
-                    d.set_prefs(f, cx, |p| p.pull = !p.pull);
-                },
-            ),
-        ));
-        rows.push(item(
-            w,
-            crate::tr("Archived"),
-            crate::tr("Hidden from the sidebar and pickers. Threads and files are kept."),
-            switch(
-                "project-archived",
-                |p| p.archived,
-                |d, f, _, cx| {
-                    if d.prefs(f).archived {
-                        d.restore_project(f, cx);
-                    } else {
-                        d.archive_project(f, cx);
-                    }
-                },
-            ),
-        ));
-        let danger = item(
-            w,
-            crate::tr("Remove project"),
-            crate::tr("Forgets the project and its threads here. Files on disk are not touched."),
-            {
-                let dir = dir.clone();
-                move |_, _, cx| {
-                    Button::new("remove-project")
-                        .danger()
-                        .small()
-                        .label(crate::tr("Remove…"))
-                        .on_click(Self::on_project(cx, &dir, Desk::ask_remove_project))
-                        .into_any_element()
-                }
-            },
-        );
-        let back = whole(w, &[], |_, _, cx| {
-            div()
-                .flex()
-                .child(
+    fn project_page(
+        &self,
+        folder: &Place,
+        query: &str,
+        faces: &Faces,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut rows: Vec<(SharedString, AnyElement)> = vec![
+            whole_row(
+                "project-back",
+                "",
+                div().flex().child(
                     Button::new("all-projects")
                         .ghost()
                         .small()
@@ -342,15 +234,114 @@ impl Desk {
                             this.pages.project = None;
                             cx.notify();
                         })),
-                )
-                .into_any_element()
-        });
-        Page::new(self.project_name(folder))
-            .description(Desk::shown(&folder.folder))
-            .group(Group::new().item(back).items(rows))
-            .groups(self.repositories(w, folder))
-            .group(group(crate::tr("Checkouts"), self.checkouts(w, folder)))
-            .group(group(crate::tr("Danger zone"), vec![danger]))
+                ),
+            ),
+            SRow::new("project-name", crate::tr("Name"))
+                .description(crate::tr("What the sidebar calls it."))
+                .control(self.project_name_control(folder, faces, cx))
+                .into_search_row(),
+            SRow::new("project-icon-row", crate::tr("Icon"))
+                .description(crate::tr(
+                    "An image, or letters or an emoji on a colour. Automatic uses its own icon.",
+                ))
+                .control(self.icon_control(folder, self.icon_of(folder), cx))
+                .into_search_row(),
+            SRow::new("project-agent-row", crate::tr("Agent"))
+                .description(crate::tr("The agent its new threads begin with."))
+                .control(self.project_agent(folder, cx))
+                .into_search_row(),
+        ];
+        if self.held.get(folder).is_some_and(|h| h.repo) {
+            let worktree = self
+                .prefs(folder)
+                .worktree
+                .unwrap_or(self.settings_on(folder.host).worktree);
+            let (desk, dir) = (cx.entity(), folder.clone());
+            rows.push(
+                SRow::new("project-worktree", crate::tr("New threads"))
+                    .description(crate::tr("In the folder, or a worktree on a new branch."))
+                    .segmented(
+                        [
+                            (crate::tr("Local"), false),
+                            (crate::tr("New worktree"), true),
+                        ],
+                        worktree,
+                        move |picked, _, cx| {
+                            desk.update(cx, |d, cx| d.set_project_worktree(&dir, picked, cx));
+                        },
+                    )
+                    .into_search_row(),
+            );
+        }
+        let prefs = self.prefs(folder);
+        let switch =
+            |id: &'static str,
+             title: &'static str,
+             about: &'static str,
+             on: bool,
+             flip: fn(&mut Desk, &Place, &mut Window, &mut Context<Desk>)| {
+                let (desk, dir) = (cx.entity(), folder.clone());
+                SRow::new(id, crate::tr(title))
+                    .description(crate::tr(about))
+                    .switch(on, move |_, window, cx| {
+                        desk.update(cx, |d, cx| flip(d, &dir, window, cx));
+                    })
+                    .into_search_row()
+            };
+        rows.push(switch(
+            "project-pinned",
+            "Pinned",
+            "Pinned projects come first in the sidebar and in project pickers.",
+            prefs.pinned,
+            |d, f, _, cx| d.toggle_project_pin(f, cx),
+        ));
+        rows.push(switch(
+            "project-pull",
+            "Pull its default branch",
+            "On start and each fetch, when clean and it can fast-forward.",
+            prefs.pull,
+            |d, f, _, cx| d.set_prefs(f, cx, |p| p.pull = !p.pull),
+        ));
+        rows.push(switch(
+            "project-archived",
+            "Archived",
+            "Hidden from the sidebar and pickers. Threads and files are kept.",
+            prefs.archived,
+            |d, f, _, cx| {
+                if d.prefs(f).archived {
+                    d.restore_project(f, cx);
+                } else {
+                    d.archive_project(f, cx);
+                }
+            },
+        ));
+        let danger = SRow::new("remove-project-row", crate::tr("Remove project"))
+            .description(crate::tr(
+                "Forgets the project and its threads here. Files on disk are not touched.",
+            ))
+            .control(
+                Button::new("remove-project")
+                    .danger()
+                    .small()
+                    .label(crate::tr("Remove…"))
+                    .on_click(Self::on_project(cx, folder, Desk::ask_remove_project)),
+            );
+        let mut groups = vec![SGroup::of("", rows)];
+        groups.extend(self.repositories(folder));
+        groups.push(SGroup::new(
+            crate::tr("Checkouts"),
+            self.checkouts(folder, cx),
+        ));
+        groups.push(SGroup::new(crate::tr("Danger zone"), vec![danger]));
+        carbon_page(
+            "settings-project",
+            self.project_name(folder).into(),
+            Desk::shown(&folder.folder).into(),
+            self.carbon_settings_banner(super::Tab::Projects, cx),
+            groups,
+            query,
+            faces,
+        )
     }
 
     /// The project's name, and the way to rename it, or the field it is
@@ -423,27 +414,27 @@ impl Desk {
 
     /// The repositories the project's folder holds, as it was found to:
     /// itself, or each inside it. None for a folder of none.
-    fn repositories(&self, w: &WeakEntity<Desk>, folder: &Place) -> Option<Group> {
+    fn repositories(&self, folder: &Place) -> Option<SGroup> {
         let held = self.held.get(folder)?;
-        let rows: Vec<Item> = if held.repo {
-            vec![item(
-                w,
-                crate::tr("The folder itself"),
-                crate::tr("One repository."),
-                |_, _, _| div().into_any_element(),
-            )]
+        let rows: Vec<SRow> = if held.repo {
+            vec![
+                SRow::new("project-repo-self", crate::tr("The folder itself"))
+                    .description(crate::tr("One repository.")),
+            ]
         } else {
             (held.repos.iter())
-                .map(|r| {
+                .enumerate()
+                .map(|(n, r)| {
                     let shown = r.strip_prefix(&folder.folder).unwrap_or(r);
-                    item(w, shown.display().to_string(), "", |_, _, _| {
-                        div().into_any_element()
-                    })
+                    SRow::new(
+                        SharedString::from(format!("project-repo-{n}")),
+                        shown.display().to_string(),
+                    )
                 })
                 .collect()
         };
         (!rows.is_empty()).then(|| {
-            group(crate::tr("Repositories"), rows).description(crate::tr(
+            SGroup::new(crate::tr("Repositories"), rows).description(crate::tr(
                 "Each has its own changes, commits and pull request in the Diff tab.",
             ))
         })
@@ -451,7 +442,7 @@ impl Desk {
 
     /// Where the project is checked out: its folder, and each of u0's
     /// worktrees of it, with the sessions in it, each one removable.
-    fn checkouts(&self, w: &WeakEntity<Desk>, folder: &Place) -> Vec<Item> {
+    fn checkouts(&self, folder: &Place, cx: &mut Context<Self>) -> Vec<SRow> {
         let mut worktrees: Vec<(crate::git::Worktree, u64, usize)> = Vec::new();
         for s in self
             .sessions
@@ -465,12 +456,10 @@ impl Desk {
                 None => worktrees.push((wt.clone(), s.key, 1)),
             }
         }
-        let mut rows = vec![item(
-            w,
-            Desk::shown(&folder.folder),
-            "The project's own folder.",
-            |_, _, _| div().into_any_element(),
-        )];
+        let mut rows = vec![
+            SRow::new("checkout-main", Desk::shown(&folder.folder))
+                .description(crate::tr("The project's own folder.")),
+        ];
         for (n, (wt, key, sessions)) in worktrees.into_iter().enumerate() {
             let about = crate::tr_with(
                 if sessions == 1 {
@@ -480,20 +469,25 @@ impl Desk {
                 },
                 &[("branch", &wt.branch), ("sessions", &sessions)],
             );
-            rows.push(item(w, Desk::shown(&wt.path), about, move |_, _, cx| {
-                let wt = wt.clone();
-                Button::new(SharedString::from(format!("remove-checkout-{n}")))
-                    .ghost()
-                    .small()
-                    .label(crate::tr("Remove"))
-                    .tooltip(crate::tr(
-                        "Its branch is kept; one with changes not committed is refused",
-                    ))
-                    .on_click(cx.listener(move |this, _, _, _| {
-                        this.remove_checkout(wt.clone(), key);
-                    }))
-                    .into_any_element()
-            }));
+            rows.push(
+                SRow::new(
+                    SharedString::from(format!("checkout-{n}")),
+                    Desk::shown(&wt.path),
+                )
+                .description(about)
+                .control(
+                    Button::new(SharedString::from(format!("remove-checkout-{n}")))
+                        .ghost()
+                        .small()
+                        .label(crate::tr("Remove"))
+                        .tooltip(crate::tr(
+                            "Its branch is kept; one with changes not committed is refused",
+                        ))
+                        .on_click(cx.listener(move |this, _, _, _| {
+                            this.remove_checkout(wt.clone(), key);
+                        })),
+                ),
+            );
         }
         rows
     }

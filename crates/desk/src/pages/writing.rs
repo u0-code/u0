@@ -6,87 +6,116 @@ use gpui::component::{
     input::{Textarea, TextareaState},
     menu::PopupMenu,
 };
-use gpui::{AnyElement, Context, Entity, SharedString, WeakEntity, prelude::*, px};
+use gpui::{AnyElement, Context, Entity, SharedString, prelude::*, px};
 
-use super::srow::{Item, Page, group, item};
-use crate::{desk::Desk, hub::Host, thread::select_choices};
+use super::srow::{SGroup, SRow, carbon_page};
+use crate::{desk::Desk, fonts::Faces, hub::Host, thread::select_choices};
 
 impl Desk {
     /// The writer's tab.
-    pub(super) fn writing_tab(w: &WeakEntity<Desk>) -> Page {
-        let writer = vec![
-            item(
-                w,
-                crate::tr("Writer"),
-                crate::tr("Runs in its own thread, deleted after; it costs a turn."),
-                |d, _, cx| d.writer_pick(cx),
-            )
-            .keywords(["agent", "titles", "commit"]),
-            item(
-                w,
-                crate::tr("Model"),
-                crate::tr("The writer's model, as its agent lists them."),
-                |d, _, cx| d.writer_model(cx),
-            ),
-            item(
-                w,
-                crate::tr("Suggest what to say next"),
-                crate::tr("After each turn, in the empty composer: Tab takes it, Esc lets it go."),
-                |d, _, cx| {
-                    super::srow::flip(
-                        "suggest",
-                        crate::tr("Suggest what to say next"),
-                        d.settings.writer.suggest,
-                        cx,
-                        |this, _, cx| {
-                            this.settings.writer.suggest = !this.settings.writer.suggest;
-                            this.save_settings();
-                            cx.notify();
-                        },
-                    )
-                    .into_any_element()
-                },
-            )
-            .keywords(["Tab"]),
-        ];
-        let yours = vec![
-            instructions(
-                w,
-                "Titles",
-                "Written when you ask a thread for one again.",
-                |d| &d.pages.titles,
-            ),
-            instructions(
-                w,
-                "Worktree branches",
-                "Named from what you first ask, once the worktree is made.",
-                |d| &d.pages.branches,
-            ),
-            instructions(
-                w,
-                "Commit messages and pull requests",
-                "Your style for them, over the repository's own and its template.",
-                |d| &d.pages.changes,
-            ),
-            instructions(
-                w,
-                "Review guides",
-                "How a pull request's guide walks you through its changes.",
-                |d| &d.pages.guides,
-            ),
-            instructions(
-                w,
-                "Dictation, cleaned up",
-                "Where you asked for what you dictate to be cleaned up before it goes in.",
-                |d| &d.pages.transcripts,
-            ),
-        ];
-        Page::new(super::Tab::Writing.title())
-            .description(crate::tr(
-                "u0 has no model; one of your agents writes for it.",
-            ))
-            .group(group(crate::tr("The writer"), writer))
-            .group(group(crate::tr("Your instructions"), yours))
+    pub(super) fn writing_tab(
+        &self,
+        query: &str,
+        faces: &Faces,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let desk_suggest = cx.entity();
+        let desk_suggest_reset = cx.entity();
+        let suggest_now = self.settings.writer.suggest;
+        let suggest_def = crate::settings::Writer::default().suggest;
+        let writer = SGroup::new(
+            crate::tr("The writer"),
+            vec![
+                self.local_srow(
+                    "writer-agent",
+                    crate::tr("Writer"),
+                    crate::tr("Runs in its own thread, deleted after; it costs a turn."),
+                )
+                .policy_key("writer")
+                .keywords(["agent", "titles", "commit"])
+                .control(self.writer_pick(cx)),
+                self.local_srow(
+                    "writer-model",
+                    crate::tr("Model"),
+                    crate::tr("The writer's model, as its agent lists them."),
+                )
+                .policy_key("writer")
+                .disabled(self.settings.writer.agent.is_none())
+                .control(self.writer_model(cx)),
+                self.local_srow(
+                    "suggest",
+                    crate::tr("Suggest what to say next"),
+                    crate::tr(
+                        "After each turn, in the empty composer: Tab takes it, Esc lets it go.",
+                    ),
+                )
+                .policy_key("writer")
+                .keywords(["Tab"])
+                .modified(suggest_now != suggest_def, move |_, cx| {
+                    desk_suggest_reset.update(cx, |this, cx| {
+                        this.settings.writer.suggest = suggest_def;
+                        this.save_settings();
+                        cx.notify();
+                    });
+                })
+                .switch(suggest_now, move |on, _, cx| {
+                    desk_suggest.update(cx, |this, cx| {
+                        this.settings.writer.suggest = on;
+                        this.save_settings();
+                        cx.notify();
+                    });
+                }),
+            ],
+        );
+        let yours = SGroup::new(
+            crate::tr("Your instructions"),
+            vec![
+                instructions_row(
+                    self,
+                    "writer-titles",
+                    "Titles",
+                    "Written when you ask a thread for one again.",
+                    &self.pages.titles,
+                ),
+                instructions_row(
+                    self,
+                    "writer-branches",
+                    "Worktree branches",
+                    "Named from what you first ask, once the worktree is made.",
+                    &self.pages.branches,
+                ),
+                instructions_row(
+                    self,
+                    "writer-changes",
+                    "Commit messages and pull requests",
+                    "Your style for them, over the repository's own and its template.",
+                    &self.pages.changes,
+                ),
+                instructions_row(
+                    self,
+                    "writer-guides",
+                    "Review guides",
+                    "How a pull request's guide walks you through its changes.",
+                    &self.pages.guides,
+                ),
+                instructions_row(
+                    self,
+                    "writer-transcripts",
+                    "Dictation, cleaned up",
+                    "Where you asked for what you dictate to be cleaned up before it goes in.",
+                    &self.pages.transcripts,
+                ),
+            ],
+        );
+        carbon_page(
+            "settings-writing",
+            super::Tab::Writing.title(),
+            crate::tr("u0 has no model; one of your agents writes for it."),
+            self.carbon_settings_banner(super::Tab::Writing, cx),
+            vec![writer, yours],
+            query,
+            faces,
+        )
     }
 
     /// The writer, as its agent and model: the session's own agent, or
@@ -217,16 +246,17 @@ impl Desk {
     }
 }
 
-/// A field for your instructions, `of` the desk's, under what it is for.
-pub(super) fn instructions(
-    w: &WeakEntity<Desk>,
+/// A field for your instructions, `state`, under what it is for.
+fn instructions_row(
+    desk: &Desk,
+    id: &'static str,
     name: &str,
     about: &str,
-    of: fn(&Desk) -> &Entity<TextareaState>,
-) -> Item {
-    item(w, name.to_owned(), about.to_owned(), move |d, _, _| {
-        Textarea::new(of(d)).into_any_element()
-    })
-    .stacked()
-    .keywords(["instructions"])
+    state: &Entity<TextareaState>,
+) -> SRow {
+    desk.local_srow(id, crate::tr(name), crate::tr(about))
+        .policy_key("writer")
+        .stacked()
+        .keywords(["instructions"])
+        .control(gpui::div().w_full().child(Textarea::new(state)))
 }

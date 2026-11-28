@@ -2,18 +2,29 @@
 //! or issues can be on, the CLI found for it here and a token of yours,
 //! kept in the Keychain; and what merging leaves out.
 
-use gpui::component::{Sizable as _, input::Input};
-use gpui::{AnyElement, Context, SharedString, WeakEntity, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, SharedString, Window, div, prelude::*, px};
+use u0ui::{
+    components::{button::ButtonVariant, form::FieldSize, input::Input as CarbonInput},
+    theme::LayerLevel,
+};
 
-use super::srow::{Page, group, item};
-use crate::{desk::Desk, forge::Host, ui::Weight};
+use super::{
+    Tab,
+    srow::{SGroup, SRow, carbon_page},
+};
+use crate::{desk::Desk, fonts::Faces, forge::Host};
 
 impl Desk {
-    /// The Source control tab: each host, and what merging leaves out.
-    pub(super) fn source_control(&self, w: &WeakEntity<Desk>) -> Page {
+    /// The Source control tab: each host, and what merging keeps.
+    pub(super) fn source_control_tab(
+        &self,
+        query: &str,
+        faces: &Faces,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         // A token holds everywhere: with a project chosen, it is not changed.
         let scoped = self.pages.scope.is_some();
-        let hosts = Host::ALL
+        let hosts: Vec<SRow> = Host::ALL
             .into_iter()
             .enumerate()
             .map(|(n, host)| {
@@ -33,33 +44,55 @@ impl Desk {
                 } else {
                     cli
                 };
-                item(w, host.name(), about, move |d, _, cx| d.token_field(n, cx)).disabled(scoped)
+                SRow::new(SharedString::from(format!("forge-host-{n}")), host.name())
+                    .description(about)
+                    .unreadable(self.edited_unreadable())
+                    .disabled(scoped || self.edited_offline())
+                    .control(self.token_field(n, cx))
             })
             .collect();
-        Page::new(super::Tab::SourceControl.title())
-            .description(crate::tr(
-                "Accounts for pull requests and issues, and what a merge keeps.",
-            ))
-            .group(Self::scope_group(w))
-            .group(group(crate::tr("Hosts"), hosts))
-            .group(group(
+        let groups = vec![
+            SGroup::new(crate::tr("Hosts"), hosts),
+            SGroup::new(
                 crate::tr("Merging"),
-                vec![item(
-                    w,
-                    crate::tr("Agents' credits in a squash"),
-                    crate::tr("Lines crediting an agent are removed; a person's stay."),
-                    |d, _, cx| {
-                        d.own(
-                            "uncredit",
-                            [("Kept", false), ("Taken out", true)],
-                            |s| s.uncredit,
-                            |s, v| s.uncredit = v,
-                            cx,
-                        )
-                        .into_any_element()
-                    },
-                )],
-            ))
+                vec![
+                    self.own_srow(
+                        "merge",
+                        "Merged as",
+                        "Used by Merge and by merging once checks pass.",
+                        [
+                            ("Squash", crate::git::Method::Squash),
+                            ("Merge commit", crate::git::Method::Merge),
+                            ("Rebase", crate::git::Method::Rebase),
+                        ],
+                        |s| s.merge,
+                        |s, v| s.merge = v,
+                        cx,
+                    ),
+                    self.own_srow(
+                        "uncredit",
+                        "Agents' credits in a squash",
+                        "Lines crediting an agent are removed; a person's stay.",
+                        [("Kept", false), ("Taken out", true)],
+                        |s| s.uncredit,
+                        |s, v| s.uncredit = v,
+                        cx,
+                    ),
+                ],
+            ),
+        ];
+        carbon_page(
+            "settings-source-control",
+            Tab::SourceControl.title(),
+            crate::tr("Accounts for pull requests and issues, and what a merge keeps."),
+            Some(
+                self.scoped_banners(Tab::SourceControl, faces, cx)
+                    .into_any_element(),
+            ),
+            groups,
+            query,
+            faces,
+        )
     }
 
     /// The `n`th host's token: the way to remove it where one is kept, else
@@ -70,7 +103,7 @@ impl Desk {
             return super::srow::button(
                 SharedString::from(format!("drop-token-{n}")),
                 crate::tr("Remove token"),
-                Weight::Secondary,
+                crate::ui::Weight::Secondary,
             )
             .on_click(cx.listener(move |this, _, _, cx| this.set_token(host, None, cx)))
             .into_any_element();
@@ -80,16 +113,23 @@ impl Desk {
             .items_center()
             .gap(px(8.))
             .child(
-                div()
-                    .w(px(200.))
-                    .child(Input::new(&self.pages.tokens[n]).small().mask_toggle()),
+                div().w(px(200.)).child(
+                    CarbonInput::new(
+                        SharedString::from(format!("forge-token-{n}")),
+                        &self.pages.tokens[n],
+                    )
+                    .layer(LayerLevel::Two)
+                    .size(FieldSize::Sm)
+                    .password(true),
+                ),
             )
             .child(
-                super::srow::button(
+                u0ui::components::button::Button::new(
                     SharedString::from(format!("keep-token-{n}")),
                     crate::tr("Keep"),
-                    Weight::Secondary,
                 )
+                .variant(ButtonVariant::Tertiary)
+                .size(u0ui::components::button::ButtonSize::Sm)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.keep_token(n, window, cx);
                 })),

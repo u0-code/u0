@@ -2,9 +2,7 @@
 //! `Fonts`, `Layout`, and `Motion and effects` sections, and the themes
 //! under them (`theme_library`); a theme is customized in `theme_drawer`.
 
-use gpui::{
-    AnyElement, Context, IntoElement, ParentElement as _, SharedString, Styled as _, div, px,
-};
+use gpui::{AnyElement, Context, ParentElement as _, SharedString, Styled as _, div, px};
 use u0ui::{
     components::button::{Button as CarbonButton, ButtonSize, ButtonVariant},
     density::{self, Density},
@@ -12,7 +10,7 @@ use u0ui::{
 
 use super::{
     Tab,
-    prefs::managed_info_banner,
+    prefs::managed_banner,
     srow::{SGroup, SRow, carbon_page_with_tail},
 };
 use crate::{
@@ -49,7 +47,7 @@ impl Desk {
         .into_iter()
         .any(|k| crate::policy::locked(k).is_some());
 
-        let banner = any_managed.then(|| managed_info_banner(faces).into_any_element());
+        let banner = any_managed.then(managed_banner);
         let groups = vec![
             self.mode_sgroup(&defaults, cx),
             self.fonts_sgroup(&defaults, cx),

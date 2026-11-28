@@ -6,98 +6,20 @@
 use std::path::PathBuf;
 
 use gpui::component::{Selectable as _, menu::PopupMenu};
-use gpui::{Context, Div, SharedString, WeakEntity, div, prelude::*, px};
+use gpui::{Context, Div, SharedString, div, prelude::*, px};
 use u0ui::tokens::ColorRole;
 
 use super::srow::SRow;
-use super::srow::{Group, whole};
 use crate::{
     desk::{Desk, Place, Popup},
     fonts::Faces,
     settings::Settings,
-    theme,
-    ui::{self, Weight},
+    theme, ui,
 };
 
 impl Desk {
-    /// The scope bar, for a page of items (`hosts.rs`).
-    pub(super) fn scope_group(w: &WeakEntity<Desk>) -> Group {
-        Group::new().item(whole(
-            w,
-            &["project", "override", "scope", "applying"],
-            |d, faces, cx| d.scope_banner(faces, cx).into_any_element(),
-        ))
-    }
-
-    /// A project-scoped control on a page of items (`hosts.rs`).
-    pub(super) fn own<T: Copy + PartialEq + 'static, const N: usize>(
-        &self,
-        id: &str,
-        choices: [(impl Into<SharedString>, T); N],
-        get: fn(&Settings) -> T,
-        set: fn(&mut Settings, T),
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let scope = self.pages.scope.clone();
-        let shown = (scope.as_ref()).map_or_else(|| self.edited().clone(), |p| self.edited().of(p));
-        let now = get(&shown);
-        let held = scope.is_some() && now != get(self.edited());
-        let choices = (choices.into_iter()).map(|(label, value)| (crate::tr(&label.into()), value));
-        let desk = cx.entity();
-        let picked = {
-            let scope = scope.clone();
-            move |value, _: &mut gpui::Window, cx: &mut gpui::App| {
-                desk.update(cx, |this, cx| {
-                    match &scope {
-                        Some(p) => this.edited_mut().hold(p, |s| set(s, value)),
-                        None => set(this.edited_mut(), value),
-                    }
-                    this.save_edited();
-                    this.settings_took(cx);
-                    cx.notify();
-                });
-            }
-        };
-        let everywhere = get(self.edited());
-        let marker = if held {
-            super::srow::button(
-                SharedString::from(format!("{id}-inherit")),
-                crate::tr("This project's own · Reset"),
-                Weight::Quiet,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(p) = this.pages.scope.clone() {
-                    this.edited_mut().hold(&p, |s| set(s, everywhere));
-                    this.save_edited();
-                    this.settings_took(cx);
-                }
-                cx.notify();
-            }))
-            .into_any_element()
-        } else {
-            ui::fine(
-                crate::fonts::faces(cx),
-                crate::tr("This project · as everywhere"),
-            )
-            .into_any_element()
-        };
-        let readonly = self.settings_readonly(self.pages.on);
-        div()
-            .flex()
-            .flex_col()
-            .items_end()
-            .gap(px(2.))
-            .child(super::srow::segmented(
-                SharedString::from(id.to_owned()),
-                choices,
-                now,
-                readonly,
-                picked,
-            ))
-            .when(scope.is_some(), |d| d.child(marker))
-    }
     /// Carbon `layer-01` scope bar atop pages with project-overridable settings
-    /// (`General`, `New threads`).
+    /// (`New threads`, `Worktrees`, `Threads`, `Source control`).
     pub(super) fn scope_banner(&self, faces: &Faces, cx: &mut Context<Self>) -> Div {
         let shown = self.pages.scope.as_ref().map_or_else(
             || crate::tr("All projects").to_string(),

@@ -4,7 +4,7 @@
 //! command of yours and models of yours, each a Carbon `SettingsSection`
 //! in the settings' 720px column.
 
-use gpui::component::{Sizable as _, input::Input, progress::Progress};
+use gpui::component::{Sizable as _, progress::Progress, scroll::ScrollableElement as _};
 use gpui::{AnyElement, Context, Div, SharedString, div, prelude::*, px};
 use u0ui::{
     components::{
@@ -12,13 +12,15 @@ use u0ui::{
         badge::{Badge, BadgeSize, BadgeVariant},
         button::{Button, ButtonSize, ButtonVariant},
         checkbox::Checkbox,
+        form::FieldSize,
+        input::Input as CarbonInput,
     },
     icons::CarbonIcon,
     t3::workspace::settings::SettingsSection,
+    theme::LayerLevel,
     tokens::ColorRole,
 };
 
-use super::srow::field;
 use crate::{
     desk::Desk,
     fonts::Faces,
@@ -131,7 +133,7 @@ impl Desk {
             .id("agent-page")
             .flex_1()
             .min_h(px(0.))
-            .overflow_y_scroll()
+            .overflow_y_scrollbar()
             .pt(px(24.))
             .px(px(32.))
             .pb(px(48.))
@@ -575,7 +577,14 @@ impl Desk {
         section
             .child(
                 foot()
-                    .child(field(Input::new(&self.pages.account), faces, false, held).w(px(300.)))
+                    .child(
+                        div().w(px(300.)).child(
+                            CarbonInput::new("agent-account-input", &self.pages.account)
+                                .layer(LayerLevel::Two)
+                                .size(FieldSize::Sm)
+                                .disabled(held),
+                        ),
+                    )
                     .child(
                         button(
                             "add-account",
@@ -681,19 +690,29 @@ impl Desk {
         section.child(
             grid()
                 .child(
-                    field(Input::new(&self.pages.var_name), faces, true, held)
+                    div()
                         .w(px(200.))
-                        .flex_none(),
+                        .flex_none()
+                        .font_family(faces.mono.clone())
+                        .child(
+                            CarbonInput::new("agent-var-name", &self.pages.var_name)
+                                .layer(LayerLevel::Two)
+                                .size(FieldSize::Sm)
+                                .disabled(held),
+                        ),
                 )
                 .child(
-                    field(
-                        Input::new(&self.pages.var_value).mask_toggle(),
-                        faces,
-                        true,
-                        held,
-                    )
-                    .flex_1()
-                    .min_w(px(0.)),
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .font_family(faces.mono.clone())
+                        .child(
+                            CarbonInput::new("agent-var-value", &self.pages.var_value)
+                                .layer(LayerLevel::Two)
+                                .size(FieldSize::Sm)
+                                .password(true)
+                                .disabled(held),
+                        ),
                 )
                 .child(
                     Checkbox::new("var-secret")
@@ -791,7 +810,12 @@ impl Desk {
                         .items_center()
                         .gap(px(8.))
                         .child(
-                            field(Input::new(&self.pages.command), faces, true, held).w(px(240.)),
+                            div().w(px(240.)).font_family(faces.mono.clone()).child(
+                                CarbonInput::new("agent-command-input", &self.pages.command)
+                                    .layer(LayerLevel::Two)
+                                    .size(FieldSize::Sm)
+                                    .disabled(held),
+                            ),
                         )
                         .child(
                             button(
@@ -847,7 +871,14 @@ impl Desk {
                         d.border_t_1()
                             .border_color(theme::role(ColorRole::BorderSubtle01))
                     })
-                    .child(field(Input::new(&self.pages.model), faces, true, held).w(px(300.)))
+                    .child(
+                        div().w(px(300.)).font_family(faces.mono.clone()).child(
+                            CarbonInput::new("agent-model-input", &self.pages.model)
+                                .layer(LayerLevel::Two)
+                                .size(FieldSize::Sm)
+                                .disabled(held),
+                        ),
+                    )
                     .child(
                         button("add-model", crate::tr("Add a model"), ButtonVariant::Ghost)
                             .icon(CarbonIcon::Add)

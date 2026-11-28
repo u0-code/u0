@@ -7,9 +7,9 @@ use gpui::component::{
     list::ListItem,
     tree::{TreeItem, tree},
 };
-use gpui::{App, Context, IntoElement, SharedString, WeakEntity, div, prelude::*, px};
+use gpui::{AnyElement, App, Context, IntoElement, SharedString, div, prelude::*, px};
 
-use super::srow::{Group, Item, group, item, whole};
+use super::srow::{SGroup, SRow, carbon_page, whole_row};
 use crate::{
     desk::Desk,
     diagnostics::Proc,
@@ -59,7 +59,12 @@ fn shortened(said: &str) -> String {
 
 impl Desk {
     /// The Diagnostics tab: this Mac, u0's processes, the log's troubles.
-    pub(super) fn diagnostics(&self, w: &WeakEntity<Desk>) -> Vec<Group> {
+    pub(super) fn diagnostics_tab(
+        &self,
+        query: &str,
+        faces: &Faces,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let processes = &self.pages.processes.1;
         let memory = crate::tidy::shown(processes.memory);
         let held = crate::tidy::shown(processes.procs.iter().map(|p| p.kb * 1024).sum());
@@ -72,118 +77,107 @@ impl Desk {
                 ("held", &held),
             ],
         );
-        let words = &["processes", "diagnostics", "cpu", "memory"];
         let shown = if processes.procs.is_empty() {
-            item(
-                w,
-                crate::tr("Processes"),
-                crate::tr("u0 runs nothing else now."),
-                |_, _, _| div().into_any_element(),
+            SRow::new("diagnostics-procs-empty", crate::tr("Processes"))
+                .description(crate::tr("u0 runs nothing else now."))
+                .into_search_row()
+        } else {
+            whole_row(
+                "diagnostics-procs-tree",
+                "processes diagnostics cpu memory",
+                self.processes(faces, cx),
             )
-        } else {
-            whole(w, words, |d, faces, cx| {
-                d.processes(faces, cx).into_any_element()
-            })
         };
-        let log: Vec<Item> = if self.pages.troubles.is_empty() {
-            vec![item(
-                w,
-                crate::tr("Nothing went wrong lately."),
-                "",
-                |_, _, _| div().into_any_element(),
-            )]
+        let log: Vec<(SharedString, AnyElement)> = if self.pages.troubles.is_empty() {
+            vec![SRow::new("log-empty", crate::tr("Nothing went wrong lately.")).into_search_row()]
         } else {
-            (self.pages.troubles.iter().cloned())
+            (self.pages.troubles.iter())
                 .enumerate()
                 .map(|(n, entry)| {
-                    whole(w, &["log", "errors"], move |_, faces, _| {
-                        let color = if entry.level == "error" {
-                            theme::coral()
+                    let color = if entry.level == "error" {
+                        theme::coral()
+                    } else {
+                        theme::text2()
+                    };
+                    let text = format!(
+                        "{} {} {}: {}{}",
+                        entry.time,
+                        entry.level.to_uppercase(),
+                        entry.source,
+                        shortened(&entry.message),
+                        if entry.count > 1 {
+                            format!(" (×{})", entry.count)
                         } else {
-                            theme::text2()
-                        };
-                        let text = format!(
-                            "{} {} {}: {}{}",
-                            entry.time,
-                            entry.level.to_uppercase(),
-                            entry.source,
-                            shortened(&entry.message),
-                            if entry.count > 1 {
-                                format!(" (×{})", entry.count)
-                            } else {
-                                String::new()
-                            }
-                        );
-                        ui::fine_mono_said(faces, ("log-trouble", n), text)
-                            .text_color(color)
-                            .into_any_element()
-                    })
+                            String::new()
+                        }
+                    );
+                    whole_row(
+                        SharedString::from(format!("log-row-{n}")),
+                        "log errors",
+                        ui::fine_mono_said(faces, ("log-trouble", n), text).text_color(color),
+                    )
                 })
                 .collect()
         };
-        vec![
-            group(
+        let groups = vec![
+            SGroup::new(
                 crate::tr("u0"),
                 vec![
-                    item(
-                        w,
-                        crate::tr("This build"),
-                        crate::update::this_build(),
-                        |_, _, _| {
-                            super::srow::button(
-                                "diagnostics-version",
-                                crate::tr("Copy"),
-                                Weight::Secondary,
-                            )
-                            .on_click(|_, _, cx| Desk::copy_version(cx))
-                            .into_any_element()
-                        },
-                    ),
-                    item(w, crate::tr("This Mac"), mac, |_, _, cx| {
-                        super::srow::button(
-                            "diagnostics-read",
+                    SRow::new("diagnostics-build", crate::tr("This build"))
+                        .description(crate::update::this_build())
+                        .button(
+                            crate::tr("Copy"),
+                            u0ui::components::button::ButtonVariant::Tertiary,
+                            |_, cx| Desk::copy_version(cx),
+                        ),
+                    SRow::new("diagnostics-mac", crate::tr("This Mac"))
+                        .description(mac)
+                        .button(
                             crate::tr("Read again"),
-                            Weight::Secondary,
-                        )
-                        .on_click(cx.listener(|this, _, _, _| this.diagnose(this.pages.on)))
-                        .into_any_element()
-                    }),
+                            u0ui::components::button::ButtonVariant::Tertiary,
+                            {
+                                let desk = cx.entity();
+                                move |_, cx| {
+                                    desk.update(cx, |this, _| this.diagnose(this.pages.on));
+                                }
+                            },
+                        ),
                 ],
             ),
-            group(crate::tr("Power"), vec![self.service(w)]),
-            group(crate::tr("Processes"), vec![shown]),
-            self.storage(w),
-            group(crate::tr("Warnings and errors in the log"), log),
-        ]
+            SGroup::new(crate::tr("Power"), vec![self.service(cx)]),
+            SGroup::of(crate::tr("Processes"), vec![shown]),
+            self.storage(faces, cx),
+            SGroup::of(crate::tr("Warnings and errors in the log"), log),
+        ];
+        carbon_page(
+            "settings-diagnostics",
+            super::Tab::Diagnostics.title(),
+            crate::tr("What u0 runs on this Mac, and what went wrong."),
+            self.carbon_settings_banner(super::Tab::Diagnostics, cx),
+            groups,
+            query,
+            faces,
+        )
     }
 
     /// Whether u0 runs as a launchd agent from login (`u0 service`), so
     /// its threads, tasks and devices go on with the window closed.
-    fn service(&self, w: &WeakEntity<Desk>) -> Item {
+    fn service(&self, cx: &mut Context<Self>) -> SRow {
         let on = self.pages.shared.as_ref().map(|s| s.service);
-        item(
-            w,
-            crate::tr("Background service"),
-            crate::tr("Runs u0 from login, so work goes on with the window closed."),
-            move |_, _, cx| {
-                super::srow::flip(
-                    "service",
-                    crate::tr("Background service"),
-                    on == Some(true),
-                    cx,
-                    move |this, _, _| {
-                        this.call(
-                            this.pages.on,
-                            crate::proto::Call::Share(crate::share::Share::Service(
-                                on != Some(true),
-                            )),
-                        );
-                    },
-                )
-                .disabled(on.is_none())
-                .into_any_element()
-            },
-        )
+        let desk = cx.entity();
+        SRow::new("service", crate::tr("Background service"))
+            .description(crate::tr(
+                "Runs u0 from login, so work goes on with the window closed.",
+            ))
+            .disabled(on.is_none())
+            .switch(on == Some(true), move |_, _, cx| {
+                desk.update(cx, |this, _| {
+                    this.call(
+                        this.pages.on,
+                        crate::proto::Call::Share(crate::share::Share::Service(on != Some(true))),
+                    );
+                });
+            })
     }
 
     /// u0's processes as gpui-kit's tree: each with its CPU and memory,

@@ -350,9 +350,6 @@ pub fn trouble(id: impl Into<gpui::ElementId>, words: impl Into<SharedString>) -
     alert(id, AlertVariant::Error).words(words)
 }
 
-/// What a choice of `pages::srow::picks` does when picked.
-pub type Pick = Box<dyn Fn(&Vec<usize>, &mut Window, &mut App)>;
-
 /// Small print (`label-01`, 12/16): a count, a time, a word beside a name.
 pub fn fine(faces: &Faces, words: impl Into<SharedString>) -> Div {
     small(text(faces, words))

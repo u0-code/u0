@@ -10,14 +10,18 @@ use gpui::component::{
     menu::PopupMenu,
     time_field::TimeField,
 };
-use gpui::{Context, Div, IntoElement, SharedString, WeakEntity, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, IntoElement, SharedString, div, prelude::*, px};
 
 use u0ui::{
+    components::{
+        button::{Button, ButtonSize},
+        empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle},
+    },
     icons::{CarbonIcon, Icon as CarbonGlyph},
     tokens::ColorRole,
 };
 
-use super::srow::{Group, Item, group, item, whole};
+use super::srow::{SGroup, SRow, carbon_page, whole_row};
 use crate::{
     desk::{Desk, Popup},
     fonts::Faces,
@@ -229,37 +233,41 @@ impl Desk {
     }
 
     /// The Scheduled tasks tab: the one being written, and the tasks.
-    pub(super) fn tasks(&self, w: &WeakEntity<Desk>) -> Vec<Group> {
-        let mut list: Vec<Item> = Vec::new();
+    pub(super) fn tasks_tab(
+        &self,
+        query: &str,
+        faces: &Faces,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut list: Vec<(SharedString, AnyElement)> = Vec::new();
         let has_tasks = matches!(self.tasks_on(self.pages.on), Some(Ok(t)) if !t.is_empty());
         match self.tasks_on(self.pages.on) {
-            None => list.push(whole(w, &[], |_, _, _| {
-                use u0ui::components::spinner::{Spinner, SpinnerSize};
-                Spinner::new("tasks-reading")
-                    .size(SpinnerSize::Inline)
-                    .description(crate::tr("Reading…"))
-                    .into_any_element()
-            })),
+            None => list.push(whole_row(
+                "tasks-reading-row",
+                "",
+                u0ui::components::spinner::Spinner::new("tasks-reading")
+                    .size(u0ui::components::spinner::SpinnerSize::Inline)
+                    .description(crate::tr("Reading…")),
+            )),
             Some(Err(why)) => {
-                let why = why.clone();
-                list.push(whole(w, &[], move |d, _, _| {
+                list.push(whole_row(
+                    "tasks-bad-file-row",
+                    "",
                     crate::desk::banners::banner(
                         "tasks-bad-file",
                         u0ui::components::alert::AlertVariant::Error,
                         crate::tr("tasks.json does not read"),
-                        d.tidy_why(&why),
+                        self.tidy_why(why),
                         None,
                         None,
-                    )
-                }));
+                    ),
+                ));
             }
             Some(Ok(tasks)) if tasks.is_empty() => {
                 let writing = self.tasks.draft.is_some();
-                list.push(whole(w, &[], move |_, _, cx| {
-                    use u0ui::components::empty::{
-                        Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle,
-                    };
-                    use u0ui::prelude::*;
+                list.push(whole_row(
+                    "tasks-empty-row",
+                    "",
                     Empty::new()
                         .child(
                             EmptyHeader::new()
@@ -279,142 +287,133 @@ impl Desk {
                                         })),
                                 ),
                             )
-                        })
-                        .into_any_element()
-                }));
+                        }),
+                ));
             }
             Some(Ok(tasks)) => {
                 for task in tasks {
-                    let (task, named) = (task.clone(), task.title.clone());
-                    list.push(
-                        whole(w, &[], move |d, faces, cx| {
-                            d.task_row(faces, &task, cx).into_any_element()
-                        })
-                        .keywords([named]),
-                    );
+                    list.push(whole_row(
+                        SharedString::from(format!("task-row-{}", task.id)),
+                        task.title.clone(),
+                        self.task_row(faces, task, cx),
+                    ));
                 }
             }
         }
         if self.tasks.draft.is_none() && has_tasks {
-            list.push(whole(w, &["new"], |_, _, cx| {
+            list.push(whole_row(
+                "new-task-row",
+                "new",
                 super::srow::button(
                     "new-task",
                     crate::tr("New scheduled task"),
                     Weight::Secondary,
                 )
                 .icon(CarbonIcon::Add)
-                .on_click(cx.listener(|this, _, window, cx| this.new_task(window, cx)))
-                .into_any_element()
-            }));
+                .on_click(cx.listener(|this, _, window, cx| this.new_task(window, cx))),
+            ));
         }
-        let mut groups: Vec<Group> = self.task_form(w).into_iter().collect();
-        groups.push(group(crate::tr("Tasks"), list));
-        groups
+        let mut groups: Vec<SGroup> = self.task_form(faces, cx).into_iter().collect();
+        groups.push(SGroup::of(crate::tr("Tasks"), list));
+        carbon_page(
+            "settings-tasks",
+            super::Tab::Tasks.title(),
+            crate::tr(
+                "Prompts said to an agent on a schedule, a webhook or an event, even with the window closed.",
+            ),
+            self.carbon_settings_banner(super::Tab::Tasks, cx),
+            groups,
+            query,
+            faces,
+        )
     }
 
     /// The task being written: what it says and to whom, where, when, and
     /// where each run goes; then cancelled or kept.
-    fn task_form(&self, w: &WeakEntity<Desk>) -> Option<Group> {
+    fn task_form(&self, faces: &Faces, cx: &mut Context<Self>) -> Option<SGroup> {
         let draft = self.tasks.draft.as_ref()?;
         let task = &draft.task;
-        let mut items = Vec::new();
+        let mut items: Vec<(SharedString, AnyElement)> = Vec::new();
         if let Some(wrong) = draft.wrong.clone() {
-            items.push(whole(w, &[], move |_, _, _| {
-                ui::trouble("task-wrong", wrong.clone()).into_any_element()
-            }));
-        }
-        items.extend([
-            item(w, crate::tr("Name"), "", |d, _, _| {
-                d.tasks.draft.as_ref().map_or_else(
-                    || div().into_any_element(),
-                    |draft| Input::new(&draft.title).small().into_any_element(),
-                )
-            })
-            .stacked(),
-            item(w, crate::tr("Prompt"), "", |d, _, _| {
-                d.tasks.draft.as_ref().map_or_else(
-                    || div().into_any_element(),
-                    |draft| Textarea::new(&draft.prompt).into_any_element(),
-                )
-            })
-            .stacked(),
-            item(
-                w,
-                crate::tr("Agent"),
-                crate::tr("Who it is said to, with which model."),
-                |d, faces, cx| d.task_agent_pick(faces, cx).into_any_element(),
-            ),
-            item(
-                w,
-                crate::tr("Project"),
-                crate::tr("Where it works."),
-                |d, _, cx| d.task_project_pick(cx).into_any_element(),
-            ),
-            item(
-                w,
-                crate::tr("Each run"),
-                crate::tr(
-                    "Says its prompt to the agent, or begins a workflow with it as the input.",
-                ),
-                |d, _, cx| d.task_flow_pick(cx).into_any_element(),
-            ),
-            item(w, crate::tr("Schedule"), "", |d, faces, cx| {
-                d.task_schedule(faces, cx).into_any_element()
-            })
-            .stacked(),
-            item(
-                w,
-                crate::tr("Thread"),
-                crate::tr("A thread of its own, or the next turn of the first run's."),
-                |d, _, cx| {
-                    let same = d.tasks.draft.as_ref().is_some_and(|d| d.task.same);
-                    super::srow::picks(
-                        "task-same",
-                        vec![
-                            (
-                                crate::tr("A new thread each run"),
-                                !same,
-                                draft_pick(cx, |d| d.task.same = false),
-                            ),
-                            (
-                                crate::tr("One thread, continued"),
-                                same,
-                                draft_pick(cx, |d| d.task.same = true),
-                            ),
-                        ],
-                    )
-                    .into_any_element()
-                },
-            ),
-        ]);
-        if !task.same {
-            items.push(item(
-                w,
-                crate::tr("In a worktree of its own"),
-                crate::tr("Each run's thread works on a new branch, away from your checkout."),
-                |d, _, cx| {
-                    super::srow::flip(
-                        "task-worktree",
-                        crate::tr("In a worktree of its own"),
-                        d.tasks.draft.as_ref().is_some_and(|d| d.task.worktree),
-                        cx,
-                        |this, _, cx| {
-                            if let Some(d) = &mut this.tasks.draft {
-                                d.task.worktree = !d.task.worktree;
-                            }
-                            cx.notify();
-                        },
-                    )
-                    .into_any_element()
-                },
+            items.push(whole_row(
+                "task-wrong-row",
+                "",
+                ui::trouble("task-wrong", wrong),
             ));
         }
-        let (save, buttons) = (
-            crate::tr(if task.id == 0 { "Add task" } else { "Save" }),
-            w.clone(),
-        );
-        items.push(whole(w, &[], move |_, _, _| {
-            let (cancel, keep) = (buttons.clone(), buttons.clone());
+        let desk_same = cx.entity();
+        let same = task.same;
+        items.extend([
+            SRow::new("task-title", crate::tr("Name"))
+                .stacked()
+                .control(Input::new(&draft.title).small())
+                .into_search_row(),
+            SRow::new("task-prompt", crate::tr("Prompt"))
+                .stacked()
+                .control(Textarea::new(&draft.prompt))
+                .into_search_row(),
+            SRow::new("task-agent-row", crate::tr("Agent"))
+                .description(crate::tr("Who it is said to, with which model."))
+                .control(self.task_agent_pick(faces, cx))
+                .into_search_row(),
+            SRow::new("task-project-row", crate::tr("Project"))
+                .description(crate::tr("Where it works."))
+                .control(self.task_project_pick(cx))
+                .into_search_row(),
+            SRow::new("task-flow-row", crate::tr("Each run"))
+                .description(crate::tr(
+                    "Says its prompt to the agent, or begins a workflow with it as the input.",
+                ))
+                .control(self.task_flow_pick(cx))
+                .into_search_row(),
+            SRow::new("task-schedule-row", crate::tr("Schedule"))
+                .stacked()
+                .control(self.task_schedule(faces, cx))
+                .into_search_row(),
+            SRow::new("task-same-row", crate::tr("Thread"))
+                .description(crate::tr(
+                    "A thread of its own, or the next turn of the first run's.",
+                ))
+                .segmented(
+                    [
+                        (crate::tr("A new thread each run"), false),
+                        (crate::tr("One thread, continued"), true),
+                    ],
+                    same,
+                    move |picked, _, cx| {
+                        desk_same.update(cx, |this, cx| {
+                            if let Some(d) = &mut this.tasks.draft {
+                                d.task.same = picked;
+                            }
+                            cx.notify();
+                        });
+                    },
+                )
+                .into_search_row(),
+        ]);
+        if !task.same {
+            let desk_wt = cx.entity();
+            items.push(
+                SRow::new("task-worktree", crate::tr("In a worktree of its own"))
+                    .description(crate::tr(
+                        "Each run's thread works on a new branch, away from your checkout.",
+                    ))
+                    .switch(task.worktree, move |on, _, cx| {
+                        desk_wt.update(cx, |this, cx| {
+                            if let Some(d) = &mut this.tasks.draft {
+                                d.task.worktree = on;
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .into_search_row(),
+            );
+        }
+        let submit_label = crate::tr(if task.id == 0 { "Add task" } else { "Save" });
+        let (desk_cancel, desk_keep) = (cx.entity(), cx.entity());
+        items.push(whole_row(
+            "task-form-actions",
+            "",
             div()
                 .flex()
                 .items_center()
@@ -424,27 +423,26 @@ impl Desk {
                 .child(
                     super::srow::button("task-cancel", crate::tr("Cancel"), Weight::Quiet)
                         .on_click(move |_, _, cx| {
-                            let _ = cancel.update(cx, |this, cx| {
+                            desk_cancel.update(cx, |this, cx| {
                                 this.tasks.draft = None;
                                 cx.notify();
                             });
                         }),
                 )
                 .child(
-                    super::srow::button("task-save", save.clone(), Weight::Primary).on_click(
+                    super::srow::button("task-save", submit_label, Weight::Primary).on_click(
                         move |_, _, cx| {
-                            let _ = keep.update(cx, Desk::save_task);
+                            desk_keep.update(cx, Desk::save_task);
                         },
                     ),
-                )
-                .into_any_element()
-        }));
-        Some(group(
-            if task.id == 0 {
+                ),
+        ));
+        Some(SGroup::of(
+            crate::tr(if task.id == 0 {
                 "New task"
             } else {
                 "Edit task"
-            },
+            }),
             items,
         ))
     }
@@ -456,52 +454,45 @@ impl Desk {
             return div();
         };
         let task = &draft.task;
-        let kind = |k: u8, cx: &mut Context<Self>| {
-            draft_pick(cx, move |draft| {
-                draft.task.schedule = match k {
-                    0 => Schedule::Every(60),
-                    1 => Schedule::Daily {
-                        minute: 9 * 60,
-                        days: Vec::new(),
-                    },
-                    2 => Schedule::Once(0),
-                    3 => Schedule::Hook(crate::tasks::Hook::new()),
-                    _ => Schedule::On {
-                        moment: Moment::TurnEnded,
-                        here: true,
-                    },
-                };
-            })
+        let current_kind = match task.schedule {
+            Schedule::Every(_) => 0u8,
+            Schedule::Daily { .. } => 1,
+            Schedule::Once(_) => 2,
+            Schedule::Hook(_) => 3,
+            Schedule::On { .. } => 4,
         };
-        let schedule = super::srow::picks(
+        let desk_kind = cx.entity();
+        let schedule = super::srow::segmented(
             "task-kind",
-            vec![
-                (
-                    crate::tr("Every"),
-                    matches!(task.schedule, Schedule::Every(_)),
-                    kind(0, cx),
-                ),
-                (
-                    crate::tr("Daily"),
-                    matches!(task.schedule, Schedule::Daily { .. }),
-                    kind(1, cx),
-                ),
-                (
-                    crate::tr("Once"),
-                    matches!(task.schedule, Schedule::Once(_)),
-                    kind(2, cx),
-                ),
-                (
-                    crate::tr("On webhook"),
-                    matches!(task.schedule, Schedule::Hook(_)),
-                    kind(3, cx),
-                ),
-                (
-                    crate::tr("On an event"),
-                    matches!(task.schedule, Schedule::On { .. }),
-                    kind(4, cx),
-                ),
+            [
+                (crate::tr("Every"), 0u8),
+                (crate::tr("Daily"), 1),
+                (crate::tr("Once"), 2),
+                (crate::tr("On webhook"), 3),
+                (crate::tr("On an event"), 4),
             ],
+            current_kind,
+            false,
+            move |k, _, cx| {
+                desk_kind.update(cx, |this, cx| {
+                    if let Some(draft) = &mut this.tasks.draft {
+                        draft.task.schedule = match k {
+                            0 => Schedule::Every(60),
+                            1 => Schedule::Daily {
+                                minute: 9 * 60,
+                                days: Vec::new(),
+                            },
+                            2 => Schedule::Once(0),
+                            3 => Schedule::Hook(crate::tasks::Hook::new()),
+                            _ => Schedule::On {
+                                moment: Moment::TurnEnded,
+                                here: true,
+                            },
+                        };
+                    }
+                    cx.notify();
+                });
+            },
         );
         let when_field = match &task.schedule {
             Schedule::Every(_) => div()
@@ -551,31 +542,29 @@ impl Desk {
             Schedule::Hook(hook) => self.hook_addresses(faces, hook, cx),
             Schedule::On { moment, here } => {
                 let (moment, here) = (*moment, *here);
-                let on = |m: Moment, cx: &mut Context<Self>| {
-                    draft_pick(cx, move |draft| {
-                        if let Schedule::On { moment, .. } = &mut draft.task.schedule {
-                            *moment = m;
-                        }
-                    })
-                };
+                let desk_moment = cx.entity();
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(8.))
-                    .child(super::srow::picks(
+                    .child(super::srow::segmented(
                         "task-moment",
-                        vec![
-                            (
-                                crate::tr("A turn ends"),
-                                moment == Moment::TurnEnded,
-                                on(Moment::TurnEnded, cx),
-                            ),
-                            (
-                                crate::tr("An agent asks"),
-                                moment == Moment::Asks,
-                                on(Moment::Asks, cx),
-                            ),
+                        [
+                            (crate::tr("A turn ends"), Moment::TurnEnded),
+                            (crate::tr("An agent asks"), Moment::Asks),
                         ],
+                        moment,
+                        false,
+                        move |picked, _, cx| {
+                            desk_moment.update(cx, |this, cx| {
+                                if let Some(Schedule::On { moment, .. }) =
+                                    this.tasks.draft.as_mut().map(|d| &mut d.task.schedule)
+                                {
+                                    *moment = picked;
+                                }
+                                cx.notify();
+                            });
+                        },
                     ))
                     .child(
                         super::srow::flip(
@@ -825,17 +814,4 @@ impl Desk {
                 crate::tr("A POST runs it; {{body}} and {{header.<name>}} are untrusted. Lost if u0 is off."),
             ))
     }
-}
-
-/// What picking a choice of the task being written does: `change` it.
-fn draft_pick(
-    cx: &mut Context<Desk>,
-    change: impl Fn(&mut crate::desk::tasks::Draft) + 'static,
-) -> ui::Pick {
-    Box::new(cx.listener(move |this, _, _, cx| {
-        if let Some(draft) = &mut this.tasks.draft {
-            change(draft);
-        }
-        cx.notify();
-    }))
 }
