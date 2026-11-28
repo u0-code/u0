@@ -411,8 +411,11 @@ pub struct Settings {
     /// Branch naming template for new worktrees (`{type}`, `{thread}`, `{user}`, `{date}`).
     #[serde(default = "branch_template")]
     pub branch_template: String,
-    /// Comma-separated untracked files copied from the checkout into each new worktree.
-    #[serde(default = "copied_untracked")]
+    /// Untracked files of yours, commas between, each named from the top
+    /// of the repository, copied from the checkout into each new worktree;
+    /// none until you name some, since such a file (`.env`) may hold
+    /// secrets.
+    #[serde(default)]
     pub copy_untracked: String,
     /// When finished worktrees are cleaned up.
     #[serde(default)]
@@ -1167,10 +1170,6 @@ fn branch_template() -> String {
     "{type}/{thread}".into()
 }
 
-fn copied_untracked() -> String {
-    ".env, .env.local".into()
-}
-
 /// How wide the sidebar stands until you drag it: t3code's.
 pub const LEFT: u32 = 256;
 
@@ -1427,7 +1426,7 @@ impl Default for Settings {
             snooze_until_reset: true,
             worktree_from: WorktreeBase::default(),
             branch_template: branch_template(),
-            copy_untracked: copied_untracked(),
+            copy_untracked: String::new(),
             worktree_cleanup: WorktreeCleanup::default(),
             keep_dirty_worktrees: true,
             hidden_models: std::collections::BTreeMap::new(),

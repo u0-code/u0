@@ -40,10 +40,14 @@ In `<home>/worktrees/<repository>/<name>`, or under the folder
 **Settings › Worktrees › Worktree location** chooses (`worktrees`).
 Those made before stay where they are.
 
-**Copy untracked files** (`copy_untracked`, `.env, .env.local` by
-default) names files of yours, commas between, copied from your checkout
-into each new worktree, since git does not carry them there. One that is
-not in your checkout is left out.
+**Copy untracked files** (`copy_untracked`, none by default) names
+files of yours, commas between, each from the top of the repository
+(`.env, .env.local`), copied from your checkout into each new worktree,
+since git does not carry them there. Such a file may hold secrets: it
+goes wherever worktrees are kept, and every thread, task and workflow
+run in a worktree has it. One that is not in your checkout is left out,
+and so is a name with `..` or an absolute path, or a link to a file
+outside the repository.
 
 **Submodules** of a new worktree are checked out recursively (default),
 at the top level only, or skipped (for a setup script to do).

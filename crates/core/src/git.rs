@@ -252,14 +252,31 @@ pub fn base(dir: &Path, how: crate::settings::WorktreeBase) -> String {
 /// Copy into the worktree `wt` (each of its repositories, for a folder of
 /// them) the files `names` lists, commas between, from the checkout it
 /// was made of: untracked files of yours such as `.env`, which a new
-/// worktree has not. One not there, or there already, is left.
+/// worktree has not. One not there, or there already, is left; so is a
+/// name that is not a path inside the repository (absolute, or with
+/// `..`), and a file that is a link to one outside it.
 pub fn copy_untracked(wt: &Worktree, names: &str) {
     if !wt.repos.is_empty() {
         return wt.repos.iter().for_each(|w| copy_untracked(w, names));
     }
+    let inside = |path: &Path| {
+        let top = wt.repo.canonicalize().ok();
+        path.canonicalize()
+            .is_ok_and(|real| top.is_some_and(|top| real.starts_with(top)))
+    };
     for name in names.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+        let relative =
+            (Path::new(name).components()).all(|c| matches!(c, std::path::Component::Normal(_)));
+        if !relative {
+            tracing::warn!("{name} is not a path in the repository: not copied");
+            continue;
+        }
         let (from, to) = (wt.repo.join(name), wt.path.join(name));
         if !from.is_file() || to.symlink_metadata().is_ok() {
+            continue;
+        }
+        if !inside(&from) {
+            tracing::warn!("{name} leads outside the repository: not copied");
             continue;
         }
         let copied = to
@@ -2209,12 +2226,18 @@ mod tests {
         let home = dir.join(".home");
         let wt = worktree(&dir, "From main", &home, "u0/", "main", None).unwrap();
         assert!(!wt.path.join("b.txt").exists());
-        copy_untracked(&wt, ".env, .env.local");
+        let outside = dir.with_extension("outside");
+        std::fs::write(&outside, "SECRET=1\n").unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join(".env.linked")).unwrap();
+        copy_untracked(&wt, ".env, .env.local, ../x, /etc/hosts, .env.linked");
         assert_eq!(
             std::fs::read_to_string(wt.path.join(".env")).unwrap(),
             "KEY=1\n"
         );
         assert!(!wt.path.join(".env.local").exists());
+        assert!(!wt.path.join(".env.linked").exists());
+        assert!(!wt.path.parent().unwrap().join("x").exists());
+        let _ = std::fs::remove_file(&outside);
         let _ = remove_worktree(&wt);
         let _ = std::fs::remove_dir_all(&dir);
     }
