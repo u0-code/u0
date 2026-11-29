@@ -20,18 +20,29 @@ impl Desk {
     /// A guide to a pull request is written for the PRs page's project,
     /// not a session's.
     pub(crate) fn ask_writer(&mut self, key: u64, ask: Ask) {
+        self.ask_writer_on(None, key, ask);
+    }
+
+    pub(crate) fn ask_writer_on(
+        &mut self,
+        host_hint: Option<crate::hub::Host>,
+        key: u64,
+        ask: Ask,
+    ) {
         let (host, own) = match (&ask, self.sessions.at(key)) {
-            (Ask::Guide { .. }, _) => {
-                let Some(p) = self.forge.folder.clone() else {
-                    self.abort_writer(key, ask, None);
+            (Ask::Guide { dir, .. }, _) => {
+                let Some(host) = host_hint.or_else(|| self.forge.folder.as_ref().map(|p| p.host))
+                else {
                     return;
                 };
+                let p = super::Place::new(host, dir.clone());
                 if !self.settings_on(p.host).of(&p.folder).review_guides {
-                    self.abort_writer(key, ask, None);
+                    self.abort_writer(p.host, key, ask, None);
                     return;
                 }
                 let Some(agent) = self.agent_for(&p) else {
                     self.abort_writer(
+                        p.host,
                         key,
                         ask,
                         Some(crate::tr("No agent is on to write it").into()),
@@ -52,6 +63,7 @@ impl Desk {
                     .map(|s| s.entry.id.clone());
                 let Some(agent) = agent else {
                     self.abort_writer(
+                        crate::hub::Host::HERE,
                         key,
                         ask,
                         Some(crate::tr("No agent is on to write it").into()),
@@ -62,12 +74,12 @@ impl Desk {
             }
             (_, Some(s)) => (s.host, s.meta.agent.clone()),
             (_, None) => {
-                self.abort_writer(key, ask, None);
+                self.abort_writer(host_hint.unwrap_or(crate::hub::Host::HERE), key, ask, None);
                 return;
             }
         };
         if self.is_read_only_host(host) {
-            self.abort_writer(key, ask, None);
+            self.abort_writer(host, key, ask, None);
             return;
         }
         let agent = self.writer_on(host, own);
@@ -88,6 +100,7 @@ impl Desk {
                 self.waiting.push((host, agent, Waiting::Write(key, ask)));
             } else {
                 self.abort_writer(
+                    host,
                     key,
                     ask,
                     Some(crate::tr("No agent is on to write it").into()),
@@ -163,7 +176,13 @@ impl Desk {
         }
     }
 
-    pub(crate) fn abort_writer(&mut self, key: u64, ask: Ask, why: Option<String>) {
+    pub(crate) fn abort_writer(
+        &mut self,
+        host: crate::hub::Host,
+        key: u64,
+        ask: Ask,
+        why: Option<String>,
+    ) {
         if let Some(s) = self.sessions.at_mut(key) {
             s.git.writing_message &= !matches!(ask, Ask::Commit { .. });
             if matches!(ask, Ask::Pr { .. }) {
@@ -175,22 +194,15 @@ impl Desk {
         }
         match ask {
             Ask::Guide { dir, n, head } => {
-                self.forge.pr.guide = why.map(|e| (dir, n, head, Some(Err(e))));
+                let place = super::Place::new(host, dir);
+                self.forge.pr.guide = why.map(|e| (place, n, head, Some(Err(e))));
             }
             Ask::Transcript { heard } => {
-                if self
-                    .dictation
-                    .as_ref()
-                    .is_some_and(|d| d.cleaning.as_deref() == Some(&heard))
-                {
-                    self.dictation = None;
-                    if !heard.is_empty() {
-                        self.composer.pending_dictated =
-                            Some(match self.composer.pending_dictated.take() {
-                                Some(prev) if !prev.is_empty() => format!("{prev} {heard}"),
-                                _ => heard,
-                            });
-                    }
+                if self.dictation.as_ref().is_some_and(|d| {
+                    d.cleaning.as_deref() == Some(&heard) && d.session.unwrap_or(key) == key
+                }) {
+                    let session = self.dictation.take().and_then(|d| d.session).or(Some(key));
+                    self.queue_dictated(session, &heard);
                     if let Some(why) = why {
                         self.trouble(
                             crate::tr("The writer couldn't write what you dictated, cleaned up"),
@@ -219,10 +231,11 @@ impl Desk {
         }
     }
 
-    /// What the writer wrote for the session `key`, put where it was asked
-    /// for; or why it did not write it.
+    /// What the writer on `host` wrote for the session `key`, put where it was
+    /// asked for; or why it did not write it.
     pub(super) fn written(
         &mut self,
+        host: crate::hub::Host,
         key: u64,
         ask: Ask,
         result: Result<String, String>,
@@ -239,7 +252,7 @@ impl Desk {
             self.pages.theme_asked = false;
         }
         if let Ask::Guide { dir, n, head } = ask {
-            self.guide_written(dir, n, head, result);
+            self.guide_written(super::Place::new(host, dir), n, head, result);
             cx.notify();
             return;
         }
@@ -249,7 +262,7 @@ impl Desk {
             Err(why) => {
                 // What you dictated goes in as it was heard all the same.
                 if let Ask::Transcript { heard } = &ask {
-                    self.cleaned(heard, heard, window, cx);
+                    self.cleaned(key, heard, heard, window, cx);
                 }
                 let what = match ask {
                     Ask::Title { .. } => "The writer couldn't write a title",
@@ -310,10 +323,12 @@ impl Desk {
                 }
             }
             Ask::Commit { .. } => {
-                self.review
-                    .message
-                    .update(cx, |m, cx| m.set_value(&text, window, cx));
-                self.review.committing = true;
+                if self.current == Some(key) {
+                    self.review
+                        .message
+                        .update(cx, |m, cx| m.set_value(&text, window, cx));
+                    self.review.committing = true;
+                }
             }
             Ask::Pr { message, .. } => {
                 let (title, body) = text.split_once('\n').unwrap_or((&text, ""));
@@ -329,7 +344,7 @@ impl Desk {
                     self.composer.suggested = Some((key, text));
                 }
             }
-            Ask::Transcript { heard } => self.cleaned(&heard, &text, window, cx),
+            Ask::Transcript { heard } => self.cleaned(key, &heard, &text, window, cx),
             Ask::Guide { .. } => {}
             Ask::Theme { .. } => match crate::themes::from_kit_json(&text) {
                 Ok(theme) => self.import(theme, window, cx),

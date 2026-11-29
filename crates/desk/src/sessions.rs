@@ -55,10 +55,16 @@ impl Sessions {
     }
 
     /// The draft `here` takes, the newest: a new thread not yet sent, of
-    /// any agent, not a subagent's nor a side chat's.
+    /// any agent, not a subagent's nor a side chat's, and not archived.
     pub fn draft(&self, here: impl Fn(&Session) -> bool) -> Option<u64> {
         (self.all.iter())
-            .filter(|s| s.is_draft() && s.parent.is_none() && s.beside.is_none() && here(s))
+            .filter(|s| {
+                s.is_draft()
+                    && s.parent.is_none()
+                    && s.beside.is_none()
+                    && !s.meta.flags.archived
+                    && here(s)
+            })
             .map(|s| s.key)
             .max()
     }

@@ -90,7 +90,7 @@ impl Desk {
             other_left: true,
         });
         self.bring(key, window, cx);
-        if self.session().is_some_and(|s| !self.session_shut(s)) {
+        if self.has_writable_composer() {
             window.focus(
                 &gpui::Focusable::focus_handle(self.composer.input.read(cx), cx),
                 cx,
@@ -106,7 +106,7 @@ impl Desk {
         self.split = None;
         self.bring(sp.other, window, cx);
         self.split = Some(sp.swapped(cur));
-        if self.session().is_some_and(|s| !self.session_shut(s)) {
+        if self.has_writable_composer() {
             window.focus(
                 &gpui::Focusable::focus_handle(self.composer.input.read(cx), cx),
                 cx,

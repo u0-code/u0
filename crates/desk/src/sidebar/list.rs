@@ -364,13 +364,15 @@ struct SidebarSource<'a, 'b> {
     settled_shown: usize,
     secs: u64,
     listed_under: &'b dyn Fn(&Place) -> Place,
-    listed_now: &'b dyn Fn(&Session) -> bool,
+    listed_base: &'b dyn Fn(&Session) -> bool,
     on_top: &'b dyn Fn(&Session) -> bool,
     before: &'b dyn Fn(&Session, &Session) -> std::cmp::Ordering,
     has_note_act: &'b dyn Fn(&Place, usize) -> bool,
 }
 
 fn project_sidebar<'a>(src: &SidebarSource<'a, '_>) -> SidebarProjection<'a> {
+    let listed_now =
+        |s: &Session| (src.listed_base)(s) && s.meta.flags.snoozed.is_none_or(|t| t <= src.secs);
     let matches_tags = |s: &Session| {
         src.tag_filter.is_empty()
             || src
@@ -394,7 +396,7 @@ fn project_sidebar<'a>(src: &SidebarSource<'a, '_>) -> SidebarProjection<'a> {
         .filter(|s| {
             s.meta.flags.pinned.is_none()
                 && s.meta.flags.settled.is_none()
-                && (src.listed_now)(s)
+                && listed_now(s)
                 && (src.on_top)(s)
         })
         .filter(shown)
@@ -411,7 +413,7 @@ fn project_sidebar<'a>(src: &SidebarSource<'a, '_>) -> SidebarProjection<'a> {
         .sessions
         .iter()
         .filter(|s| s.meta.flags.pinned.is_some() && s.meta.flags.settled.is_none())
-        .filter(|s| (src.listed_now)(s))
+        .filter(|s| listed_now(s))
         .filter(shown)
         .collect();
     pinned.sort_by_key(|s| s.meta.flags.pinned);
@@ -443,7 +445,7 @@ fn project_sidebar<'a>(src: &SidebarSource<'a, '_>) -> SidebarProjection<'a> {
                 .iter()
                 .filter(|s| {
                     (src.listed_under)(&Place::project_of(s)) == *folder
-                        && (src.listed_now)(s)
+                        && listed_now(s)
                         && s.meta.flags.settled.is_none()
                         && s.meta.flags.pinned.is_none()
                 })
@@ -490,7 +492,7 @@ fn project_sidebar<'a>(src: &SidebarSource<'a, '_>) -> SidebarProjection<'a> {
             .filter(|s| {
                 s.meta.flags.pinned.is_none()
                     && s.meta.flags.settled.is_none()
-                    && (src.listed_now)(s)
+                    && listed_now(s)
                     && !(src.on_top)(s)
             })
             .filter(shown)
@@ -503,13 +505,13 @@ fn project_sidebar<'a>(src: &SidebarSource<'a, '_>) -> SidebarProjection<'a> {
     let hidden_projects = src
         .sessions
         .iter()
-        .filter(|s| (src.listed_now)(s) && !shown_project(s))
+        .filter(|s| listed_now(s) && !shown_project(s))
         .count();
 
     let mut snoozed_list: Vec<&Session> = src
         .sessions
         .iter()
-        .filter(|s| s.parent.is_none() && s.beside.is_none() && !s.meta.flags.archived)
+        .filter(|s| (src.listed_base)(s))
         .filter(|s| s.meta.flags.snoozed.is_some_and(|t| t > src.secs) && matches_tags(s))
         .filter(|s| shown_project(s))
         .collect();
@@ -524,7 +526,7 @@ fn project_sidebar<'a>(src: &SidebarSource<'a, '_>) -> SidebarProjection<'a> {
     let mut settled_list: Vec<&Session> = src
         .sessions
         .iter()
-        .filter(|s| s.meta.flags.settled.is_some() && (src.listed_now)(s) && matches_tags(s))
+        .filter(|s| s.meta.flags.settled.is_some() && listed_now(s) && matches_tags(s))
         .filter(|s| shown_project(s))
         .collect();
     settled_list.sort_by_key(|s| std::cmp::Reverse(s.meta.flags.settled));
@@ -716,7 +718,7 @@ impl Desk {
             })
             .collect();
         let listed_under = |p: &Place| self.listed_under(p);
-        let listed_now = |s: &Session| self.listed_now(s);
+        let listed_base = |s: &Session| self.can_list_base(s);
         let on_top = |s: &Session| self.on_top(s);
         let before = |a: &Session, b: &Session| self.before(a, b);
         let has_note_act = |p: &Place, shown: usize| {
@@ -737,7 +739,7 @@ impl Desk {
             settled_shown: self.settled_shown,
             secs,
             listed_under: &listed_under,
-            listed_now: &listed_now,
+            listed_base: &listed_base,
             on_top: &on_top,
             before: &before,
             has_note_act: &has_note_act,
@@ -2629,7 +2631,7 @@ mod tests {
         let expanded = HashSet::new();
         let closed = HashSet::new();
         let listed_under = |p: &Place| p.clone();
-        let listed_now = |_: &Session| true;
+        let listed_base = |s: &Session| !s.is_draft();
         let on_top = |s: &Session| lists::needs_you_why(s).is_some();
         let before = |a: &Session, b: &Session| a.key.cmp(&b.key);
         let no_note = |_: &Place, _: usize| false;
@@ -2673,7 +2675,7 @@ mod tests {
             settled_shown: SETTLED,
             secs: 0,
             listed_under: &listed_under,
-            listed_now: &listed_now,
+            listed_base: &listed_base,
             on_top: &on_top,
             before: &before,
             has_note_act: &no_note,
@@ -2727,7 +2729,7 @@ mod tests {
             settled_shown: SETTLED,
             secs: 0,
             listed_under: &listed_under,
-            listed_now: &listed_now,
+            listed_base: &listed_base,
             on_top: &on_top,
             before: &before,
             has_note_act: &with_note,

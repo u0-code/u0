@@ -346,12 +346,13 @@ impl Shared {
             tracing::info!("a webhook was not run: {why}");
             return Hooked::Nowhere;
         }
-        let found = (tasks::load(&self.home).ok()).and_then(|all| {
-            all.tasks.into_iter().find_map(|t| match &t.schedule {
+        let found = match &*self.tasks.lock().expect("tasks") {
+            Ok(all) => all.tasks.iter().find_map(|t| match &t.schedule {
                 tasks::Schedule::Hook(h) if h.is(token) && !t.paused => Some((t.id, h.clone())),
                 _ => None,
-            })
-        });
+            }),
+            Err(_) => None,
+        };
         let Some((id, hook)) = found else {
             return Hooked::Nowhere;
         };

@@ -835,11 +835,14 @@ impl Desk {
 
     /// Show `path`'s changes: the Diff tab, its file open and in view.
     pub fn reveal_in_diff(&mut self, path: &Path, cx: &mut Context<Self>) {
-        let Some(folder) = self.session().map(|s| s.meta.folder.clone()) else {
+        let Some(base) = self
+            .session()
+            .map(|s| s.git_dir().unwrap_or_else(|| s.meta.folder.clone()))
+        else {
             return;
         };
         let named = path
-            .strip_prefix(&folder)
+            .strip_prefix(&base)
             .unwrap_or(path)
             .display()
             .to_string();

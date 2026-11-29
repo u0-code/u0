@@ -113,6 +113,12 @@ impl Undone {
 }
 
 impl Desk {
+    /// Whether `s` is a standalone sent thread whose index flags, tags, and
+    /// links can be modified.
+    pub(crate) fn can_organize_session(&self, s: &Session) -> bool {
+        !self.is_read_only_host(s.host) && s.parent.is_none() && s.beside.is_none() && !s.is_draft()
+    }
+
     fn flags_mut(&mut self, key: u64) -> Option<&mut store::Flags> {
         self.sessions.at_mut(key).map(|s| &mut s.meta.flags)
     }
@@ -124,10 +130,10 @@ impl Desk {
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut store::Flags),
     ) {
-        if self
+        if !self
             .sessions
             .at(key)
-            .is_some_and(|s| self.is_read_only_host(s.host))
+            .is_some_and(|s| self.can_organize_session(s))
         {
             return;
         }
@@ -165,10 +171,10 @@ impl Desk {
 
     /// Pin the session `key` on top, or take the pin off.
     pub fn toggle_pin(&mut self, key: u64, cx: &mut Context<Self>) {
-        if self
+        if !self
             .sessions
             .at(key)
-            .is_some_and(|s| self.is_read_only_host(s.host))
+            .is_some_and(|s| self.can_organize_session(s))
         {
             return;
         }
@@ -191,7 +197,7 @@ impl Desk {
         keys.retain(|&k| {
             self.sessions
                 .at(k)
-                .is_some_and(|s| !self.is_read_only_host(s.host))
+                .is_some_and(|s| self.can_organize_session(s))
         });
         if keys.is_empty() {
             return;
@@ -263,7 +269,7 @@ impl Desk {
             .filter(|&k| {
                 self.sessions
                     .at(k)
-                    .is_some_and(|s| !self.is_read_only_host(s.host))
+                    .is_some_and(|s| self.can_organize_session(s))
             })
             .collect();
         if keys.is_empty() {
@@ -357,10 +363,10 @@ impl Desk {
 
     /// The pointer, Settle held, passed over the session `key`'s row.
     pub fn sweep_over(&mut self, key: u64, cx: &mut Context<Self>) {
-        if self
+        if !self
             .sessions
             .at(key)
-            .is_some_and(|s| self.is_read_only_host(s.host))
+            .is_some_and(|s| self.can_organize_session(s))
         {
             return;
         }
@@ -382,10 +388,10 @@ impl Desk {
 
     /// Done for now, or back among the rest.
     pub fn toggle_settled(&mut self, key: u64, cx: &mut Context<Self>) {
-        if self
+        if !self
             .sessions
             .at(key)
-            .is_some_and(|s| self.is_read_only_host(s.host))
+            .is_some_and(|s| self.can_organize_session(s))
         {
             return;
         }
@@ -417,7 +423,7 @@ impl Desk {
             .filter(|&k| {
                 self.sessions
                     .at(k)
-                    .is_some_and(|s| !self.is_read_only_host(s.host))
+                    .is_some_and(|s| self.can_organize_session(s))
             })
             .collect();
         if keys.is_empty() {
@@ -448,7 +454,7 @@ impl Desk {
     pub fn archive_many(&mut self, mut keys: Vec<u64>, cx: &mut Context<Self>) {
         keys.retain(|&k| {
             self.sessions.at(k).is_some_and(|s| {
-                !self.is_read_only_host(s.host)
+                self.can_organize_session(s)
                     && !s.meta.flags.archived
                     && !matches!(s.state, State::Working | State::Opening)
             })
@@ -460,7 +466,15 @@ impl Desk {
     }
 
     pub fn restore(&mut self, key: u64, cx: &mut Context<Self>) {
-        self.mark(key, cx, |f| f.archive(false));
+        if self.sessions.at(key).is_some_and(|s| {
+            !self.is_read_only_host(s.host) && s.parent.is_none() && s.beside.is_none()
+        }) && let Some(flags) = self.flags_mut(key)
+        {
+            flags.archive(false);
+            self.popup = super::Popup::Closed;
+            self.save_index();
+            cx.notify();
+        }
     }
 
     /// Ask before deleting the sessions `keys`, in t3code's words, if you
@@ -469,9 +483,9 @@ impl Desk {
     /// back; until then it is only hidden.
     pub fn ask_delete(&mut self, mut keys: Vec<u64>, window: &mut Window, cx: &mut Context<Self>) {
         keys.retain(|&k| {
-            self.sessions
-                .at(k)
-                .is_some_and(|s| !self.is_read_only_host(s.host))
+            self.sessions.at(k).is_some_and(|s| {
+                self.can_organize_session(s) && !matches!(s.state, State::Working | State::Opening)
+            })
         });
         if keys.is_empty() {
             return;
@@ -609,8 +623,8 @@ impl Desk {
             .then_some(s.host)
     }
 
-    /// Do what waited for an agent to start.
-    pub(crate) fn do_waiting(&mut self, waiting: Waiting) {
+    /// Do what waited for an agent on `host` to start.
+    pub(crate) fn do_waiting(&mut self, host: crate::hub::Host, waiting: Waiting) {
         match waiting {
             Waiting::Branch(key, upto) => {
                 if let Some(host) = self.running_host(key)
@@ -640,17 +654,17 @@ impl Desk {
                     self.call(host, call);
                 }
             }
-            Waiting::Write(key, ask) => self.ask_writer(key, ask),
+            Waiting::Write(key, ask) => self.ask_writer_on(Some(host), key, ask),
         }
     }
 
     /// Begin renaming `what`, its name as it is in the line for it.
     pub fn begin_rename(&mut self, what: Renaming, window: &mut Window, cx: &mut Context<Self>) {
         let read_only = match &what {
-            Renaming::Session { key, .. } => self
+            Renaming::Session { key, .. } => !self
                 .sessions
                 .at(*key)
-                .is_some_and(|s| self.is_read_only_host(s.host)),
+                .is_some_and(|s| self.can_organize_session(s)),
             Renaming::Project(p) | Renaming::Mark(p) => {
                 self.is_read_only_host(p.host) || self.setting_locked_on(p.host, &["prefs"])
             }
@@ -967,7 +981,7 @@ impl Desk {
             return;
         };
         if self.slot(host, &agent).is_some_and(hub::Slot::running) {
-            self.do_waiting(Waiting::Branch(key, upto));
+            self.do_waiting(host, Waiting::Branch(key, upto));
         } else if self.start_for(host, &agent) {
             self.waiting.push((host, agent, Waiting::Branch(key, upto)));
         } else {
@@ -1211,17 +1225,22 @@ impl Desk {
         settled
     }
 
-    /// Whether the session shows in the lists now: sent, not archived,
-    /// not deleted, not snoozed until later.
-    pub fn listed_now(&self, s: &Session) -> bool {
-        let now = store::secs(SystemTime::now());
+    /// Whether `s` is a standalone sent thread eligible for sidebar shelves:
+    /// not archived, not pending deletion, and not in an archived project.
+    pub fn can_list_base(&self, s: &Session) -> bool {
         s.parent.is_none()
             && s.beside.is_none()
             && !s.is_draft()
             && !s.meta.flags.archived
             && !self.deleting(s.key)
-            && s.meta.flags.snoozed.is_none_or(|t| t <= now)
             && !self.prefs(&super::Place::project_of(s)).archived
+    }
+
+    /// Whether the session shows in the lists now: sent, not archived,
+    /// not deleted, not snoozed until later.
+    pub fn listed_now(&self, s: &Session) -> bool {
+        let now = store::secs(SystemTime::now());
+        self.can_list_base(s) && s.meta.flags.snoozed.is_none_or(|t| t <= now)
     }
 }
 

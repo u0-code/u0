@@ -962,16 +962,21 @@ impl Desk {
                 })
         });
 
-        let loaded_detail = self
-            .forge
-            .detail
-            .as_ref()
-            .and_then(|res| res.as_ref().ok())
-            .filter(|d| d.item.number == pr.number);
-        let loaded_item = loaded_detail.map(|d| &d.item).or_else(|| {
+        let repo_place = self.session_forge_place(s);
+        let loaded_detail = (self.forge.kind == crate::github::Kind::Pr
+            && repo_place.is_some()
+            && self.forge.chosen_in.as_ref().or(self.forge.folder.as_ref()) == repo_place.as_ref())
+        .then(|| {
             self.forge
-                .rows
-                .items()
+                .detail
+                .as_ref()
+                .and_then(|res| res.as_ref().ok())
+                .filter(|d| d.item.number == pr.number)
+        })
+        .flatten();
+        let loaded_item = loaded_detail.map(|d| &d.item).or_else(|| {
+            let p = repo_place.as_ref()?;
+            self.forge_items_of(crate::github::Kind::Pr, p)
                 .iter()
                 .find(|i| i.number == pr.number)
         });

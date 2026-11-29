@@ -106,7 +106,7 @@ pub struct Composer {
     pub note: Entity<InputState>,
     pub drafts: HashMap<u64, Draft>,
     pub pending_line: Option<String>,
-    pub pending_dictated: Option<String>,
+    pub pending_dictated: Option<(Option<u64>, String)>,
 }
 
 /// What goes with a session's draft besides its text, kept with that
@@ -687,7 +687,9 @@ impl Desk {
         .take(MAX_FILE_OFFERS)
         .map(|(f, _)| Offer::File(f.clone()))
         .collect();
-        let project = super::Place::project_of(s);
+        let repo = self
+            .session_forge_place(s)
+            .unwrap_or_else(|| super::Place::project_of(s));
         for other in self.sessions.all.iter().filter(|o| {
             o.meta.project == s.meta.project
                 && o.key != s.key
@@ -700,7 +702,7 @@ impl Desk {
                 });
             }
         }
-        for (n, title) in self.prs.get(&project).into_iter().flatten() {
+        for (n, title) in self.prs.get(&repo).into_iter().flatten() {
             if query.is_empty() || found(title) || n.to_string().starts_with(&query) {
                 offers.push(Offer::Pr {
                     number: *n,
@@ -708,13 +710,9 @@ impl Desk {
                 });
             }
         }
-        let rich_issues = if self.forge.kind == crate::github::Kind::Issue {
-            self.forge.rows.of(Some(&project))
-        } else {
-            &[]
-        };
-        let linear_bound = self.prefs(&project).linear.is_some();
-        for (n, title) in self.issues.get(&project).into_iter().flatten() {
+        let rich_issues = self.forge_items_of(crate::github::Kind::Issue, &repo);
+        let linear_bound = self.prefs(&repo).linear.is_some();
+        for (n, title) in self.issues.get(&repo).into_iter().flatten() {
             let rich = rich_issues.iter().find(|it| it.number == *n);
             let key = rich.and_then(|it| it.key.clone());
             let key_matches = key
@@ -773,22 +771,26 @@ impl Desk {
     /// Read what `@` (and `Link a pull request…`) can name in the session
     /// `key`, once.
     pub(crate) fn want_offers_for(&mut self, key: u64) {
-        let Some(s) = self.sessions.at(key) else {
+        let Some((folder, repo)) = self.sessions.at(key).map(|s| {
+            let repo = self
+                .session_forge_place(s)
+                .unwrap_or_else(|| super::Place::project_of(s));
+            (super::Place::folder_of(s), repo)
+        }) else {
             return;
         };
-        let (folder, project) = (super::Place::folder_of(s), super::Place::project_of(s));
         if !self.files.contains_key(&folder) {
             self.files.insert(folder.clone(), Vec::new());
             self.list_files(&folder);
         }
-        if (!self.is_read_only_host(project.host) || self.settings_on(project.host).pr_sharing)
-            && !self.prs.contains_key(&project)
+        if (!self.is_read_only_host(repo.host) || self.settings_on(repo.host).pr_sharing)
+            && !self.prs.contains_key(&repo)
         {
-            self.prs.insert(project.clone(), Vec::new());
+            self.prs.insert(repo.clone(), Vec::new());
             let call = crate::proto::Call::ListPrs {
-                folder: project.folder,
+                folder: repo.folder,
             };
-            self.call(project.host, call);
+            self.call(repo.host, call);
         }
     }
 

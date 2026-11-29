@@ -386,11 +386,16 @@ impl Desk {
     /// Have the writer write the commit message for the session `key`;
     /// it goes in the commit form.
     pub fn ask_message(&mut self, key: u64, cx: &mut Context<Self>) {
-        let Some(s) = self.sessions.at_mut(key) else {
+        let Some(dir) = self
+            .sessions
+            .at(key)
+            .and_then(crate::session::Session::git_dir)
+        else {
             return;
         };
-        s.git.writing_message = true;
-        let dir = s.meta.folder.clone();
+        if let Some(s) = self.sessions.at_mut(key) {
+            s.git.writing_message = true;
+        }
         self.ask_writer(key, crate::writer::Ask::Commit { dir });
         cx.notify();
     }
@@ -399,13 +404,18 @@ impl Desk {
     /// branch; once it has, what is left is committed with the message
     /// in the form, pushed, and the pull request opened.
     pub fn ask_pr(&mut self, key: u64, cx: &mut Context<Self>) {
-        let message = self.commit_message(cx);
-        self.review.committing = false;
-        let Some(s) = self.sessions.at_mut(key) else {
+        let Some(dir) = self
+            .sessions
+            .at(key)
+            .and_then(crate::session::Session::git_dir)
+        else {
             return;
         };
-        s.git.step = Some(crate::tr("Writing the pull request").into());
-        let dir = s.meta.folder.clone();
+        let message = self.commit_message(cx);
+        self.review.committing = false;
+        if let Some(s) = self.sessions.at_mut(key) {
+            s.git.step = Some(crate::tr("Writing the pull request").into());
+        }
         self.ask_writer(key, crate::writer::Ask::Pr { dir, message });
         cx.notify();
     }
@@ -489,15 +499,20 @@ impl Desk {
         if !self.can_write_in_thread() {
             return;
         }
-        let Some(folder) = self.session().map(|s| s.meta.folder.clone()) else {
+        let Some((folder, git_dir)) = self.session().map(|s| (s.meta.folder.clone(), s.git_dir()))
+        else {
             return;
         };
         self.review.comment_times.clear();
         let mut text = String::new();
         for (path, line, said) in std::mem::take(&mut self.review.comments) {
-            let path = path
+            let full = match (&git_dir, path.is_relative()) {
+                (Some(dir), true) => dir.join(&path),
+                _ => path,
+            };
+            let path = full
                 .strip_prefix(&folder)
-                .unwrap_or(&path)
+                .unwrap_or(&full)
                 .display()
                 .to_string();
             let _ = writeln!(text, "- {path}:{line} — {said}");

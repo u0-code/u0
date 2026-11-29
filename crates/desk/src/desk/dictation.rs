@@ -30,20 +30,33 @@ pub struct Dictation {
     since: Instant,
     /// The key that began it is still down.
     held: bool,
+    /// The session this dictation belongs to.
+    pub session: Option<u64>,
     /// What was heard is with the writer to be cleaned up.
     pub cleaning: Option<String>,
 }
 
 impl Dictation {
-    /// Dictation begun now, by the key (`held`) or the button.
-    fn new(held: bool) -> Self {
+    /// Dictation begun now, by the key (`held`) or the button, in `session`.
+    fn new(held: bool, session: Option<u64>) -> Self {
         Self {
             heard: String::new(),
             since: Instant::now(),
             held,
+            session,
             cleaning: None,
         }
     }
+}
+
+pub(crate) fn append_dictated(dst: &mut String, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    if dst.chars().last().is_some_and(|c| !c.is_whitespace()) {
+        dst.push(' ');
+    }
+    dst.push_str(text);
 }
 
 /// Held this long, the dictation key listens till it is let go.
@@ -120,30 +133,46 @@ impl Desk {
         self.guest_machine().is_none() && self.has_writable_composer()
     }
 
-    /// The dictation key: begin listening for the composer, or finish.
-    /// Elsewhere than the composer, macOS's own dictation types into the
-    /// field that has the keys.
-    pub(crate) fn dictate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let composer = gpui::Focusable::focus_handle(self.composer.input.read(cx), cx);
-        if self.dictation.is_none() && !composer.contains_focused(window, cx) {
-            crate::macos::dictate();
+    /// Start dictating into the active thread composer (`held` when started by
+    /// the keyboard shortcut so push-to-talk release detection applies).
+    pub(crate) fn start_composer_dictation(
+        &mut self,
+        held: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.composer_shows_dictation() {
             return;
         }
+        self.ensure_thread_session(window, cx);
+        let composer = gpui::Focusable::focus_handle(self.composer.input.read(cx), cx);
+        window.focus(&composer, cx);
+        self.dictation = Some(Dictation::new(held, self.current));
+        let speech = self.speech(window, cx);
+        if let Some(s) = &mut self.speech {
+            s.error = None;
+        }
+        speech.update(cx, SpeechState::start);
+        cx.notify();
+    }
+
+    /// The dictation key: begin listening for the composer, or finish.
+    /// Elsewhere than a writable composer, macOS's own dictation types into
+    /// the field that has the keys.
+    pub(crate) fn dictate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let composer = gpui::Focusable::focus_handle(self.composer.input.read(cx), cx);
         match &mut self.dictation {
             // A key held down repeats; only a new press finishes.
             Some(d) if d.held => {}
             Some(_) => self.finish_dictation(cx),
             None => {
-                self.ensure_thread_session(window, cx);
-                self.dictation = Some(Dictation::new(true));
-                let speech = self.speech(window, cx);
-                if let Some(s) = &mut self.speech {
-                    s.error = None;
+                if !self.composer_shows_dictation() || !composer.contains_focused(window, cx) {
+                    crate::macos::dictate();
+                    return;
                 }
-                speech.update(cx, SpeechState::start);
+                self.start_composer_dictation(true, window, cx);
             }
         }
-        cx.notify();
     }
 
     /// The dictation key let go: where it was held to talk, that is the
@@ -209,7 +238,7 @@ impl Desk {
                 s.state.update(cx, SpeechState::cancel);
             }
             if let Some(heard) = d.cleaning {
-                self.put_dictated(&heard, window, cx);
+                self.deliver_dictated(d.session, &heard, window, cx);
             }
         }
         cx.notify();
@@ -218,11 +247,14 @@ impl Desk {
     /// What speech recognition said. Begun from the speech button, it is
     /// dictation into the composer from here on.
     fn heard(&mut self, said: &SpeechEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dictation.is_none() && matches!(said, SpeechEvent::Started | SpeechEvent::Error(_))
+        if self.dictation.is_none()
+            && self.composer_shows_dictation()
+            && matches!(said, SpeechEvent::Started | SpeechEvent::Error(_))
         {
+            self.ensure_thread_session(window, cx);
             let composer = gpui::Focusable::focus_handle(self.composer.input.read(cx), cx);
             window.focus(&composer, cx);
-            self.dictation = Some(Dictation::new(false));
+            self.dictation = Some(Dictation::new(false, self.current));
         }
         let extra = self.active_project_dictionary();
         let Some(d) = &mut self.dictation else {
@@ -275,35 +307,91 @@ impl Desk {
             }
         };
         let text = voice::tidy(&heard, &self.settings.voice, &extra);
-        match self.current {
+        let target = d.session.or(self.current);
+        match target {
             Some(key) if self.settings.voice.clean && !text.is_empty() => {
+                d.session = Some(key);
                 d.cleaning = Some(text.clone());
                 self.ask_writer(key, crate::writer::Ask::Transcript { heard: text });
             }
-            _ => {
+            session => {
                 self.dictation = None;
-                self.put_dictated(&text, window, cx);
+                self.deliver_dictated(session, &text, window, cx);
             }
         }
         cx.notify();
     }
 
-    /// The writer's clean copy of `heard`, put in unless you went on
+    /// The writer's clean copy of `heard` for `key`, put in unless you went on
     /// without it.
     pub(super) fn cleaned(
         &mut self,
+        key: u64,
         heard: &str,
         text: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self
-            .dictation
-            .as_ref()
-            .is_some_and(|d| d.cleaning.as_deref() == Some(heard))
+        if self.dictation.as_ref().is_some_and(|d| {
+            d.cleaning.as_deref() == Some(heard) && d.session.unwrap_or(key) == key
+        }) {
+            let session = self.dictation.take().and_then(|d| d.session).or(Some(key));
+            self.deliver_dictated(
+                session,
+                if text.is_empty() { heard } else { text },
+                window,
+                cx,
+            );
+        }
+    }
+
+    /// Put `text` into `session`'s draft (the live composer when `session` is
+    /// on screen, else `s.meta.unsent`).
+    pub(crate) fn deliver_dictated(
+        &mut self,
+        session: Option<u64>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if text.is_empty() {
+            return;
+        }
+        if session.is_none() || self.current == session {
+            if self.session().is_none_or(|s| !self.session_shut(s)) {
+                self.put_dictated(text, window, cx);
+            }
+            return;
+        }
+        if let Some(key) = session
+            && self.sessions.at(key).is_some_and(|s| !self.session_shut(s))
+            && let Some(s) = self.sessions.at_mut(key)
         {
-            self.dictation = None;
-            self.put_dictated(if text.is_empty() { heard } else { text }, window, cx);
+            append_dictated(&mut s.meta.unsent, text);
+            self.save_index();
+        }
+    }
+
+    /// Queue `text` for `session` from paths without `Window` access.
+    pub(crate) fn queue_dictated(&mut self, session: Option<u64>, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        if session.is_none() || self.current == session {
+            if self.session().is_none_or(|s| !self.session_shut(s)) {
+                match &mut self.composer.pending_dictated {
+                    Some((prev_s, prev)) if *prev_s == session => append_dictated(prev, text),
+                    slot => *slot = Some((session, text.to_owned())),
+                }
+            }
+            return;
+        }
+        if let Some(key) = session
+            && self.sessions.at(key).is_some_and(|s| !self.session_shut(s))
+            && let Some(s) = self.sessions.at_mut(key)
+        {
+            append_dictated(&mut s.meta.unsent, text);
+            self.save_index();
         }
     }
 

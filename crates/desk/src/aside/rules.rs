@@ -60,12 +60,13 @@ pub fn to_mail(address: &str, cx: &mut gpui::App) -> bool {
 }
 
 /// Whether the system's app for `path` only shows it: a web page (a
-/// browser), audio or video (a player), known by its name's extension. An
-/// executable, a package, a script or anything else the system would run
-/// or install is not, whoever wrote it.
+/// browser), a PDF document, or audio or video (a player), known by its
+/// name's extension. An executable, a package, a script or anything else
+/// the system would run or install is not, whoever wrote it.
 pub fn only_shown(path: &std::path::Path) -> bool {
     mime_guess::from_path(path).first().is_some_and(|kind| {
-        kind.essence_str() == "text/html" || matches!(kind.type_().as_str(), "audio" | "video")
+        matches!(kind.essence_str(), "text/html" | "application/pdf")
+            || matches!(kind.type_().as_str(), "audio" | "video")
     })
 }
 
@@ -399,5 +400,16 @@ mod tests {
         assert!(may_hand(None, now));
         assert!(!may_hand(Some(now), now + Duration::from_secs(1)));
         assert!(may_hand(Some(now), now + HANDED_EVERY));
+    }
+
+    #[test]
+    fn only_shown_accepts_html_pdf_and_media_only() {
+        use std::path::Path;
+        for ok in ["index.html", "spec.pdf", "clip.mp4", "note.mp3"] {
+            assert!(only_shown(Path::new(ok)), "{ok}");
+        }
+        for refused in ["run.sh", "setup.pkg", "app.command", "archive.zip"] {
+            assert!(!only_shown(Path::new(refused)), "{refused}");
+        }
     }
 }

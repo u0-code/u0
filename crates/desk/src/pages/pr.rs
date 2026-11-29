@@ -464,6 +464,7 @@ impl Desk {
         }
         events.sort_by(|a, b| a.0.cmp(b.0));
         let pr_num = d.item.number;
+        let pr_place = self.forge.chosen_in.as_ref().or(self.forge.folder.as_ref());
         let quoted: Vec<Option<String>> = events.iter().map(|(_, _, q, _)| q.clone()).collect();
         let timeline_events: Vec<TimelineEvent> = events
             .into_iter()
@@ -472,15 +473,19 @@ impl Desk {
                 if let Some(base_rx) = raw_rx {
                     let mut merged: Vec<Reaction> = Vec::new();
                     for (emoji, cnt) in base_rx {
-                        let mine =
-                            self.forge
-                                .pr
-                                .local_reactions
-                                .contains(&(pr_num, ix, emoji.clone()));
+                        let mine = pr_place.is_some_and(|p| {
+                            self.forge.pr.local_reactions.contains(&(
+                                p.clone(),
+                                pr_num,
+                                ix,
+                                emoji.clone(),
+                            ))
+                        });
                         merged.push(Reaction::new(emoji, cnt + usize::from(mine)).mine(mine));
                     }
-                    for (n, e_ix, emoji) in &self.forge.pr.local_reactions {
-                        if *n == pr_num
+                    for (r_place, n, e_ix, emoji) in &self.forge.pr.local_reactions {
+                        if Some(r_place) == pr_place
+                            && *n == pr_num
                             && *e_ix == ix
                             && !merged.iter().any(|r| r.emoji.as_ref() == emoji)
                         {

@@ -1795,6 +1795,9 @@ impl Desk {
                         format_bytes(*bytes)
                     )
                 };
+                let can_open = here
+                    && crate::aside::rules::within(&s.meta.folder, &picked.to_string_lossy())
+                        .is_some();
                 let card = fv_frame()
                     .child(
                         div()
@@ -1833,7 +1836,7 @@ impl Desk {
                                     .variant(ButtonVariant::Ghost)
                                     .size(ButtonSize::Sm)
                                     .icon(CarbonIcon::Launch)
-                                    .disabled(!here)
+                                    .disabled(!can_open)
                                     .on_click(move |_, _, cx| {
                                         crate::aside::rules::yours(&picked, cx);
                                     }),
@@ -1862,6 +1865,9 @@ impl Desk {
                 let pages_arc = pages.clone();
                 let thumbs_arc = pages.clone();
                 let (picked_bar, picked_page) = (full.clone(), full.clone());
+                let can_open = here
+                    && crate::aside::rules::within(&s.meta.folder, &full.to_string_lossy())
+                        .is_some();
                 let total = (*of).max(1) as u32;
                 let cur_page = ((self.viewer.pdf_page + 1) as u32).clamp(1, total);
                 let texts = PdfViewerTexts {
@@ -1921,7 +1927,7 @@ impl Desk {
                                     .type_style(TypeStyle::Label01)
                                     .text_color(theme::role(ColorRole::TextSecondary)),
                                 )
-                                .when(here, |d| {
+                                .when(can_open, |d| {
                                     d.child(
                                         Button::new(
                                             SharedString::from(format!("pdf-open-app-{n}")),
@@ -1940,7 +1946,7 @@ impl Desk {
                                 .into_any_element()
                         }
                     });
-                if here {
+                if can_open {
                     viewer = viewer.trailing(
                         Button::new("pdf-open-default", crate::tr("Open in default app"))
                             .variant(ButtonVariant::Ghost)

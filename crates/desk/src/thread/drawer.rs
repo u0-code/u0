@@ -156,11 +156,7 @@ impl Desk {
     pub(crate) fn terminal_view(&self, faces: &Faces, grid: Grid, cx: &mut Context<Self>) -> Div {
         let desk = cx.entity();
         let terms = self.session_terminals();
-        let on = self
-            .drawer
-            .on
-            .filter(|id| terms.iter().any(|t| t.id == *id))
-            .or_else(|| terms.last().map(|t| t.id));
+        let on = self.active_terminal();
         let ids: Vec<u64> = terms.iter().map(|t| t.id).collect();
         let chosen = on.and_then(|id| ids.iter().position(|i| *i == id));
         let tabs: Vec<TerminalTab> = terms

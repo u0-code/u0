@@ -1207,6 +1207,9 @@ impl Desk {
             }
             // What was being written stays with its session, and the
             // session shown brings back what was being written in it.
+            if let Some((session, dictated)) = self.composer.pending_dictated.take() {
+                self.deliver_dictated(session, &dictated, window, cx);
+            }
             let typed = self.typed(cx);
             if let Some(old) = self.current
                 && let Some(s) = self.sessions.at_mut(old)
@@ -1224,6 +1227,14 @@ impl Desk {
             self.swap_drafts(self.current, key);
             self.review.scope = crate::git::Scope::All;
             self.review.committing = false;
+            self.review.commenting = None;
+            self.review.comments.clear();
+            self.review.comment_times.clear();
+            self.review.confirm_drop_stash = None;
+            self.review.selected_file = None;
+            self.review
+                .message
+                .update(cx, |m, cx| m.set_value("", window, cx));
         }
         self.current = Some(key);
         // A subagent shown keeps its tab till you close it.
@@ -1452,12 +1463,12 @@ impl Desk {
     /// Take the session `key` off the desk, and the worktree made for it;
     /// `keep_out`: its agent keeps it, and its list is not to bring it back.
     pub(crate) fn forget_session(&mut self, key: u64, keep_out: bool, cx: &mut Context<Self>) {
-        // Its subagents, and their records, go with it.
+        // Its subagents, side chats, and their records, go with it.
         let kids: Vec<u64> = self
             .sessions
             .all
             .iter()
-            .filter(|c| c.parent == Some(key))
+            .filter(|c| c.parent == Some(key) || c.beside.is_some_and(|(up, _)| up == key))
             .map(|c| c.key)
             .collect();
         for kid in kids {
@@ -2522,8 +2533,8 @@ impl Render for Desk {
         if let Some(line) = self.composer.pending_line.take() {
             self.put_line(&line, window, cx);
         }
-        if let Some(dictated) = self.composer.pending_dictated.take() {
-            self.put_dictated(&dictated, window, cx);
+        if let Some((session, dictated)) = self.composer.pending_dictated.take() {
+            self.deliver_dictated(session, &dictated, window, cx);
         }
         // Speech recognition ready for the composer's speech button.
         self.speech(window, cx);

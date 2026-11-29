@@ -236,7 +236,7 @@ impl Desk {
                     if this.dictation.is_some() {
                         this.finish_dictation(cx);
                     } else {
-                        this.dictate(window, cx);
+                        this.start_composer_dictation(false, window, cx);
                     }
                 });
             })
@@ -623,20 +623,7 @@ impl Desk {
         let bar = if self.worktree_removed(s) {
             ReadOnlyComposerBar::new(s.meta.title.clone())
                 .status(crate::tr("Read only · its worktree was removed"))
-        } else if s.meta.flags.archived {
-            let key = s.key;
-            let desk = cx.entity();
-            ReadOnlyComposerBar::new(crate::tr("Archived. Restore it to write in it again."))
-                .action(
-                    CarbonButton::new("restore", crate::tr("Restore"))
-                        .variant(ButtonVariant::Ghost)
-                        .size(ButtonSize::Sm)
-                        .on_click(move |_, _, cx| {
-                            desk.update(cx, |this, cx| this.restore(key, cx));
-                        }),
-                )
-        } else {
-            let up = s.parent?;
+        } else if let Some(up) = s.parent {
             let parent = self
                 .sessions
                 .at(up)
@@ -655,6 +642,20 @@ impl Desk {
                         desk.update(cx, |this, cx| this.show(up, window, cx));
                     }),
             )
+        } else if s.meta.flags.archived {
+            let key = s.key;
+            let desk = cx.entity();
+            ReadOnlyComposerBar::new(crate::tr("Archived. Restore it to write in it again."))
+                .action(
+                    CarbonButton::new("restore", crate::tr("Restore"))
+                        .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::Sm)
+                        .on_click(move |_, _, cx| {
+                            desk.update(cx, |this, cx| this.restore(key, cx));
+                        }),
+                )
+        } else {
+            return None;
         };
         Some(
             div()

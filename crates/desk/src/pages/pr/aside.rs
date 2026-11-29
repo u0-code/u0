@@ -447,7 +447,12 @@ impl Desk {
     /// The pull requests it is stacked on and those stacked on it, among
     /// those listed, each read with a press; none where it stands alone.
     fn pr_stack(&self, d: &Detail, cx: &mut Context<Self>) -> Option<Div> {
-        let listed = self.forge.rows.of(self.forge.folder.as_ref());
+        let place = self
+            .forge
+            .chosen_in
+            .as_ref()
+            .or(self.forge.folder.as_ref())?;
+        let listed = self.forge_items_of(crate::github::Kind::Pr, place);
         let (under, over) = super::stack(&d.item, listed);
         if under.is_none() && over.is_empty() {
             return None;

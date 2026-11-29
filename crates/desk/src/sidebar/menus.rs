@@ -57,6 +57,7 @@ struct Facts {
     key: u64,
     local: bool,
     read_only: bool,
+    standalone: bool,
     archived: bool,
     pinned: bool,
     settled: bool,
@@ -85,11 +86,7 @@ impl Desk {
                     let writable_keys: Vec<u64> = keys
                         .iter()
                         .copied()
-                        .filter(|&k| {
-                            d.sessions
-                                .at(k)
-                                .is_some_and(|s| !d.is_read_only_host(s.host))
-                        })
+                        .filter(|&k| d.sessions.at(k).is_some_and(|s| d.can_organize_session(s)))
                         .collect();
                     let all_pinned = !writable_keys.is_empty()
                         && writable_keys.iter().all(|&k| {
@@ -199,6 +196,7 @@ impl Desk {
             key: s.key,
             local: s.host == Host::HERE,
             read_only: self.is_read_only_host(s.host),
+            standalone: self.can_organize_session(s),
             archived: s.meta.flags.archived,
             pinned: s.meta.flags.pinned.is_some(),
             settled: s.meta.flags.settled.is_some(),
@@ -206,7 +204,7 @@ impl Desk {
             busy,
             fork: self.can_fork(s),
             is_beside: s.beside.is_some(),
-            repo: s.repo,
+            repo: s.git_dir().is_some(),
             id: s.meta.id.as_ref().map(|id| id.0.to_string()),
             link: (s.meta.id.as_ref())
                 .map(|id| crate::desk::links::Link::to_session(&s.meta.agent, &id.0)),
@@ -307,7 +305,7 @@ fn thread_menu(menu: PopupMenu, f: &Facts, here: bool, desk: &Entity<Desk>, cx: 
             crate::tr("Rename"),
             CarbonIcon::Edit,
             "F2".into(),
-            f.read_only,
+            !f.standalone,
             move |window, cx| {
                 rename_desk.update(cx, |d, cx| {
                     d.begin_rename(Renaming::Session { key, here }, window, cx);
@@ -318,14 +316,14 @@ fn thread_menu(menu: PopupMenu, f: &Facts, here: bool, desk: &Entity<Desk>, cx: 
             crate::tr(if f.pinned { "Unpin" } else { "Pin" }),
             CarbonIcon::Pin,
             pin_keys,
-            f.read_only,
+            !f.standalone,
             on(|d, key, _, cx| d.toggle_pin(key, cx)),
         ))
         .item(shortcut_item(
             crate::tr(if f.settled { "Un-settle" } else { "Settle" }),
             CarbonIcon::CheckmarkFilled,
             settle_keys,
-            f.read_only,
+            !f.standalone,
             on(|d, key, _, cx| d.toggle_settled(key, cx)),
         ));
     menu = if f.snoozed {
@@ -333,7 +331,7 @@ fn thread_menu(menu: PopupMenu, f: &Facts, here: bool, desk: &Entity<Desk>, cx: 
             crate::tr("Wake"),
             CarbonIcon::Time,
             String::new(),
-            f.read_only,
+            !f.standalone,
             on(|d, key, _, cx| d.wake(key, cx)),
         ))
     } else {
@@ -341,7 +339,7 @@ fn thread_menu(menu: PopupMenu, f: &Facts, here: bool, desk: &Entity<Desk>, cx: 
             crate::tr("Snooze…"),
             CarbonIcon::Time,
             String::new(),
-            f.read_only,
+            !f.standalone,
             on(|d, key, window, cx| d.open_snooze_dialog(vec![key], window, cx)),
         ))
     };
@@ -409,14 +407,14 @@ fn thread_menu(menu: PopupMenu, f: &Facts, here: bool, desk: &Entity<Desk>, cx: 
             crate::tr("Link a pull request…"),
             CarbonIcon::Merge,
             String::new(),
-            f.read_only || !f.repo,
+            !f.standalone || !f.repo,
             on(Desk::open_link_pr_dialog),
         ))
         .item(shortcut_item(
             crate::tr("Tags…"),
             CarbonIcon::Tag,
             String::new(),
-            f.read_only,
+            !f.standalone,
             on(Desk::open_tag_page),
         ))
         .separator()
@@ -425,7 +423,7 @@ fn thread_menu(menu: PopupMenu, f: &Facts, here: bool, desk: &Entity<Desk>, cx: 
                 crate::tr("Restore"),
                 CarbonIcon::Undo,
                 String::new(),
-                f.read_only,
+                !f.standalone,
                 on(|d, key, _, cx| d.restore(key, cx)),
             )
         } else {
@@ -433,13 +431,13 @@ fn thread_menu(menu: PopupMenu, f: &Facts, here: bool, desk: &Entity<Desk>, cx: 
                 crate::tr("Archive"),
                 CarbonIcon::Archive,
                 archive_keys,
-                f.read_only || f.busy,
+                !f.standalone || f.busy,
                 on(|d, key, _, cx| d.archive(key, cx)),
             )
         })
         .item({
             let del = on(|d, key, window, cx| d.ask_delete(vec![key], window, cx));
-            ui::danger_item(crate::tr("Delete…"), "trash", f.read_only || f.busy)
+            ui::danger_item(crate::tr("Delete…"), "trash", !f.standalone || f.busy)
                 .on_click(move |_, window, cx| del(window, cx))
         })
 }

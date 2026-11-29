@@ -733,9 +733,10 @@ pub fn handle(cx: &mut App, shown: &Shown) {
     });
     on_workspace::<Settle>(cx, shown, |d, window, cx| {
         if let Some(key) = d.current {
-            if d.sessions
+            if !d
+                .sessions
                 .at(key)
-                .is_some_and(|s| d.is_read_only_host(s.host))
+                .is_some_and(|s| d.can_organize_session(s))
             {
                 return;
             }
@@ -757,7 +758,7 @@ pub fn handle(cx: &mut App, shown: &Shown) {
     });
     on_workspace::<Archive>(cx, shown, |d, _, cx| {
         if let Some(s) = d.session()
-            && !d.is_read_only_host(s.host)
+            && d.can_organize_session(s)
             && !s.meta.flags.archived
             && !matches!(
                 s.state,

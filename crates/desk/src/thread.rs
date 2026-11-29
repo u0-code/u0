@@ -810,7 +810,12 @@ impl Desk {
             .map(|s| s.git.branches.iter().map(SharedString::from).collect())
             .unwrap_or_default();
         let prs: Vec<(u64, String)> = active
-            .and_then(|s| self.prs.get(&Place::project_of(s)))
+            .and_then(|s| {
+                let p = self
+                    .session_forge_place(s)
+                    .unwrap_or_else(|| Place::project_of(s));
+                self.prs.get(&p)
+            })
             .cloned()
             .unwrap_or_default();
         for (n, title) in &prs {

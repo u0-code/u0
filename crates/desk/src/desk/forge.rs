@@ -168,6 +168,9 @@ impl Rows {
 
     /// Those of the project `place`: all of them in one project's list.
     pub fn of(&self, place: Option<&super::Place>) -> &[Item] {
+        let Some(want) = place else {
+            return &[];
+        };
         let items = self.items();
         if self.groups.is_empty() {
             return items;
@@ -175,7 +178,7 @@ impl Rows {
         let mut start = 0;
         for (p, _, len) in &self.groups {
             let end = (start + len).min(items.len());
-            if Some(p) == place {
+            if p == want {
                 return &items[start..end];
             }
             start = end;
@@ -321,6 +324,54 @@ impl Forge {
 }
 
 impl Desk {
+    /// The repository `Place` on `Forge` (`repositories`) that `s` works in,
+    /// or `None` when `s` has no git repository (`s.git_dir().is_none()`).
+    pub(crate) fn session_forge_place(&self, s: &Session) -> Option<super::Place> {
+        let git_dir = s.git_dir()?;
+        let project = super::Place::project_of(s);
+        let repos = repositories(std::slice::from_ref(&project), &self.held);
+        let direct = super::Place::new(s.host, git_dir.clone());
+        if repos.contains(&direct) {
+            return Some(direct);
+        }
+        if let Ok(rel) = git_dir.strip_prefix(&s.meta.folder)
+            && !rel.as_os_str().is_empty()
+        {
+            let candidate = super::Place::new(s.host, s.meta.project.join(rel));
+            if repos.contains(&candidate) {
+                return Some(candidate);
+            }
+        }
+        repos.into_iter().next()
+    }
+
+    /// Loaded items on `self.forge` that belong to `place`.
+    pub(crate) fn forge_rows_of(&self, place: Option<&super::Place>) -> &[Item] {
+        let Some(p) = place else {
+            return &[];
+        };
+        if self.forge.every.is_some() {
+            if self.forge.rows.groups.is_empty() {
+                &[]
+            } else {
+                self.forge.rows.of(Some(p))
+            }
+        } else if self.forge.folder.as_ref() == Some(p) {
+            self.forge.rows.items()
+        } else {
+            &[]
+        }
+    }
+
+    /// Loaded items of `kind` on `self.forge` that belong to `place`.
+    pub(crate) fn forge_items_of(&self, kind: Kind, place: &super::Place) -> &[Item] {
+        if self.forge.kind == kind {
+            self.forge_rows_of(Some(place))
+        } else {
+            &[]
+        }
+    }
+
     /// Open the page of `kind`, on the project of the session on screen,
     /// or on every project's where it lists every project's or there is
     /// no session; opened again, its list.
@@ -334,17 +385,15 @@ impl Desk {
             if !all {
                 // In a project of several repositories, the one the
                 // session on screen chose, else its first.
-                let chosen = self
-                    .chosen_project()
+                let from_session = self
+                    .session()
+                    .and_then(|s| self.session_forge_place(s))
                     .filter(|p| self.may_read_forge(p, kind));
-                let here = (self.session().and_then(Session::git_dir))
-                    .zip(chosen.clone())
-                    .map(|(dir, p)| super::Place::new(p.host, dir));
-                self.forge.folder = chosen.map(|p| {
-                    let repos = repositories(&[p], &self.held);
-                    (here.clone())
-                        .filter(|h| repos.contains(h))
-                        .unwrap_or_else(|| repos[0].clone())
+                self.forge.folder = from_session.or_else(|| {
+                    let p = self
+                        .chosen_project()
+                        .filter(|p| self.may_read_forge(p, kind))?;
+                    repositories(&[p], &self.held).into_iter().next()
                 });
                 self.forge.every = self.forge.folder.is_none().then(Vec::new);
             }
@@ -878,9 +927,8 @@ impl Desk {
                 .and_then(|s| s.git.pr.as_ref().filter(|p| p.number == n))
                 .map(|p| p.url.clone())
                 .or_else(|| {
-                    self.forge
-                        .rows
-                        .items()
+                    let place = self.session().and_then(|s| self.session_forge_place(s))?;
+                    self.forge_items_of(Kind::Pr, &place)
                         .iter()
                         .find(|i| i.number == n)
                         .map(|i| i.url.clone())
@@ -893,7 +941,7 @@ impl Desk {
         self.show_item(Kind::Pr, n, window, cx)
     }
 
-    /// Show the pull request or issue `n` of the session's project on its
+    /// Show the pull request or issue `n` of the session's repository on its
     /// page, when the session works in a repository: true when it does.
     pub fn show_item(
         &mut self,
@@ -904,8 +952,7 @@ impl Desk {
     ) -> bool {
         let Some(folder) = self
             .session()
-            .filter(|s| s.repo)
-            .map(super::Place::project_of)
+            .and_then(|s| self.session_forge_place(s))
             .filter(|p| self.may_read_forge(p, kind))
         else {
             return false;
@@ -1075,15 +1122,13 @@ impl Desk {
     /// Repository label for `p`: `owner/repo` when known from loaded items, else `forge_name(p)`.
     pub(crate) fn forge_repo_label(&self, p: &super::Place) -> String {
         let from_rows = self
-            .forge
-            .rows
-            .of(Some(p))
+            .forge_rows_of(Some(p))
             .iter()
             .find_map(|i| Self::repo_slug_of_url(&i.url));
         if let Some(slug) = from_rows {
             return slug;
         }
-        if self.forge.folder.as_ref() == Some(p)
+        if self.forge.chosen_in.as_ref().or(self.forge.folder.as_ref()) == Some(p)
             && let Some(Ok(d)) = &self.forge.detail
             && let Some(slug) = Self::repo_slug_of_url(&d.item.url)
         {

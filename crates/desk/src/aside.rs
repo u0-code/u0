@@ -483,77 +483,39 @@ impl Desk {
         let desk = cx.entity();
         let key = s.key;
         let project_place = crate::desk::Place::project_of(s);
-        let linear_team = self.prefs(&project_place).linear;
+        let repo_place = self.session_forge_place(s);
+        let prefs_place = repo_place.as_ref().unwrap_or(&project_place);
+        let linear_team = self.prefs(prefs_place).linear;
 
         let mut menu_items: Vec<MenuItem> = Vec::new();
-        let already = |kind: crate::github::Kind, num: u64| {
-            s.meta
-                .links
-                .iter()
-                .any(|l| l.kind == kind && l.number == num)
-        };
-        if let Some(pr) = s
-            .git
-            .pr
-            .as_ref()
-            .filter(|p| !already(crate::github::Kind::Pr, p.number))
-        {
+        let mut offered: Vec<(crate::github::Kind, u64)> = Vec::new();
+        let already =
+            |kind: crate::github::Kind, num: u64, offered: &[(crate::github::Kind, u64)]| {
+                s.meta
+                    .links
+                    .iter()
+                    .any(|l| l.kind == kind && l.number == num)
+                    || offered.contains(&(kind, num))
+            };
+        let push_offer = |menu_items: &mut Vec<MenuItem>,
+                          offered: &mut Vec<(crate::github::Kind, u64)>,
+                          kind: crate::github::Kind,
+                          num: u64,
+                          id_str: String,
+                          title: String| {
+            offered.push((kind, num));
             let link = crate::store::Link {
-                kind: crate::github::Kind::Pr,
-                number: pr.number,
-                title: pr.title.clone(),
+                kind,
+                number: num,
+                title: title.clone(),
             };
             let d_add = desk.clone();
-            menu_items.push(
-                MenuItem::item(ui::fit(&format!("#{} {}", pr.number, pr.title), 44))
-                    .icon(CarbonIcon::PullRequest)
-                    .on_select(move |_, cx| {
-                        let link = link.clone();
-                        d_add.update(cx, |d, cx| {
-                            d.link(key, link);
-                            if d.settings.proactive_panels {
-                                d.open_surface(Surface::PullRequest, cx);
-                            } else {
-                                cx.notify();
-                            }
-                        });
-                    }),
-            );
-        }
-        let active_kind = self.forge.kind;
-        for item in self
-            .forge
-            .rows
-            .of(Some(&project_place))
-            .iter()
-            .filter(|it| !already(active_kind, it.number))
-            .take(10)
-        {
-            let id_str = item
-                .key
-                .clone()
-                .or_else(|| {
-                    (active_kind == crate::github::Kind::Issue)
-                        .then(|| {
-                            linear_team
-                                .as_deref()
-                                .map(|t| format!("{t}-{}", item.number))
-                        })
-                        .flatten()
-                })
-                .unwrap_or_else(|| format!("#{}", item.number));
-            let link = crate::store::Link {
-                kind: active_kind,
-                number: item.number,
-                title: item.title.clone(),
-            };
-            let d_add = desk.clone();
-            let icon = match active_kind {
+            let icon = match kind {
                 crate::github::Kind::Pr => CarbonIcon::PullRequest,
                 crate::github::Kind::Issue => CarbonIcon::CircleDash,
             };
             menu_items.push(
-                MenuItem::item(ui::fit(&format!("{id_str} {}", item.title), 44))
+                MenuItem::item(ui::fit(&format!("{id_str} {title}"), 44))
                     .icon(icon)
                     .on_select(move |_, cx| {
                         let link = link.clone();
@@ -568,13 +530,92 @@ impl Desk {
                         });
                     }),
             );
+        };
+        if let Some(pr) = s
+            .git
+            .pr
+            .as_ref()
+            .filter(|p| !already(crate::github::Kind::Pr, p.number, &offered))
+        {
+            push_offer(
+                &mut menu_items,
+                &mut offered,
+                crate::github::Kind::Pr,
+                pr.number,
+                format!("#{}", pr.number),
+                pr.title.clone(),
+            );
+        }
+        if let Some(place) = &repo_place {
+            let active_kind = self.forge.kind;
+            for item in self.forge_rows_of(Some(place)) {
+                if offered.len() >= 10 {
+                    break;
+                }
+                if already(active_kind, item.number, &offered) {
+                    continue;
+                }
+                let id_str = item
+                    .key
+                    .clone()
+                    .or_else(|| {
+                        (active_kind == crate::github::Kind::Issue)
+                            .then(|| {
+                                linear_team
+                                    .as_deref()
+                                    .map(|t| format!("{t}-{}", item.number))
+                            })
+                            .flatten()
+                    })
+                    .unwrap_or_else(|| format!("#{}", item.number));
+                push_offer(
+                    &mut menu_items,
+                    &mut offered,
+                    active_kind,
+                    item.number,
+                    id_str,
+                    item.title.clone(),
+                );
+            }
+            for (num, title) in self.prs.get(place).into_iter().flatten() {
+                if offered.len() >= 10 {
+                    break;
+                }
+                if !already(crate::github::Kind::Pr, *num, &offered) {
+                    push_offer(
+                        &mut menu_items,
+                        &mut offered,
+                        crate::github::Kind::Pr,
+                        *num,
+                        format!("#{num}"),
+                        title.clone(),
+                    );
+                }
+            }
+            for (num, title) in self.issues.get(place).into_iter().flatten() {
+                if offered.len() >= 10 {
+                    break;
+                }
+                if !already(crate::github::Kind::Issue, *num, &offered) {
+                    let id_str = linear_team
+                        .as_deref()
+                        .map_or_else(|| format!("#{num}"), |t| format!("{t}-{num}"));
+                    push_offer(
+                        &mut menu_items,
+                        &mut offered,
+                        crate::github::Kind::Issue,
+                        *num,
+                        id_str,
+                        title.clone(),
+                    );
+                }
+            }
         }
         if !menu_items.is_empty() {
             menu_items.push(MenuItem::divider());
         }
         let (d_prs, d_issues, d_fetch) = (desk.clone(), desk.clone(), desk.clone());
-        let has_repo = s.git_dir().is_some();
-        let fetch_place = project_place.clone();
+        let fetch_place = repo_place.clone();
         menu_items.push(
             MenuItem::item(crate::tr("Pull requests"))
                 .icon(CarbonIcon::PullRequest)
@@ -599,17 +640,24 @@ impl Desk {
             .size(DropdownMenuSize::Sm)
             .label(crate::tr("Link"))
             .on_open_change(move |open, _, cx| {
-                if open && has_repo {
-                    let place = fetch_place.clone();
+                if open && let Some(place) = fetch_place.clone() {
                     d_fetch.update(cx, |d, cx| {
-                        let changed = d.forge.folder.as_ref() != Some(&place);
-                        if changed || d.forge.rows.list.is_none() {
-                            if changed {
-                                d.forge.chosen = None;
-                                d.forge.chosen_in = None;
-                                d.forge.detail = None;
-                                d.pr_changed();
-                            }
+                        if (!d.is_read_only_host(place.host)
+                            || d.settings_on(place.host).pr_sharing)
+                            && !d.prs.contains_key(&place)
+                        {
+                            d.prs.insert(place.clone(), Vec::new());
+                            let call = crate::proto::Call::ListPrs {
+                                folder: place.folder.clone(),
+                            };
+                            d.call(place.host, call);
+                        }
+                        if d.forge.chosen.is_none()
+                            && !d.forge.creating
+                            && !d.forge.editing
+                            && (d.forge.folder.as_ref() != Some(&place)
+                                || d.forge.rows.list.is_none())
+                        {
                             d.forge.folder = Some(place);
                             d.forge.every = None;
                             d.list_forge(cx);
@@ -659,13 +707,14 @@ impl Desk {
                     )
                 }
                 crate::github::Kind::Issue => {
-                    let issue_id = self
-                        .forge
-                        .rows
-                        .items()
-                        .iter()
-                        .find(|i| i.number == link.number)
-                        .and_then(|i| i.key.clone())
+                    let issue_id = repo_place
+                        .as_ref()
+                        .and_then(|p| {
+                            self.forge_items_of(crate::github::Kind::Issue, p)
+                                .iter()
+                                .find(|i| i.number == link.number)
+                                .and_then(|i| i.key.clone())
+                        })
                         .or_else(|| {
                             linear_team
                                 .as_deref()

@@ -517,7 +517,10 @@ impl Desk {
         let prs = self
             .sessions
             .at(key)
-            .map(Place::project_of)
+            .map(|s| {
+                self.session_forge_place(s)
+                    .unwrap_or_else(|| Place::project_of(s))
+            })
             .and_then(|p| self.prs.get(&p).cloned())
             .unwrap_or_default();
         let query = self

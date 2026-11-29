@@ -727,7 +727,7 @@ impl Desk {
                 crate::tr("Copy the conversation"),
                 Act::CopyThread,
             ));
-            if !s_ro {
+            if !s_ro && !self.session_shut(s) {
                 rows.push(Row::new(
                     "copy",
                     crate::tr("Copy a link to what you are writing"),
@@ -739,12 +739,15 @@ impl Desk {
             }
             if !s_ro {
                 let shut = self.session_shut(s);
-                rows.push(Row::new(
-                    "retry",
-                    crate::tr("Restart the thread"),
-                    Act::Restart,
-                ));
-                if s.meta.id.is_some() && !shut {
+                let can_organize = self.can_organize_session(s);
+                if !s.is_draft() {
+                    rows.push(Row::new(
+                        "retry",
+                        crate::tr("Restart the thread"),
+                        Act::Restart,
+                    ));
+                }
+                if s.meta.id.is_some() && !shut && can_organize {
                     rows.push(Row::new(
                         "retry",
                         crate::tr("Regenerate title"),
@@ -765,12 +768,14 @@ impl Desk {
                         Act::NewInWorktree,
                     ));
                 }
-                let pinned = s.meta.flags.pinned.is_some();
-                rows.push(key("pin", if pinned { "Unpin" } else { "Pin" }));
-                let settled = s.meta.flags.settled.is_some();
-                rows.push(key("settle", if settled { "Un-settle" } else { "Settle" }));
-                if !s.meta.flags.unread {
-                    rows.push(Row::new("bell", crate::tr("Mark unread"), Act::Unread));
+                if can_organize {
+                    let pinned = s.meta.flags.pinned.is_some();
+                    rows.push(key("pin", if pinned { "Unpin" } else { "Pin" }));
+                    let settled = s.meta.flags.settled.is_some();
+                    rows.push(key("settle", if settled { "Un-settle" } else { "Settle" }));
+                    if !s.meta.flags.unread {
+                        rows.push(Row::new("bell", crate::tr("Mark unread"), Act::Unread));
+                    }
                 }
                 if self.can_fork(s) && s.beside.is_none() {
                     rows.push(Row::new(
@@ -779,36 +784,38 @@ impl Desk {
                         Act::Beside,
                     ));
                 }
-                if !s.meta.flags.archived && s.parent.is_none() {
+                if !s.meta.flags.archived && s.parent.is_none() && s.beside.is_none() {
                     rows.push(Row::new(
                         "sliders",
                         crate::tr("Switch agent"),
                         Act::Sub(Sub::Agent),
                     ));
                 }
-                rows.push(Row::new(
-                    "list",
-                    crate::tr("Tag the thread"),
-                    Act::Sub(Sub::Tag(None)),
-                ));
-                if s.repo {
+                if can_organize {
                     rows.push(Row::new(
-                        "pull-request",
-                        crate::tr("Link a pull request or issue"),
-                        Act::Sub(Sub::Link),
+                        "list",
+                        crate::tr("Tag the thread"),
+                        Act::Sub(Sub::Tag(None)),
                     ));
-                }
-                if !matches!(s.state, State::Working | State::Opening) {
-                    if s.meta.flags.archived {
-                        rows.push(Row::new("undo-2", crate::tr("Restore"), Act::Restore));
-                    } else {
-                        rows.push(key("archive", "Archive the thread"));
+                    if s.git_dir().is_some() {
+                        rows.push(Row::new(
+                            "pull-request",
+                            crate::tr("Link a pull request or issue"),
+                            Act::Sub(Sub::Link),
+                        ));
                     }
-                    rows.push(Row::new(
-                        "trash",
-                        crate::tr("Delete the thread"),
-                        Act::Delete,
-                    ));
+                    if !matches!(s.state, State::Working | State::Opening) {
+                        if s.meta.flags.archived {
+                            rows.push(Row::new("undo-2", crate::tr("Restore"), Act::Restore));
+                        } else {
+                            rows.push(key("archive", "Archive the thread"));
+                        }
+                        rows.push(Row::new(
+                            "trash",
+                            crate::tr("Delete the thread"),
+                            Act::Delete,
+                        ));
+                    }
                 }
             }
         }
@@ -1294,15 +1301,21 @@ impl Desk {
     /// The open pull requests and issues of the project on screen, to
     /// begin a session from.
     fn github_rows(&self) -> Vec<(&'static str, Vec<Row>)> {
-        let Some(project) = self
+        let Some((project, repo)) = self
             .session()
             .filter(|s| !self.is_read_only_host(s.host))
-            .map(super::Place::project_of)
+            .map(|s| {
+                let project = super::Place::project_of(s);
+                let repo = self
+                    .session_forge_place(s)
+                    .unwrap_or_else(|| project.clone());
+                (project, repo)
+            })
         else {
             return Vec::new();
         };
         let of = |map: &HashMap<super::Place, Vec<(u64, String)>>| {
-            map.get(&project).cloned().unwrap_or_default()
+            map.get(&repo).cloned().unwrap_or_default()
         };
         let prs = of(&self.prs)
             .into_iter()
@@ -1388,6 +1401,13 @@ impl Desk {
             Act::Choose => Self::add_project(window, cx),
             Act::Make(name, publish) => self.create_project(self.palette.on, &name, publish, cx),
 
+            Act::Key("dictate") => {
+                if self.dictation.is_some() {
+                    self.finish_dictation(cx);
+                } else {
+                    self.start_composer_dictation(false, window, cx);
+                }
+            }
             Act::Key(name) => {
                 if let Some(action) = crate::keys::action(name) {
                     window.dispatch_action(action, cx);
@@ -1451,17 +1471,17 @@ impl Desk {
                     && self
                         .sessions
                         .at(key)
-                        .is_some_and(|s| !self.is_read_only_host(s.host))
+                        .is_some_and(|s| self.can_organize_session(s))
                 {
                     self.link(key, link);
                 }
             }
             Act::Tag(key, tag) => {
-                let writable = self
+                let can_tag = self
                     .sessions
                     .at(key)
-                    .is_some_and(|s| !self.is_read_only_host(s.host));
-                if writable && let Some(s) = self.sessions.at_mut(key) {
+                    .is_some_and(|s| self.can_organize_session(s));
+                if can_tag && let Some(s) = self.sessions.at_mut(key) {
                     if let Some(at) = s.meta.tags.iter().position(|t| *t == tag) {
                         s.meta.tags.remove(at);
                     } else {

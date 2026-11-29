@@ -376,18 +376,17 @@ impl Desk {
     }
 
     /// Open a terminal beside the session `key`, in `dir` on its server;
-    /// `first` is typed into it (a script's command). The drawer opens on
-    /// it.
+    /// `first` is typed into it (a script's command). When `key` is the
+    /// session on screen, the drawer opens on it.
     pub(crate) fn open_terminal_in(
         &mut self,
         key: u64,
         dir: &Path,
         first: Option<&str>,
         cx: &mut Context<Self>,
-    ) {
-        if let Some(host) = self.sessions.at(key).map(|s| s.host) {
-            self.terminal_at(host, key, dir, first, cx);
-        }
+    ) -> Option<u64> {
+        let host = self.sessions.at(key).map(|s| s.host)?;
+        self.terminal_at(host, key, dir, first, cx)
     }
 
     /// Open a terminal on the server `host`, in u0's home there, beside
@@ -410,9 +409,9 @@ impl Desk {
         dir: &Path,
         first: Option<&str>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Option<u64> {
         if self.is_read_only_host(host) {
-            return;
+            return None;
         }
         let id = self.sessions.take_key();
         let size = self
@@ -431,9 +430,12 @@ impl Desk {
         let mut t = Terminal::new(id, key, size);
         t.host = host;
         self.drawer.terminals.push(t);
-        self.drawer.on = Some(id);
-        self.drawer.open = true;
+        if self.current == Some(key) {
+            self.drawer.on = Some(id);
+            self.drawer.open = true;
+        }
         cx.notify();
+        Some(id)
     }
 
     /// Ask the server the terminal `id` runs on what `of` makes of it: a
@@ -477,22 +479,23 @@ impl Desk {
         first: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        let Some((key, dir, host)) = self.session().map(|s| {
+    ) -> Option<u64> {
+        let (key, dir, host) = self.session().map(|s| {
             let dir = if self.worktree_removed(s) {
                 s.meta.project.clone()
             } else {
                 s.meta.folder.clone()
             };
             (s.key, dir, s.host)
-        }) else {
-            return;
-        };
+        })?;
         if self.is_read_only_host(host) {
-            return;
+            return None;
         }
-        self.open_terminal_in(key, &dir, first, cx);
-        window.focus(&self.drawer.focus, cx);
+        let id = self.open_terminal_in(key, &dir, first, cx);
+        if id.is_some() {
+            window.focus(&self.drawer.focus, cx);
+        }
+        id
     }
 
     /// The terminals beside the session on screen.
@@ -503,6 +506,15 @@ impl Desk {
             .iter()
             .filter(|t| Some(t.session) == key)
             .collect()
+    }
+
+    /// The terminal of the session on screen that keys and drawer actions go to.
+    pub(crate) fn active_terminal(&self) -> Option<u64> {
+        let terms = self.session_terminals();
+        self.drawer
+            .on
+            .filter(|id| terms.iter().any(|t| t.id == *id))
+            .or_else(|| terms.last().map(|t| t.id))
     }
 
     /// Close a terminal, stopping what runs in it; with a command still
@@ -573,10 +585,8 @@ impl Desk {
         if n == 0 {
             return;
         }
-        let at = ids
-            .iter()
-            .position(|id| Some(*id) == self.drawer.on)
-            .unwrap_or(0);
+        let cur = self.active_terminal();
+        let at = ids.iter().position(|id| Some(*id) == cur).unwrap_or(0);
         self.drawer.on = Some(ids[if back { (at + n - 1) % n } else { (at + 1) % n }]);
         cx.notify();
     }
@@ -584,7 +594,9 @@ impl Desk {
     /// A key pressed in the drawer: sent to the terminal it is on, as a
     /// terminal sends it; ⌘V pastes. The window's own keys pass.
     pub(crate) fn terminal_key(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) {
-        let Some(id) = self.drawer.on else { return };
+        let Some(id) = self.active_terminal() else {
+            return;
+        };
         let Some(t) = self.drawer.terminals.iter_mut().find(|t| t.id == id) else {
             return;
         };
@@ -679,7 +691,9 @@ impl Desk {
     /// Clear the terminal keys go to: what it printed forgotten, its shell
     /// asked (⌃L) to draw its prompt again.
     pub fn clear_terminal(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.drawer.on else { return };
+        let Some(id) = self.active_terminal() else {
+            return;
+        };
         self.ask_terminal(id, |t| {
             t.clear();
             Some(t.send(vec![0x0c]))
@@ -716,9 +730,8 @@ impl Desk {
             } else {
                 script.command.clone()
             };
-            self.open_terminal_in(key, dir, Some(&command), cx);
-            let term = self.drawer.on;
-            self.ran(&script.name);
+            let term = self.open_terminal_in(key, dir, Some(&command), cx);
+            self.ran(term, &script.name);
             if let Some(s) = self.sessions.at_mut(key) {
                 s.setup.push(script.name);
                 if script.wait {
@@ -760,14 +773,13 @@ impl Desk {
         else {
             return;
         };
-        self.open_terminal(Some(&command), window, cx);
-        self.ran(name);
+        let id = self.open_terminal(Some(&command), window, cx);
+        self.ran(id, name);
     }
 
-    /// The terminal just opened runs the script `name`.
-    fn ran(&mut self, name: &str) {
-        let on = self.drawer.on;
-        if let Some(t) = self.drawer.terminals.iter_mut().find(|t| Some(t.id) == on) {
+    /// The terminal `id` just opened runs the script `name`.
+    fn ran(&mut self, id: Option<u64>, name: &str) {
+        if let Some(t) = self.drawer.terminals.iter_mut().find(|t| Some(t.id) == id) {
             t.script = Some(name.to_owned());
         }
     }
@@ -776,7 +788,7 @@ impl Desk {
     /// stopped, and those marked to run then run in each one's own
     /// worktree, the drawer left as it was.
     pub(crate) fn on_settle(&mut self, keys: &[u64], cx: &mut Context<Self>) {
-        let open = self.drawer.open;
+        let (open, on) = (self.drawer.open, self.drawer.on);
         for &key in keys {
             let Some(s) = self.sessions.at(key) else {
                 continue;
@@ -805,12 +817,12 @@ impl Desk {
             for script in scripts.iter().filter(|x| x.settle) {
                 if let Some(wt) = &worktree {
                     let command = format!("{}; exit", script.command);
-                    self.open_terminal_in(key, &wt.path, Some(&command), cx);
-                    self.ran(&script.name);
+                    let id = self.open_terminal_in(key, &wt.path, Some(&command), cx);
+                    self.ran(id, &script.name);
                 }
             }
         }
-        self.drawer.open = open;
+        (self.drawer.open, self.drawer.on) = (open, on);
     }
 
     /// Stop the scripts the session `key`'s first message waits for, put

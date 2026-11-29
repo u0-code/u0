@@ -37,15 +37,15 @@ pub struct Review {
     /// The line being commented on, and the field for it.
     pub commenting: Option<(String, u64)>,
     pub note: Entity<TextareaState>,
-    /// The guide to it: for which repository folder, pull request, and commit,
+    /// The guide to it: for which repository, pull request, and commit,
     /// and what the writer wrote (none while it writes).
-    pub guide: Option<(std::path::PathBuf, u64, String, Option<Written>)>,
+    pub guide: Option<(super::Place, u64, String, Option<Written>)>,
     /// Current stop index inside the parsed review guide.
     pub stop: usize,
     /// How it is to be merged, the project's way until another is chosen.
     pub method: MergeMethod,
-    /// Viewer reaction toggles `(pr_number, event_ix, emoji)` on timeline items.
-    pub local_reactions: BTreeSet<(u64, usize, String)>,
+    /// Viewer reaction toggles `(place, pr_number, event_ix, emoji)` on timeline items.
+    pub local_reactions: BTreeSet<(super::Place, u64, usize, String)>,
 }
 
 /// One structured stop parsed from a writer's Markdown review guide: its
@@ -286,7 +286,15 @@ impl Desk {
 
     /// Toggle the viewer's reaction `emoji` on timeline card `ix` of PR `n`.
     pub fn toggle_pr_reaction(&mut self, n: u64, ix: usize, emoji: String, cx: &mut Context<Self>) {
-        let key = (n, ix, emoji);
+        let Some(place) = self
+            .forge
+            .chosen_in
+            .clone()
+            .or_else(|| self.forge.folder.clone())
+        else {
+            return;
+        };
+        let key = (place, n, ix, emoji);
         if !self.forge.pr.local_reactions.remove(&key) {
             self.forge.pr.local_reactions.insert(key);
         }
@@ -295,44 +303,49 @@ impl Desk {
 
     /// Have the writer write a guide to the pull request read.
     pub fn write_guide(&mut self, cx: &mut Context<Self>) {
-        let (Some(Ok(d)), Some(p)) = (&self.forge.detail, self.forge.folder.clone()) else {
+        let (Some(Ok(d)), Some(p)) = (
+            &self.forge.detail,
+            self.forge
+                .chosen_in
+                .clone()
+                .or_else(|| self.forge.folder.clone()),
+        ) else {
             return;
         };
         let (n, head) = (d.item.number, d.head.clone());
-        self.forge.pr.guide = Some((p.folder.clone(), n, head.clone(), None));
-        self.ask_writer(
-            0,
-            Ask::Guide {
-                dir: p.folder,
-                n,
-                head,
-            },
-        );
+        let host = p.host;
+        let dir = p.folder.clone();
+        self.forge.pr.guide = Some((p, n, head.clone(), None));
+        self.ask_writer_on(Some(host), 0, Ask::Guide { dir, n, head });
         cx.notify();
     }
 
-    /// The guide cached for `d` in the current repository (`self.forge.folder`), if any.
+    /// The guide cached for `d` in the current repository, if any.
     pub(crate) fn guide_for<'a>(
         &'a self,
         d: &crate::github::Detail,
-    ) -> Option<&'a (std::path::PathBuf, u64, String, Option<Written>)> {
-        let dir = &self.forge.folder.as_ref()?.folder;
+    ) -> Option<&'a (super::Place, u64, String, Option<Written>)> {
+        let place = self
+            .forge
+            .chosen_in
+            .as_ref()
+            .or(self.forge.folder.as_ref())?;
         self.forge
             .pr
             .guide
             .as_ref()
-            .filter(|(g_dir, n, ..)| g_dir == dir && *n == d.item.number)
+            .filter(|(g_place, n, ..)| g_place == place && *n == d.item.number)
     }
 
     /// The guide written to the pull request `n` at `head`, or why not.
     pub(super) fn guide_written(
         &mut self,
-        dir: std::path::PathBuf,
+        place: super::Place,
         n: u64,
         head: String,
         text: Result<String, String>,
     ) {
-        self.forge.pr.guide = Some((dir, n, head, Some(text)));
+        self.forge.pr.guide = Some((place, n, head, Some(text)));
     }
 }
 

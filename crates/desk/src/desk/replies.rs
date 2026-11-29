@@ -376,7 +376,7 @@ impl Desk {
         self.waiting = keep_wait;
         for (_, agent, w) in dropped_wait {
             match w {
-                super::lists::Waiting::Write(key, ask) => self.abort_writer(key, ask, None),
+                super::lists::Waiting::Write(key, ask) => self.abort_writer(host, key, ask, None),
                 super::lists::Waiting::Delete(key) => {
                     if let Some(id) = self
                         .sessions
@@ -916,7 +916,9 @@ impl Desk {
                     cx.notify();
                 }
             }
-            Event::Written { key, ask, result } => self.written(key, ask, result, window, cx),
+            Event::Written { key, ask, result } => {
+                self.written(host, key, ask, result, window, cx);
+            }
             Event::LoggedOut { agent, result } => {
                 if let Some(slot) = self.slot_mut(host, &agent) {
                     match result {
@@ -1115,13 +1117,14 @@ impl Desk {
                         .into_iter()
                         .partition(|(h, a, _)| *h == host && a == agent);
                     self.waiting = wait;
-                    for (.., w) in now {
+                    for (h, _, w) in now {
                         if still_enabled {
-                            self.do_waiting(w);
+                            self.do_waiting(h, w);
                         } else {
                             match w {
                                 super::lists::Waiting::Write(key, ask) => {
                                     self.written(
+                                        h,
                                         key,
                                         ask,
                                         Err(crate::tr("No agent is on to write it").into()),
@@ -1181,10 +1184,10 @@ impl Desk {
                     .into_iter()
                     .partition(|(h, a, _)| *h == host && a == agent);
                 self.waiting = keep_wait;
-                for (.., w) in failed_wait {
+                for (h, _, w) in failed_wait {
                     match w {
                         super::lists::Waiting::Write(key, ask) => {
-                            self.written(key, ask, Err(f.message.clone()), window, cx);
+                            self.written(h, key, ask, Err(f.message.clone()), window, cx);
                         }
                         super::lists::Waiting::Delete(key) => {
                             if let Some(id) = self
