@@ -50,7 +50,7 @@ pub enum Ink {
 impl Ink {
     fn color(self) -> Hsla {
         match self {
-            Ink::Plain => theme::muted(),
+            Ink::Plain => u0ui::theme::color(u0ui::tokens::ColorRole::TextPrimary),
             Ink::Red => theme::coral(),
             Ink::Green => theme::code_argument(),
             Ink::Yellow => theme::code_number(),
@@ -312,7 +312,7 @@ pub fn printed_toggle(
         .font_family(faces.mono.clone())
         .text_size(px(MONO))
         .line_height(px(MONO_LINE))
-        .text_color(theme::muted());
+        .text_color(u0ui::theme::color(u0ui::tokens::ColorRole::TextPrimary));
     let mut left = 0;
     let collapsible = lines.len() > folded_at("") && lines.len() <= MOST;
     if all || lines.len() <= folded_at("") {
@@ -447,7 +447,7 @@ pub fn long_output_card(
             .font_family(faces.mono.clone())
             .text_size(px(MONO))
             .line_height(px(MONO_LINE))
-            .text_color(theme::muted())
+            .text_color(u0ui::theme::color(u0ui::tokens::ColorRole::TextPrimary))
             .child(styled(faces, slice))
     };
     div()

@@ -1348,10 +1348,15 @@ impl Desk {
                 text,
                 trouble: true,
             } => self.trouble_note(s, i, text, cx).into_any_element(),
-            Item::Note { text, .. } => ui::text(faces, text.clone())
+            Item::Note { text, .. } => div()
+                .font_family(faces.ui.clone())
                 .text_size(px(crate::style::LABEL))
                 .line_height(px(20.))
                 .text_color(theme::muted())
+                .child(gpui::base::SelectableText::new(
+                    SharedString::from(format!("{key}-note")),
+                    text.clone(),
+                ))
                 .into_any_element(),
             Item::Compacted {
                 before,

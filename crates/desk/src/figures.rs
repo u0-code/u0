@@ -158,11 +158,66 @@ fn mermaid(source: &str, colour: gpui::Rgba) -> Result<String, String> {
     };
     let svg =
         mermaid_rs_renderer::render_with_options(source, options).map_err(|e| e.to_string())?;
-    Ok(svg
-        .replace(r#"rx="6" ry="6""#, r#"rx="0" ry="0""#)
-        .replace(r#"rx="5" ry="5""#, r#"rx="0" ry="0""#)
-        .replace(r#"rx="3" ry="3""#, r#"rx="0" ry="0""#)
-        .replace(r#"rx="2" ry="2""#, r#"rx="0" ry="0""#))
+    Ok(strip_rect_rounding(&svg))
+}
+
+/// Carbon geometry (`0px` corner radius): flatten any `rx="..."` / `ry="..."`
+/// attributes emitted on `<rect ...>` elements by `mermaid-rs-renderer` while
+/// leaving circles, paths, and text untouched.
+fn strip_rect_rounding(svg: &str) -> String {
+    let mut out = String::with_capacity(svg.len());
+    let mut rest = svg;
+    while let Some(pos) = rest.find("<rect") {
+        let after_name = rest.as_bytes().get(pos + 5).copied();
+        let is_rect_tag = matches!(after_name, Some(b' ' | b'\t' | b'\n' | b'\r' | b'/' | b'>'));
+        if !is_rect_tag {
+            out.push_str(&rest[..pos + 5]);
+            rest = &rest[pos + 5..];
+            continue;
+        }
+        out.push_str(&rest[..pos]);
+        let from_tag = &rest[pos..];
+        let Some(end) = from_tag.find('>') else {
+            out.push_str(from_tag);
+            return out;
+        };
+        out.push_str(&zero_rect_radii(&from_tag[..=end]));
+        rest = &from_tag[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn zero_rect_radii(tag: &str) -> String {
+    let bytes = tag.as_bytes();
+    let mut out = String::with_capacity(tag.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let prev_boundary = i == 0 || bytes[i - 1].is_ascii_whitespace();
+        if prev_boundary
+            && i + 4 < bytes.len()
+            && bytes[i] == b'r'
+            && (bytes[i + 1] == b'x' || bytes[i + 1] == b'y')
+            && bytes[i + 2] == b'='
+            && (bytes[i + 3] == b'"' || bytes[i + 3] == b'\'')
+        {
+            let quote = bytes[i + 3];
+            if let Some(close_rel) = tag[i + 4..].find(char::from(quote)) {
+                out.push('r');
+                out.push(char::from(bytes[i + 1]));
+                out.push('=');
+                out.push(char::from(quote));
+                out.push('0');
+                out.push(char::from(quote));
+                i += 4 + close_rel + 1;
+                continue;
+            }
+        }
+        let ch = tag[i..].chars().next().unwrap_or('\0');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
 }
 
 /// A formula as an SVG (`20px` for display math, `PROSE` inline), its
@@ -433,5 +488,14 @@ mod tests {
         );
         assert_eq!(size(&svg(r#"width="40" height="30""#)), Some((40., 30.)));
         assert_eq!(size("<svg>"), None);
+    }
+
+    #[test]
+    fn mermaid_rectangles_have_every_corner_radius_flattened_to_zero() {
+        let raw = r#"<svg><rect x="0" y="0" rx="8" ry="8"/><rect rx='4.5' width="10"/><ellipse rx="12" ry="6"/><text>rx="9"</text></svg>"#;
+        assert_eq!(
+            strip_rect_rounding(raw),
+            r#"<svg><rect x="0" y="0" rx="0" ry="0"/><rect rx='0' width="10"/><ellipse rx="12" ry="6"/><text>rx="9"</text></svg>"#
+        );
     }
 }

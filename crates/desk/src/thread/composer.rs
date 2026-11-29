@@ -8,19 +8,20 @@
 
 use gpui::component::{
     Sizable as _,
-    input::{Enter, Escape, IndentInline, MoveDown, MoveUp, Textarea},
-    menu::PopupMenu,
+    input::{Enter, Escape, IndentInline, MoveDown, MoveUp, Textarea, TextareaState},
+    menu::{PopupMenu, PopupMenuItem},
     popover::Popover,
     progress::ProgressCircle,
-    speech::SpeechStatus,
+    speech::{SpeechError, SpeechEvent, SpeechStatus},
 };
 use gpui::{
-    AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, AppContext as _, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use u0ui::{
     components::{
+        badge::{Badge, BadgeSize, BadgeVariant},
         button::{Button as CarbonButton, ButtonSize, ButtonVariant},
         dialog::{Dialog, DialogSize},
         form::FieldSize,
@@ -82,7 +83,7 @@ impl Desk {
         let Some(s) = self.session().or(unbegun.as_ref()) else {
             return div();
         };
-        if let Some(shut) = self.shut(s, column, cx) {
+        if let Some(shut) = self.shut(faces, s, column, window, cx) {
             return shut;
         }
         let name = self.name_of(&s.meta.agent);
@@ -139,21 +140,21 @@ impl Desk {
             .children(self.children_asking(faces, s, column, cx))
             .children(banners)
             .children(offers)
-            .children(Self::planning_strip(faces, s, &short_name, column, cx))
-            .child(self.tc_stack(
-                faces,
-                s,
-                &short_name,
-                column,
-                focused,
-                has_offers,
-                suggested,
-                cx,
-            ));
+            .children(Self::planning_strip(faces, s, &short_name, column, cx));
         if docked {
             root = root.children(self.workspace_strip(faces, s, column, cx));
         }
-        root
+        root.child(self.tc_stack(
+            faces,
+            s,
+            &short_name,
+            column,
+            focused,
+            has_offers,
+            suggested,
+            window,
+            cx,
+        ))
     }
 
     #[allow(
@@ -169,6 +170,7 @@ impl Desk {
         focused: bool,
         has_offers: bool,
         suggested: Option<SharedString>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let ctx_strip = self.attached_row(cx);
@@ -335,16 +337,68 @@ impl Desk {
             .gap(px(8.))
             .children(working_indicator)
             .children(self.queued_list(s, agent_name, cx))
-            .children(self.dictation_row(cx))
+            .children(self.dictation_row(window, cx))
             .children(self.mention_chips(faces, s, cx))
             .child(box_el)
     }
 
-    /// `.tc-dict` (`VoiceInputPill`): Apple's on-device speech bar, or
-    /// the Writer tidying punctuation and names.
-    fn dictation_row(&self, cx: &mut Context<Self>) -> Option<VoiceInputPill> {
-        let d = self.dictation.as_ref()?;
+    /// `.tc-dict` (`VoiceInputPill`): Apple's on-device speech bar, the Writer
+    /// tidying punctuation and names, or `.tc-dict--failed` when recognition fails.
+    fn dictation_row(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<VoiceInputPill> {
         let speech = &self.speech.as_ref()?.state;
+        let err_state = window.use_keyed_state("dictation-error", cx, |_, _| None::<SharedString>);
+        let sub_state =
+            window.use_keyed_state("dictation-error-sub", cx, |_, _| None::<Subscription>);
+        if sub_state.read(cx).is_none() {
+            let err_target = err_state.clone();
+            let sub = cx.subscribe(speech, move |_, _, ev, cx| match ev {
+                SpeechEvent::Started => {
+                    err_target.update(cx, |slot, cx| {
+                        if slot.take().is_some() {
+                            cx.notify();
+                        }
+                    });
+                }
+                SpeechEvent::Error(why) => {
+                    let msg = match why {
+                        SpeechError::PermissionDenied => crate::tr(
+                            "Not heard — u0 may not use speech recognition. Allow Speech Recognition and Microphone in System Settings › Privacy & Security.",
+                        ),
+                        SpeechError::Unsupported => crate::tr(
+                            "Not heard — Language not on this Mac: add it in System Settings › Keyboard › Dictation.",
+                        ),
+                        other => crate::tr_with("Not heard — %{why}", &[("why", &other)]),
+                    };
+                    err_target.update(cx, |slot, cx| {
+                        *slot = Some(msg);
+                        cx.notify();
+                    });
+                }
+                _ => {}
+            });
+            sub_state.update(cx, |slot, _| *slot = Some(sub));
+        }
+
+        if self.dictation.is_none() {
+            let failed = err_state.read(cx).clone()?;
+            let dismiss_state = err_state;
+            return Some(
+                VoiceInputPill::new("dictation", VoiceState::Error)
+                    .error(failed)
+                    .texts(VoiceTexts {
+                        dismiss: crate::tr("Dismiss"),
+                        ..VoiceTexts::default()
+                    })
+                    .on_cancel(move |_, cx| {
+                        dismiss_state.update(cx, |slot, cx| {
+                            *slot = None;
+                            cx.notify();
+                        });
+                    }),
+            );
+        }
+
+        let d = self.dictation.as_ref()?;
         let listening = speech.read(cx).status() == SpeechStatus::Recording;
         let state = if d.cleaning.is_some() {
             VoiceState::Cleaning
@@ -358,6 +412,7 @@ impl Desk {
         } else {
             SharedString::from(d.heard.clone())
         };
+        let stop_label = SharedString::from(crate::keys::hint(cx, &crate::tr("Stop"), "dictate"));
         let (desk_stop, desk_cancel) = (cx.entity(), cx.entity());
         Some(
             VoiceInputPill::new("dictation", state)
@@ -366,7 +421,7 @@ impl Desk {
                     starting: crate::tr("Waiting for speech recognition…"),
                     cleaning: crate::tr("Tidying"),
                     discard: crate::tr("Cancel"),
-                    stop: crate::tr("Done"),
+                    stop: stop_label,
                     ..VoiceTexts::default()
                 })
                 .on_stop(move |_, cx| {
@@ -495,10 +550,15 @@ impl Desk {
                     this.send_typed(true, window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &EditQueued, window, cx| {
-                let last = this.session().map_or(0, |s| s.meta.queued.len());
-                if this.composer.input.read(cx).cursor() == 0 && last > 0 {
-                    this.unqueue(last - 1, window, cx);
+            .on_action(cx.listener(|this, _: &EditQueued, _, cx| {
+                let queued = this
+                    .session()
+                    .and_then(|s| s.meta.queued.last().cloned().map(|q| (s.key, q)));
+                if this.composer.input.read(cx).cursor() == 0
+                    && let Some((key, was)) = queued
+                {
+                    this.composer.editing_queued = Some((key, was));
+                    cx.notify();
                 } else {
                     cx.propagate();
                 }
@@ -568,25 +628,26 @@ impl Desk {
     }
 
     /// Read-only composer bar (`ReadOnlyComposerBar`) for removed-worktree,
-    /// remote read-only, archived, or subagent threads.
-    fn shut(&self, s: &Session, column: f32, cx: &mut Context<Self>) -> Option<Div> {
-        let mut caption = None;
+    /// archived, or subagent threads, and the Guest suggestion/read-only dock
+    /// (`Guest.dc.html` `.gv-pend` + Carbon `InputGroup`).
+    fn shut(
+        &self,
+        faces: &Faces,
+        s: &Session,
+        column: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        if let Some(m) = self
+            .machine(s.host)
+            .filter(|m| m.host != crate::hub::Host::HERE && m.scope == crate::access::Scope::Read)
+            .or_else(|| self.guest_machine())
+        {
+            return Some(self.guest_composer_dock(faces, s, &m.name.clone(), column, window, cx));
+        }
         let bar = if Desk::worktree_removed(s) {
             ReadOnlyComposerBar::new(s.meta.title.clone())
                 .status(crate::tr("Read only · its worktree was removed"))
-        } else if let Some(m) = self
-            .machine(s.host)
-            .filter(|m| m.host != crate::hub::Host::HERE && m.scope == crate::access::Scope::Read)
-        {
-            caption = Some(crate::tr_with(
-                "Read only: you watch the threads, diffs and files of %{host}'s projects, and change nothing. Permission cards, terminals and settings stay with %{host}.",
-                &[("host", &m.name)],
-            ));
-            ReadOnlyComposerBar::new(crate::tr_with(
-                "One at a time: write the next after %{host} answers.",
-                &[("host", &m.name)],
-            ))
-            .status(crate::tr("read only"))
         } else if s.meta.flags.archived {
             let key = s.key;
             let desk = cx.entity();
@@ -621,22 +682,291 @@ impl Desk {
             )
         };
         Some(
-            div().flex().flex_none().justify_center().pb(px(18.)).child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .w(px(column))
-                    .child(bar)
-                    .when_some(caption, |col, note| {
-                        col.child(
+            div()
+                .flex()
+                .flex_none()
+                .justify_center()
+                .pb(px(18.))
+                .child(div().flex().flex_col().gap(px(8.)).w(px(column)).child(bar)),
+        )
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "renders Guest.dc.html working row, .gv-pend suggestion card, InputGroup, and read-only caption"
+    )]
+    fn guest_composer_dock(
+        &self,
+        faces: &Faces,
+        s: &Session,
+        host_name: &str,
+        column: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let pending_state = window.use_keyed_state(
+            SharedString::from(format!("guest-suggest-pending-{}", s.key)),
+            cx,
+            |_, _| None::<(SharedString, SharedString)>,
+        );
+        let input_placeholder =
+            crate::tr_with("Suggest a message to %{host}…", &[("host", &host_name)]);
+        let guest_input = window
+            .use_keyed_state(
+                SharedString::from(format!("guest-suggest-input-{}", s.key)),
+                cx,
+                |w, cx| {
+                    cx.new(|cx| {
+                        TextareaState::new(w, cx)
+                            .auto_grow(1, 5)
+                            .placeholder(input_placeholder.clone())
+                    })
+                },
+            )
+            .read(cx)
+            .clone();
+        let obs_state = window.use_keyed_state(
+            SharedString::from(format!("guest-suggest-obs-{}", s.key)),
+            cx,
+            |_, _| false,
+        );
+        if !*obs_state.read(cx) {
+            obs_state.update(cx, |v, _| *v = true);
+            cx.observe(&guest_input, |_, _, cx| cx.notify()).detach();
+        }
+
+        let working = matches!(s.state, State::Working | State::Opening)
+            && s.waiting().is_none()
+            && s.eliciting().is_none();
+        let working_row = working.then(|| {
+            let secs = s.since.map_or(0, |t| t.elapsed().as_secs());
+            let (st, label) = active_work_label(s);
+            let mut ind = WorkingIndicator::new(
+                SharedString::from(format!("guest-working-{}", s.key)),
+                st,
+                secs,
+            );
+            if let Some(lbl) = label {
+                ind = ind.label(lbl);
+            }
+            ind
+        });
+
+        let pending = pending_state.read(cx).clone();
+        let pend_card = pending.as_ref().map(|(at_time, text)| {
+            let withdraw_state = pending_state.clone();
+            let restore_input = guest_input.clone();
+            let restore_text = text.to_string();
+            div()
+                .flex()
+                .w_full()
+                .bg(theme::role(ColorRole::Background))
+                .border_1()
+                .border_color(theme::role(ColorRole::BorderSubtle01))
+                .child(
+                    div()
+                        .w(px(3.))
+                        .flex_none()
+                        .self_stretch()
+                        .bg(theme::role(ColorRole::BorderStrong01)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .gap(px(8.))
+                        .py(px(12.))
+                        .pl(px(13.))
+                        .pr(px(4.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .type_style(TypeStyle::Label01)
+                                .text_color(theme::role(ColorRole::TextSecondary))
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme::role(ColorRole::TextPrimary))
+                                        .child(crate::tr("Your suggestion")),
+                                )
+                                .child(
+                                    Badge::new(crate::tr("Later"))
+                                        .size(BadgeSize::Sm)
+                                        .variant(BadgeVariant::Gray),
+                                )
+                                .child(crate::tr_with(
+                                    "%{time} · waiting for %{host} to take it on that Mac",
+                                    &[("time", at_time), ("host", &host_name)],
+                                ))
+                                .child(div().flex_1())
+                                .child(
+                                    CarbonButton::new("guest-withdraw", crate::tr("Withdraw"))
+                                        .variant(ButtonVariant::Ghost)
+                                        .size(ButtonSize::Sm)
+                                        .on_click(move |_, w, cx| {
+                                            withdraw_state.update(cx, |slot, cx| {
+                                                *slot = None;
+                                                cx.notify();
+                                            });
+                                            restore_input.update(cx, |inp, cx| {
+                                                inp.set_value(restore_text.clone(), w, cx);
+                                            });
+                                        }),
+                                ),
+                        )
+                        .child(
+                            ui::text(faces, text.clone())
+                                .text_size(px(14.))
+                                .line_height(px(20.))
+                                .text_color(theme::role(ColorRole::TextPrimary)),
+                        ),
+                )
+        });
+
+        let has_pending = pending.is_some();
+        let input_group = if has_pending {
+            div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .bg(theme::role(ColorRole::Field01))
+                .border_1()
+                .border_color(theme::role(ColorRole::BorderSubtle01))
+                .child(
+                    div()
+                        .min_h(px(64.))
+                        .px(px(16.))
+                        .py(px(12.))
+                        .text_size(px(14.))
+                        .line_height(px(20.))
+                        .text_color(theme::role(ColorRole::TextDisabled))
+                        .child(crate::tr_with(
+                            "One suggestion at a time. You can write the next one after %{host} answers.",
+                            &[("host", &host_name)],
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .min_h(px(40.))
+                        .px(px(8.))
+                        .border_t_1()
+                        .border_color(theme::role(ColorRole::BorderSubtle01))
+                        .child(
+                            CarbonButton::new("guest-attach", crate::tr("Attach"))
+                                .variant(ButtonVariant::Ghost)
+                                .size(ButtonSize::Sm)
+                                .icon(CarbonIcon::Add)
+                                .disabled(true),
+                        )
+                        .child(
+                            div()
+                                .type_style(TypeStyle::Label01)
+                                .text_color(theme::role(ColorRole::TextDisabled))
+                                .child(crate::tr("Up to 4 files · 10 MB")),
+                        )
+                        .child(div().flex_1())
+                        .child(
+                            CarbonButton::new("guest-send-disabled", crate::tr("Send"))
+                                .variant(ButtonVariant::Ghost)
+                                .size(ButtonSize::Sm)
+                                .disabled(true),
+                        ),
+                )
+        } else {
+            let typed_val = guest_input.read(cx).value().trim().to_string();
+            let send_disabled = typed_val.is_empty();
+            let send_state = pending_state;
+            let clear_input = guest_input.clone();
+            let twelve = self.settings.twelve;
+            div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .bg(theme::role(ColorRole::Field01))
+                .border_1()
+                .border_color(theme::role(ColorRole::BorderSubtle01))
+                .child(
+                    div().min_h(px(64.)).px(px(16.)).py(px(12.)).child(
+                        u0ui::components::textarea::Textarea::new(
+                            "guest-suggest-box",
+                            &guest_input,
+                        )
+                        .layer(LayerLevel::One),
+                    ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .min_h(px(40.))
+                        .px(px(8.))
+                        .border_t_1()
+                        .border_color(theme::role(ColorRole::BorderSubtle01))
+                        .child(
+                            CarbonButton::new("guest-attach", crate::tr("Attach"))
+                                .variant(ButtonVariant::Ghost)
+                                .size(ButtonSize::Sm)
+                                .icon(CarbonIcon::Add)
+                                .disabled(true),
+                        )
+                        .child(
                             div()
                                 .type_style(TypeStyle::Label01)
                                 .text_color(theme::role(ColorRole::TextHelper))
-                                .child(note),
+                                .child(crate::tr("Up to 4 files · 10 MB")),
                         )
-                    }),
-            ),
+                        .child(div().flex_1())
+                        .child(
+                            CarbonButton::new("guest-send", crate::tr("Send"))
+                                .variant(ButtonVariant::Primary)
+                                .size(ButtonSize::Sm)
+                                .disabled(send_disabled)
+                                .on_click(move |_, w, cx| {
+                                    let msg = clear_input.read(cx).value().trim().to_string();
+                                    if msg.is_empty() {
+                                        return;
+                                    }
+                                    let stamp = SharedString::from(crate::when::clock(
+                                        std::time::SystemTime::now(),
+                                        twelve,
+                                    ));
+                                    send_state.update(cx, |slot, cx| {
+                                        *slot = Some((stamp, SharedString::from(msg)));
+                                        cx.notify();
+                                    });
+                                    clear_input.update(cx, |inp, cx| inp.set_value("", w, cx));
+                                }),
+                        ),
+                )
+        };
+
+        let caption = crate::tr_with(
+            "Read only: you watch the threads, diffs and files of %{host}'s projects, and change nothing. Permission cards, terminals and settings stay with %{host}.",
+            &[("host", &host_name)],
+        );
+        div().flex().flex_none().justify_center().pb(px(16.)).child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .w(px(column))
+                .children(working_row)
+                .children(pend_card)
+                .child(input_group)
+                .child(
+                    div()
+                        .type_style(TypeStyle::Label01)
+                        .text_color(theme::role(ColorRole::TextHelper))
+                        .child(caption),
+                ),
         )
     }
 
@@ -732,11 +1062,9 @@ impl Desk {
                 )
                 .into_any_element();
         }
-        // Editing a queued message: Return saves it back in its place.
         // A new thread run on several agents: one button says how many.
-        let special = if self.composer.editing_queued.is_some() && !empty {
-            Some(("save-queued", crate::tr("Save to queue")))
-        } else if s.is_draft() && !self.composer.draft.also_run.is_empty() && !empty && !over {
+        let special = if s.is_draft() && !self.composer.draft.also_run.is_empty() && !empty && !over
+        {
             let total = self.composer.draft.also_run.len() + 1;
             Some((
                 "run-many",
@@ -814,7 +1142,7 @@ impl Desk {
             .into_any_element()
     }
 
-    /// Stashed prompts (`⌘S`) and scheduled prompts (`Say it later`) under
+    /// Stashed prompts (`⌘S`) and scheduled prompts (`Say it later`) above
     /// the docked composer when any apply.
     fn workspace_strip(
         &self,
@@ -828,7 +1156,7 @@ impl Desk {
             .items_center()
             .gap(px(2.))
             .w(px(column))
-            .mt(px(6.));
+            .mb(px(6.));
         let mut any = false;
         if !self.composer.stashed.is_empty() {
             row = row.child(self.stash_menu(faces, cx));
@@ -848,11 +1176,7 @@ impl Desk {
             .size(ButtonSize::Sm)
             .icon(CarbonIcon::Add)
             .icon_only(true);
-        let able = s.state == State::Draft
-            && self
-                .slot(s.host, &s.meta.agent)
-                .and_then(crate::hub::Slot::caps)
-                .is_some_and(|k| k.session_capabilities.additional_directories.is_some());
+        let able = s.host == crate::hub::Host::HERE;
         let desk = cx.entity();
         let anchor = if self.is_new_thread_page() {
             gpui::Anchor::TopLeft
@@ -904,18 +1228,28 @@ impl Desk {
                                 window,
                                 cx,
                                 move |mut sub, _, _| {
+                                    sub = sub.item(PopupMenuItem::label(crate::tr(
+                                        "A capture of a window, attached as a picture",
+                                    )));
                                     for w in wins.iter().take(12) {
                                         let id = w.id;
-                                        let label = if w.title.trim().is_empty() {
+                                        let title = if w.title.trim().is_empty() {
                                             w.app.clone()
                                         } else {
-                                            format!("{} — {}", ui::fit(&w.title, 36), w.app)
+                                            ui::fit(&w.title, 36)
                                         };
-                                        sub = sub.item(Self::menu_item(
-                                            &sub_desk,
-                                            label,
-                                            move |this, _, cx| this.capture(Some(id), cx),
-                                        ));
+                                        let app_name = w.app.clone();
+                                        let click_desk = sub_desk.clone();
+                                        sub = sub.item(
+                                            PopupMenuItem::element(move |_, _| {
+                                                window_preview_row(&title, &app_name)
+                                            })
+                                            .on_click(move |_, _, cx| {
+                                                click_desk.update(cx, |this, cx| {
+                                                    this.capture(Some(id), cx);
+                                                });
+                                            }),
+                                        );
                                     }
                                     sub.separator().item(Self::menu_item(
                                         &sub_desk,
@@ -926,16 +1260,15 @@ impl Desk {
                             );
                         }
                         menu.when(able, |m| {
-                            m.item(row("folder", "Add folder", |this, _, cx| {
-                                this.add_folder(cx);
+                            m.item(row("folder", "Add folder", |this, window, cx| {
+                                this.attach_folders(window, cx);
                             }))
                         })
-                        .min_w(px(230.))
+                        .min_w(px(240.))
                     })
                 }),
             anchor,
         )
-        .offset(px(10.))
     }
 
     /// Notices above the composer (`ComposerBannerStack` + `ComposerBanner`).
@@ -1741,8 +2074,8 @@ impl Desk {
 
     /// What waits its turn while the agent works (the board's `.tc-later`,
     /// u0ui's `QueuedRunsControl`): each said in order as the turn ends,
-    /// moved earlier, said now (the turn stopped for it), edited in the
-    /// composer, or removed unsent.
+    /// moved earlier, said now (the turn stopped for it), edited inline in its
+    /// row (`.tc-later-row--edit`), or removed unsent.
     fn queued_list(
         &self,
         s: &Session,
@@ -1772,7 +2105,15 @@ impl Desk {
         let items = (s.meta.queued.iter().enumerate())
             .map(|(n, text)| QueuedRun::new(text.clone()).editing(edited == Some(n)))
             .collect();
-        let (earlier, now, edit, remove) = (cx.entity(), cx.entity(), cx.entity(), cx.entity());
+        let snapshot = s.meta.queued.clone();
+        let key = s.key;
+        let (earlier, now, save_desk, cancel_desk, remove) = (
+            cx.entity(),
+            cx.entity(),
+            cx.entity(),
+            cx.entity(),
+            cx.entity(),
+        );
         Some(
             QueuedRunsControl::new("composer-later", items)
                 .icon(CarbonIcon::Time)
@@ -1782,7 +2123,10 @@ impl Desk {
                 .single_line(true)
                 .bordered(true)
                 .texts(QueuedRunsTexts {
-                    editing: crate::tr("Editing in the composer"),
+                    editing: crate::tr("Editing"),
+                    editing_aria: crate::tr("The waiting message, being edited"),
+                    cancel: crate::tr("Cancel"),
+                    save: crate::tr("Save"),
                     send_now: crate::tr("Send now"),
                     edit: crate::tr("Edit"),
                     remove: crate::tr("Remove"),
@@ -1793,8 +2137,22 @@ impl Desk {
                     earlier.update(cx, |this, cx| this.queue_earlier(n, cx));
                 })
                 .on_send_now(move |n, _, cx| now.update(cx, |this, cx| this.steer(n, cx)))
-                .on_edit(move |n, window, cx| {
-                    edit.update(cx, |this, cx| this.unqueue(n, window, cx));
+                .on_save_edit(move |n, val, _, cx| {
+                    if let Some(was) = snapshot.get(n).cloned() {
+                        save_desk.update(cx, |this, cx| {
+                            let trimmed = val.trim();
+                            if !trimmed.is_empty() {
+                                this.save_queued(key, &was, trimmed, cx);
+                            }
+                            this.composer.editing_queued = None;
+                        });
+                    }
+                })
+                .on_cancel_edit(move |_, _, cx| {
+                    cancel_desk.update(cx, |this, cx| {
+                        this.drop_queue_edit(cx);
+                        cx.notify();
+                    });
                 })
                 .on_remove(move |n, _, cx| remove.update(cx, |this, cx| this.remove_queued(n, cx)))
                 .into_any_element(),
@@ -1894,6 +2252,59 @@ fn tc_pill(
             )
         })
         .into_any_element()
+}
+
+/// `.cmb-win` miniature `40×26` Carbon window preview frame alongside the
+/// window title and owning app name (`ComposerMore.dc.html`).
+fn window_preview_row(title: &str, app: &str) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .py(px(2.))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .w(px(40.))
+                .h(px(26.))
+                .bg(theme::role(ColorRole::LayerAccent01))
+                .border_1()
+                .border_color(theme::role(ColorRole::BorderSubtle01))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(2.))
+                        .px(px(3.))
+                        .h(px(6.))
+                        .border_b_1()
+                        .border_color(theme::role(ColorRole::BorderSubtle01))
+                        .child(div().size(px(2.)).bg(theme::role(ColorRole::IconSecondary)))
+                        .child(div().size(px(2.)).bg(theme::role(ColorRole::IconSecondary))),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .min_w(px(0.))
+                .child(
+                    div()
+                        .truncate()
+                        .type_style(TypeStyle::BodyCompact01)
+                        .text_color(theme::role(ColorRole::TextPrimary))
+                        .child(title.to_owned()),
+                )
+                .child(
+                    div()
+                        .truncate()
+                        .type_style(TypeStyle::Label01)
+                        .text_color(theme::role(ColorRole::TextSecondary))
+                        .child(app.to_owned()),
+                ),
+        )
 }
 
 /// A menu of the composer, opened upward from its mark at `corner` over

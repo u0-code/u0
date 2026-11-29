@@ -65,6 +65,7 @@ struct Model {
     /// What its agent says of it.
     about: Option<String>,
     current: bool,
+    default: bool,
     gone: bool,
 }
 
@@ -186,15 +187,28 @@ impl Desk {
         let Some((current, choices)) = select_choices(&option.kind) else {
             return Vec::new();
         };
+        let default_value = (self.slot(s.host, agent).and_then(|x| x.probe.as_ref()))
+            .and_then(|p| {
+                p.options
+                    .iter()
+                    .find(|o| o.category == Some(Category::Model))
+            })
+            .and_then(|o| select_choices(&o.kind))
+            .map(|(def, _)| def)
+            .or_else(|| choices.first().map(|(v, _, _)| v.clone()));
         let config = option.id.0.to_string();
-        let model = |value: String, name: String, current: bool, gone: bool| Model {
-            agent: agent.to_owned(),
-            config: config.clone(),
-            about: about_of(&option.kind, &value),
-            value,
-            name,
-            current,
-            gone,
+        let model = |value: String, name: String, current: bool, gone: bool| {
+            let default = !gone && default_value.as_deref() == Some(value.as_str());
+            Model {
+                agent: agent.to_owned(),
+                config: config.clone(),
+                about: about_of(&option.kind, &value),
+                value,
+                name,
+                current,
+                default,
+                gone,
+            }
         };
         let mut models: Vec<Model> = choices
             .into_iter()
@@ -324,6 +338,8 @@ impl Desk {
                 }
                 if m.gone {
                     row = row.badge(crate::tr("Unavailable"));
+                } else if m.default {
+                    row = row.badge(crate::tr("Default"));
                 }
                 if draft && !m.current {
                     row = row.also(also_on);

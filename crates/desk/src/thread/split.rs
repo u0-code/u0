@@ -399,7 +399,7 @@ impl Desk {
                     .child(self.split_pane_header(faces, cur, true, first_inset, cx))
                     .child(self.thread(faces, col, window, cx))
                     .child(self.composer(faces, col, window, cx))
-                    .children(self.drawer(faces, cell, cx)),
+                    .children(self.drawer(faces, cell, window, cx)),
             );
         }
         let half = ((pane_width - 1.) / 2.).max(240.);
@@ -421,7 +421,7 @@ impl Desk {
             .child(self.split_pane_header(faces, cur, true, focused_inset, cx))
             .child(self.thread(faces, col, window, cx))
             .child(self.composer(faces, col, window, cx))
-            .children(self.drawer(faces, cell, cx));
+            .children(self.drawer(faces, cell, window, cx));
         let other_pane = self
             .split_other_pane(faces, other, other_inset, half, cx)
             .when(sp.other_left, |d| {
@@ -517,24 +517,107 @@ impl Desk {
                     div()
                         .flex()
                         .flex_col()
+                        .flex_1()
+                        .min_h(px(0.))
+                        .overflow_hidden()
                         .items_center()
-                        .gap(px(12.))
-                        .pt(px(14.))
+                        .gap(px(10.))
+                        .pt(px(12.))
+                        .pb(px(12.))
                         .child(status_mark)
                         .child(ui::mark(
                             crate::fonts::faces(cx),
                             &self.mark_of(&other.meta.agent),
                             16.,
                         ))
-                        .child(ProjectMonogram::new(project).size(IdentitySize::Xs)),
+                        .child(ProjectMonogram::new(project.clone()).size(IdentitySize::Xs))
+                        .child(vertical_rail_text(
+                            other.shown_title(),
+                            18,
+                            11.,
+                            theme::role(ColorRole::TextPrimary),
+                        ))
+                        .child(
+                            div()
+                                .w(px(16.))
+                                .h(px(1.))
+                                .flex_none()
+                                .bg(theme::role(ColorRole::BorderSubtle01)),
+                        )
+                        .child(vertical_rail_text(
+                            &format!("{project} · {st_word}"),
+                            12,
+                            10.,
+                            theme::role(ColorRole::TextHelper),
+                        )),
                 ),
         )
     }
 }
 
+fn vertical_rail_text(text: &str, max_chars: usize, size: f32, ink: gpui::Hsla) -> Div {
+    let mut col = div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .text_size(px(size))
+        .line_height(px(size + 2.))
+        .text_color(ink);
+    for slot in rail_glyphs(text, max_chars) {
+        col = match slot {
+            Some(ch) => col.child(SharedString::from(ch.to_string())),
+            None => col.child(div().h(px(5.)).flex_none()),
+        };
+    }
+    col
+}
+
+fn rail_glyphs(text: &str, max_chars: usize) -> Vec<Option<char>> {
+    let mut out = Vec::new();
+    let mut prev_space = true;
+    for ch in text.trim().chars() {
+        if ch.is_whitespace() {
+            if !prev_space {
+                out.push(None);
+                prev_space = true;
+            }
+            continue;
+        }
+        prev_space = false;
+        if out.len() >= max_chars {
+            if out.last() == Some(&None) {
+                out.pop();
+            }
+            out.push(Some('…'));
+            break;
+        }
+        out.push(Some(ch));
+    }
+    if out.last() == Some(&None) {
+        out.pop();
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
-    use super::Split;
+    use super::{Split, rail_glyphs};
+
+    #[test]
+    fn rail_glyphs_compact_whitespace_and_append_ellipsis_at_cap() {
+        assert_eq!(
+            rail_glyphs("Rate  limiter", 6),
+            vec![
+                Some('R'),
+                Some('a'),
+                Some('t'),
+                Some('e'),
+                None,
+                Some('l'),
+                Some('…')
+            ]
+        );
+    }
 
     #[test]
     fn focusing_the_other_pane_twice_puts_both_back() {

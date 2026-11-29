@@ -2416,7 +2416,7 @@ impl Render for Desk {
                                 .children(self.guest_thread_header(&faces, column))
                                 .child(self.thread(&faces, column, window, cx))
                                 .child(self.composer(&faces, column, window, cx))
-                                .children(self.drawer(&faces, cell, cx))
+                                .children(self.drawer(&faces, cell, window, cx))
                         }
                         Page::Forge(_) => middle.child(self.forge_page(&faces, cx)),
                         Page::Workflows => middle.child(self.workflows_page(window, cx)),

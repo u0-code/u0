@@ -963,7 +963,7 @@ impl TermSize {
     pub fn points(self) -> (f32, f32) {
         match self {
             Self::Small => (11.5, 17.),
-            Self::Medium => (12.5, 19.),
+            Self::Medium => (12., 16.),
             Self::Large => (14., 21.),
         }
     }

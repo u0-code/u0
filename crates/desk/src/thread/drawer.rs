@@ -5,16 +5,19 @@
 //! to open; and what a terminal shows, handed to the agent.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::component::{
+    InteractiveElementExt as _,
     input::InputState,
     menu::{ContextMenuExt as _, PopupMenuItem},
+    resizable::{HandleEdge, resize_handle},
     separator::Separator,
 };
 use gpui::{
-    Context, Div, Entity, FontWeight, InteractiveElement as _, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ScrollEvent, SharedString, StyledText, TextRun, Window, div,
-    prelude::*, px,
+    Animation, AnimationExt as _, Context, Div, Entity, FontWeight, InteractiveElement as _,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ScrollEvent, SharedString,
+    StyledText, TextRun, Window, div, prelude::*, px,
 };
 use u0ui::{
     components::{
@@ -42,13 +45,24 @@ use crate::{
 
 /// How tall the drawer stands (`TerminalBrowser` board: compact 200px bottom drawer).
 pub const HEIGHT: f32 = 200.;
+/// Minimum and ceiling guard for the dragged bottom drawer.
+const MIN_HEIGHT: f32 = 140.;
 /// How many terminals stand side by side at most.
 pub const SIDE_BY_SIDE: usize = 4;
-/// Height of `TerminalDrawer`'s tab bar (`rem(32.)`).
-const BAR: f32 = 32.;
 /// The room around a terminal's text: beside and above (`.t3-term-view { padding: 12px 24px }`).
 const PAD: f32 = 24.;
 const TOP: f32 = 12.;
+/// `530ms` on + `530ms` off cursor blink period (`1060ms` full cycle).
+const CURSOR_BLINK: Duration = Duration::from_millis(1060);
+
+#[derive(Clone)]
+struct DrawerEdge(Entity<f32>);
+
+impl gpui::Render for DrawerEdge {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        gpui::Empty
+    }
+}
 
 /// A terminal's grid: the size its text is set in, a line's height, a
 /// cell's width in the desk's mono face.
@@ -84,13 +98,48 @@ fn fits(width: f32, height: f32, Grid { line, cell, .. }: Grid) -> (u16, u16) {
 impl Desk {
     /// The drawer, under the thread when the column does not show your
     /// terminals; `grid` is a terminal's grid.
-    pub(crate) fn drawer(&self, faces: &Faces, grid: Grid, cx: &mut Context<Self>) -> Option<Div> {
+    pub(crate) fn drawer(
+        &self,
+        faces: &Faces,
+        grid: Grid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         (self.drawer.open && !self.terminals_beside()).then(|| {
+            let height_state = window.use_keyed_state("terminal-drawer-height", cx, |_, _| HEIGHT);
+            let height = *height_state.read(cx);
+            let reset_state = height_state.clone();
             self.terminal_view(faces, grid, cx)
+                .relative()
                 .flex_none()
-                .h(px(HEIGHT))
+                .h(px(height))
                 .border_t_1()
                 .border_color(theme::role(ColorRole::BorderSubtle01))
+                .on_drag_move(|e: &gpui::DragMoveEvent<DrawerEdge>, window, cx| {
+                    let max_h = (f32::from(window.viewport_size().height) - 160.).max(HEIGHT);
+                    let next =
+                        f32::from(e.bounds.bottom() - e.event.position.y).clamp(MIN_HEIGHT, max_h);
+                    let state = e.drag(cx).0.clone();
+                    state.update(cx, |h, cx| {
+                        if (*h - next).abs() >= 0.5 {
+                            *h = next;
+                            cx.notify();
+                        }
+                    });
+                })
+                .child(
+                    resize_handle::<DrawerEdge, DrawerEdge>("drawer-edge", gpui::Axis::Vertical)
+                        .inside(HandleEdge::Leading)
+                        .on_drag(DrawerEdge(height_state), |edge, _, _, cx| {
+                            cx.new(|_| edge.clone())
+                        })
+                        .on_double_click(move |_, _, cx| {
+                            reset_state.update(cx, |h, cx| {
+                                *h = HEIGHT;
+                                cx.notify();
+                            });
+                        }),
+                )
         })
     }
 
@@ -473,16 +522,22 @@ impl Desk {
             ));
         } else if let Some(c) = cursor.filter(|_| focused) {
             let (x, y) = at(c);
-            screen = screen.child(
-                div()
-                    .absolute()
-                    .left(px(x))
-                    .top(px(y))
-                    .w(px(cell))
-                    .h(px(line))
-                    .bg(theme::role(ColorRole::TerminalCursor))
-                    .opacity(0.75),
-            );
+            let cursor_box = div()
+                .absolute()
+                .left(px(x))
+                .top(px(y))
+                .w(px(cell))
+                .h(px(line))
+                .bg(theme::role(ColorRole::TerminalCursor));
+            if u0ui::motion::reduced_motion(cx) {
+                screen = screen.child(cursor_box.opacity(0.75));
+            } else {
+                screen = screen.child(cursor_box.with_animation(
+                    SharedString::from(format!("term-cursor-{id}")),
+                    Animation::new(CURSOR_BLINK).repeat(),
+                    |el, t| el.opacity(if t < 0.5 { 0.75 } else { 0. }),
+                ));
+            }
         }
         let (desk, size) = (cx.entity().downgrade(), t.size());
         let owner = cx.entity();
@@ -493,9 +548,10 @@ impl Desk {
             .session()
             .map(|s| s.scripts.iter().map(|x| x.name.clone()).collect())
             .unwrap_or_default();
+        let room = (f32::from(size.0) * line).max(line * 2.);
         let pop = t
             .chosen()
-            .map(|chosen| self.chosen_pop(faces, id, at, chosen, cols, cell, cx));
+            .map(|chosen| self.chosen_pop(faces, id, at, chosen, cols, cell, room, cx));
 
         let measure = gpui::canvas(
             move |bounds, _, cx| {
@@ -661,6 +717,10 @@ impl Desk {
 
     /// Over the cells chosen, under the last of them (over the first when
     /// there is no room below): what can be done with them.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "positions the terminal selection action bar from cell geometry and pane room"
+    )]
     fn chosen_pop(
         &self,
         faces: &Faces,
@@ -669,11 +729,11 @@ impl Desk {
         ((r0, c0), (r1, _)): ((u16, u16), (u16, u16)),
         cols: u16,
         cell: f32,
+        room: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         const WIDE: f32 = 290.;
         const HIGH: f32 = 34.;
-        let room = HEIGHT - BAR - 2. * TOP;
         let (x, below) = at((r1 + 1, c0));
         let y = if below + 4. + HIGH <= room {
             below + 4.

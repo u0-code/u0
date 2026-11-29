@@ -71,10 +71,22 @@ pub fn render_highlighted(
     let code_block = StyleRefinement::default().pt(px(30.));
     // A table fits the column: gpui-kit keeps its narrow columns (a
     // number, a name) whole and wraps its widest, and scrolls sideways only
-    // past what wrapping can give. Cells kept on one line scrolled at once,
-    // with no scrollbar to say so, and the last column was out of reach.
-    let mut table = StyleRefinement::default();
+    // past what wrapping can give. Carbon tables use 1px BorderSubtle01
+    // horizontal row dividers and a LayerAccent01 header without vertical
+    // grid boxes.
+    let mut table = StyleRefinement::default()
+        .border_l_0()
+        .border_r_0()
+        .border_t_0()
+        .border_b_1()
+        .border_color(theme::role(theme::ColorRole::BorderSubtle01))
+        .rounded(px(0.));
     table.overflow.x = Some(Overflow::Scroll);
+    let table_head = StyleRefinement::default()
+        .bg(theme::role(theme::ColorRole::LayerAccent01))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .border_b_1()
+        .border_color(theme::role(theme::ColorRole::BorderSubtle01));
     let table_cell = StyleRefinement::default().border_color(gpui::transparent_black());
     let style = TextViewStyle::default()
         .heading_font_size(|level, _| {
@@ -86,6 +98,7 @@ pub fn render_highlighted(
         })
         .code_block(code_block)
         .table(table)
+        .table_head(table_head)
         .table_cell(table_cell);
     let came = came(text);
     let view_id = match came {

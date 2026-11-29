@@ -642,25 +642,6 @@ impl Desk {
         cx.notify();
     }
 
-    /// Edit the queued message `n` in place in the composer. It is held
-    /// by what it says, not where it is, as the queue moves meanwhile.
-    pub fn unqueue(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(key) = self.current else { return };
-        let Some(s) = self.sessions.at(key) else {
-            return;
-        };
-        let Some(text) = s.meta.queued.get(n).cloned() else {
-            return;
-        };
-        self.put_line(&text, window, cx);
-        self.composer.editing_queued = Some((key, text));
-        window.focus(
-            &gpui::Focusable::focus_handle(self.composer.input.read(cx), cx),
-            cx,
-        );
-        cx.notify();
-    }
-
     /// Put `text` in place of the queued message that read `was` in the
     /// session `key`, wherever it is now. Whether it was still there: it
     /// may have been said, or removed, meanwhile.

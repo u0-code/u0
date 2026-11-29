@@ -1051,6 +1051,41 @@ impl Desk {
         }
     }
 
+    /// Add folder(s) from `+ › Add folder`: on a draft whose agent supports
+    /// `additional_directories`, adds them as extra working directories; on an
+    /// active thread (or an agent without `additional_directories`), names each
+    /// chosen folder as an `@`-mention.
+    pub(crate) fn attach_folders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.popup = crate::desk::Popup::Closed;
+        let can_additional = self.session().is_some_and(|s| {
+            s.host == crate::hub::Host::HERE
+                && s.state == crate::session::State::Draft
+                && self
+                    .slot(s.host, &s.meta.agent)
+                    .and_then(crate::hub::Slot::caps)
+                    .is_some_and(|k| k.session_capabilities.additional_directories.is_some())
+        });
+        if can_additional {
+            self.add_folder(cx);
+            return;
+        }
+        let answer = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: true,
+            prompt: Some(crate::tr("Add folder")),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = answer.await {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.drop_files(&paths, window, cx);
+                });
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
     /// Capture window `id` (or let you choose one interactively when `None`)
     /// to go with what you write.
     pub fn capture(&mut self, id: Option<u32>, cx: &mut Context<Self>) {
