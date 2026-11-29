@@ -853,14 +853,7 @@ impl Desk {
             })
             .on_mode_change(move |mode, _, cx| {
                 desk_mode.update(cx, |this, cx| {
-                    let on = mode == WorkspaceMode::Worktree;
-                    if this.current.is_some() {
-                        this.set_worktree(on, cx);
-                    } else {
-                        this.settings.worktree = on;
-                        this.save_settings();
-                        cx.notify();
-                    }
+                    this.set_worktree(mode == WorkspaceMode::Worktree, cx);
                 });
             })
             .on_branch(move |picked, _, cx| {

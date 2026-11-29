@@ -755,7 +755,9 @@ impl Desk {
             self.files.insert(folder.clone(), Vec::new());
             self.list_files(&folder);
         }
-        if !self.prs.contains_key(&project) {
+        if (!self.is_read_only_host(project.host) || self.settings_on(project.host).pr_sharing)
+            && !self.prs.contains_key(&project)
+        {
             self.prs.insert(project.clone(), Vec::new());
             let call = crate::proto::Call::ListPrs {
                 folder: project.folder,

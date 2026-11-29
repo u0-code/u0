@@ -268,22 +268,35 @@ impl Desk {
                 m.lost_since = None;
                 m.home = welcome.home;
                 m.version = Some(welcome.version);
-                m.scope = welcome.scope;
+                let scope = welcome.scope;
+                m.scope = scope;
                 m.guest_label = welcome.label;
                 m.guest_until = welcome.until;
-                if welcome.resumed {
-                    if matches!(was, hub::Up::Lost(_)) {
-                        self.done(crate::tr_with("%{name} is back", &[("name", &name)]), None);
-                    }
-                    return;
-                }
+                let resumed = welcome.resumed;
                 // This Mac's settings are read from its home, which its
                 // service shares.
-                if host != Host::HERE {
+                if !resumed && host != Host::HERE {
                     (m.settings, m.refused) = match welcome.settings {
                         Ok(s) => (*s, None),
                         Err(why) => (crate::settings::Settings::default(), Some(why)),
                     };
+                }
+                if host != Host::HERE
+                    && scope == crate::access::Scope::Read
+                    && self.pages.on == host
+                {
+                    self.pages.on = Host::HERE;
+                    self.pages.project = None;
+                    self.pages.scope = None;
+                    self.pages.agent = None;
+                    self.flows.list.clear();
+                    self.flows.runs = Ok(Vec::new());
+                }
+                if resumed {
+                    if matches!(was, hub::Up::Lost(_)) {
+                        self.done(crate::tr_with("%{name} is back", &[("name", &name)]), None);
+                    }
+                    return;
                 }
                 self.afresh(host);
             }
@@ -458,7 +471,9 @@ impl Desk {
                 // It has a remote now: should it lose it, publishing it is
                 // offered again.
                 let project = self.sessions.at(key).map(super::Place::project_of);
-                if let Some(p) = project.filter(|p| upstream.2 && self.prefs(p).closed.publish) {
+                if !self.is_read_only_host(host)
+                    && let Some(p) = project.filter(|p| upstream.2 && self.prefs(p).closed.publish)
+                {
                     self.set_prefs(&p, cx, |p| p.closed.publish = false);
                 }
             }
@@ -468,7 +483,7 @@ impl Desk {
                     p.as_ref()
                         .is_some_and(|p| p.state == "merged" || p.state == "closed")
                 };
-                let on = self.settings_on(host).settle_merged;
+                let on = !self.is_read_only_host(host) && self.settings_on(host).settle_merged;
                 if let Some(s) = self.sessions.at_mut(key) {
                     // Its pull request merged or closed just now, while it
                     // waits on nothing: the session is done, unless you said
@@ -602,7 +617,9 @@ impl Desk {
                 let hosts: Vec<Host> = self.machines.iter().map(|m| m.host).collect();
                 for host in hosts {
                     self.fill_slots(host);
-                    self.install_due(host, cx);
+                    if !self.is_read_only_host(host) {
+                        self.install_due(host, cx);
+                    }
                     self.look_here(host);
                 }
             }
@@ -641,16 +658,20 @@ impl Desk {
             }
             Event::Started { agent, result } => {
                 self.started(host, &agent, result);
-                self.install_due(host, cx);
-                self.offer_bringing(window, cx);
+                if !self.is_read_only_host(host) {
+                    self.install_due(host, cx);
+                    self.offer_bringing(window, cx);
+                }
             }
             Event::Opened { key, result } => self.opened(key, result),
             Event::Listed { agent, result } => {
                 let why = result.as_ref().err().cloned();
                 let settled = self.listed(host, &agent, result);
                 self.answered(host, &agent, why);
-                self.on_settle(&settled, cx);
-                self.offer_bringing(window, cx);
+                if !self.is_read_only_host(host) {
+                    self.on_settle(&settled, cx);
+                    self.offer_bringing(window, cx);
+                }
             }
             Event::Running { agent, sessions } => {
                 self.sessions.running(host, &agent, &sessions);
@@ -696,8 +717,10 @@ impl Desk {
                 for slot in self.slots.iter_mut().filter(|s| s.host == host) {
                     slot.restage(m.here.get(&slot.entry.id));
                 }
-                self.install_due(host, cx);
-                self.start_ready(host);
+                if !self.is_read_only_host(host) {
+                    self.install_due(host, cx);
+                    self.start_ready(host);
+                }
             }
             Event::Deleted { key, result } => match result {
                 Ok(()) => self.forget_session(key, false, cx),
@@ -734,7 +757,9 @@ impl Desk {
                 let ok = result.is_ok();
                 // A turn a limit stopped goes on as it resets, where the
                 // agent says when.
-                let resets = (result.as_ref().err())
+                let resets = (!self.is_read_only_host(host))
+                    .then_some(result.as_ref().err())
+                    .flatten()
                     .and_then(|f| crate::usage::resets(f, std::time::SystemTime::now()))
                     .filter(|_| {
                         let project = self.sessions.at(key).map(super::Place::project_of);
@@ -747,7 +772,9 @@ impl Desk {
                     self.retry_at(key, at, cx);
                 }
                 self.stopping = None;
-                self.end_turn(key);
+                if !self.is_read_only_host(host) {
+                    self.end_turn(key);
+                }
                 self.turn_over(key, ok, cx);
             }
             Event::Tasks(list) => {
@@ -884,6 +911,10 @@ impl Desk {
                 );
             }
         }
+        let read_only = self
+            .sessions
+            .at(key)
+            .is_some_and(|s| self.is_read_only_host(s.host));
         if ok {
             if self.settings.announcements == crate::settings::Announcements::RepliesAndAlerts
                 && let Some(s) = self.sessions.at(key)
@@ -901,11 +932,15 @@ impl Desk {
                     .unwrap_or_else(|| format!("{} finished", self.name_of(&s.meta.agent)));
                 crate::macos::announce(&spoken);
             }
-            self.suggest_next(key);
+            if !read_only {
+                self.suggest_next(key);
+            }
         }
         self.refresh_git(key);
         // What was said meanwhile goes now, in order.
-        self.say_queued(key, cx);
+        if !read_only {
+            self.say_queued(key, cx);
+        }
     }
 
     /// Whether `event` is of what the settings dialog shows of the server
@@ -944,7 +979,7 @@ impl Desk {
                     slot.known = Some(init);
                     slot.stage = Stage::Running { pid };
                     slot.used = std::time::Instant::now();
-                } else {
+                } else if !self.is_read_only_host(host) {
                     // Switched off while it started.
                     self.call(
                         host,
@@ -953,21 +988,25 @@ impl Desk {
                         },
                     );
                 }
-                for key in self.sessions.started(host, agent, None) {
-                    self.open_when_running(host, agent, key);
-                }
-                // What waited for it to start, now.
-                let (now, wait): (Vec<_>, Vec<_>) = std::mem::take(&mut self.waiting)
-                    .into_iter()
-                    .partition(|(h, a, _)| *h == host && a == agent);
-                self.waiting = wait;
-                for (.., w) in now {
-                    self.do_waiting(w);
+                if !self.is_read_only_host(host) {
+                    for key in self.sessions.started(host, agent, None) {
+                        self.open_when_running(host, agent, key);
+                    }
+                    // What waited for it to start, now.
+                    let (now, wait): (Vec<_>, Vec<_>) = std::mem::take(&mut self.waiting)
+                        .into_iter()
+                        .partition(|(h, a, _)| *h == host && a == agent);
+                    self.waiting = wait;
+                    for (.., w) in now {
+                        self.do_waiting(w);
+                    }
                 }
                 if !self.list_sessions(host, agent) {
                     self.answered(host, agent, None);
                 }
-                self.probe_agent(host, agent);
+                if !self.is_read_only_host(host) {
+                    self.probe_agent(host, agent);
+                }
             }
             Err(f) => {
                 if let Some(slot) = self.slot_mut(host, agent) {
@@ -1082,6 +1121,9 @@ impl Desk {
             .map(|m| m.gone.clone())
             .unwrap_or_default();
         self.sessions.listed(host, agent, found, &gone);
+        if self.is_read_only_host(host) {
+            return Vec::new();
+        }
         let settled = self.settle_idle();
         self.save_index();
         settled
@@ -1209,7 +1251,9 @@ impl Desk {
                     let key = s.key;
                     s.asked(id, request, asker);
                     self.asks_you(agent, key);
-                } else if self.slot(host, agent).is_some_and(Slot::running) {
+                } else if !self.is_read_only_host(host)
+                    && self.slot(host, agent).is_some_and(Slot::running)
+                {
                     self.call(
                         host,
                         Call::Answer {
@@ -1236,7 +1280,7 @@ impl Desk {
                         self.asks_you(agent, key);
                     }
                     // Asked of no session open here: no one to ask.
-                    None => self.call(
+                    None if !self.is_read_only_host(host) => self.call(
                         host,
                         Call::Answer {
                             agent: agent.to_owned(),
@@ -1244,6 +1288,7 @@ impl Desk {
                             answer: acp::Answer::cancelled(true),
                         },
                     ),
+                    None => {}
                 }
             }
             acp::Event::Exited { pid, why } => {
@@ -1254,14 +1299,17 @@ impl Desk {
                     return;
                 };
                 slot.stage = Stage::Failed(why.clone());
-                self.call(
-                    host,
-                    Call::Stop {
-                        agent: agent.to_owned(),
-                    },
-                );
-                for key in self.sessions.exited(host, agent, &why) {
-                    self.flush(key);
+                let keys = self.sessions.exited(host, agent, &why);
+                if !self.is_read_only_host(host) {
+                    self.call(
+                        host,
+                        Call::Stop {
+                            agent: agent.to_owned(),
+                        },
+                    );
+                    for key in keys {
+                        self.flush(key);
+                    }
                 }
             }
         }

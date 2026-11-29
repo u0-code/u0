@@ -764,6 +764,11 @@ impl Desk {
     /// Ask the server `host` something; one not held, or out of reach
     /// with no way to it, is not asked.
     pub fn call(&self, host: hub::Host, call: Call) {
+        if self.is_read_only_host(host)
+            && !lists::may_call_read_only(&call, self.settings_on(host).pr_sharing)
+        {
+            return;
+        }
         if let Some(m) = self.machine(host) {
             m.send(call);
         }
@@ -1199,9 +1204,12 @@ impl Desk {
         if let Some(s) = self.sessions.at_mut(key)
             && (s.meta.flags.unread || lists::woke(s))
         {
+            let host = s.host;
             s.meta.flags.unread = false;
             s.meta.flags.snoozed = None;
-            self.save_index();
+            if !self.is_read_only_host(host) {
+                self.save_index();
+            }
         }
         self.refresh_git(key);
         // Its branch read again: it may have changed since it ran.

@@ -315,6 +315,9 @@ impl Desk {
     /// Open the session `key` once its agent on `host` runs, starting it
     /// if need be.
     pub(crate) fn open_when_running(&mut self, host: Host, agent: &str, key: u64) {
+        if self.is_read_only_host(host) {
+            return;
+        }
         let ((folder, also), id, recorded) = self
             .sessions
             .at(key)

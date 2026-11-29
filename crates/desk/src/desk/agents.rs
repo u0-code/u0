@@ -202,7 +202,10 @@ impl Desk {
             if self.health_tick.is_multiple_of(mins) {
                 self.look_here(host);
             }
-            if self.settings_on(host).compact_idle && self.health_tick.is_multiple_of(15) {
+            if !self.is_read_only_host(host)
+                && self.settings_on(host).compact_idle
+                && self.health_tick.is_multiple_of(15)
+            {
                 let idle: Vec<String> = self
                     .slots
                     .iter()
@@ -226,6 +229,9 @@ impl Desk {
     /// there runs as it is, and is updated only when it does not work. One
     /// you start with a command of yours is left as it is.
     pub(crate) fn install_due(&mut self, host: Host, cx: &mut Context<Self>) {
+        if self.is_read_only_host(host) {
+            return;
+        }
         let due: Vec<String> = self
             .slots
             .iter()
@@ -341,13 +347,15 @@ impl Desk {
         self.slots.extend(filled);
         self.slots.sort_by_key(|s| s.host);
         // Those switched off are let go.
-        for slot in old {
-            self.call(
-                host,
-                Call::Stop {
-                    agent: slot.entry.id,
-                },
-            );
+        if !self.is_read_only_host(host) {
+            for slot in old {
+                self.call(
+                    host,
+                    Call::Stop {
+                        agent: slot.entry.id,
+                    },
+                );
+            }
         }
         self.start_ready(host);
     }
@@ -356,6 +364,9 @@ impl Desk {
     /// yet, so that the sessions it keeps are listed. One let go after
     /// running idle starts again when it is wanted, not here.
     pub(crate) fn start_ready(&mut self, host: Host) {
+        if self.is_read_only_host(host) {
+            return;
+        }
         let ready: Vec<String> = (self.slots.iter())
             .filter(|s| s.host == host && matches!(s.stage, Stage::Ready) && s.known.is_none())
             .map(|s| s.entry.id.clone())
@@ -368,6 +379,9 @@ impl Desk {
     /// Start `agent` on `host` if it is not running or starting: something
     /// waits on it.
     pub(crate) fn start_for(&mut self, host: Host, agent: &str) {
+        if self.is_read_only_host(host) {
+            return;
+        }
         let env = (self.settings_on(host).env.get(agent))
             .cloned()
             .unwrap_or_default();
@@ -419,6 +433,9 @@ impl Desk {
     /// opened, and whether it is signed in, by opening one and deleting it
     /// again.
     pub(crate) fn probe_agent(&self, host: Host, agent: &str) {
+        if self.is_read_only_host(host) {
+            return;
+        }
         if let Some((dir, delete, close)) = self.aside_place(host, agent) {
             self.call(
                 host,

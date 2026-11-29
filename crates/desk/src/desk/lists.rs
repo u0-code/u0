@@ -1012,6 +1012,7 @@ impl Desk {
     /// so come back, for what runs as they settle.
     pub(crate) fn settle_idle(&mut self) -> Vec<u64> {
         let rules: Vec<(crate::hub::Host, Option<u32>, bool, Option<u32>)> = (self.machines.iter())
+            .filter(|m| !self.is_read_only_host(m.host))
             .map(|m| {
                 let s = self.settings_on(m.host);
                 (m.host, s.settle_days, s.keep_with_pr, s.archive_after)
@@ -1275,6 +1276,25 @@ fn is_read_only_scope(host: hub::Host, scope: crate::access::Scope) -> bool {
     host != hub::Host::HERE && scope == crate::access::Scope::Read
 }
 
+/// Whether `call` may be sent to a paired server whose access is
+/// `Scope::Read` (`access::Roots::narrow`): only calls that read, and PR
+/// reads only when `pr_sharing` is switched on there.
+pub(crate) fn may_call_read_only(call: &crate::proto::Call, pr_sharing: bool) -> bool {
+    use crate::proto::Call;
+    call.reads().is_some()
+        && (pr_sharing
+            || !matches!(
+                call,
+                Call::ReadPr { .. }
+                    | Call::PrText { .. }
+                    | Call::ListPrs { .. }
+                    | Call::Forge {
+                        kind: crate::github::Kind::Pr,
+                        ..
+                    }
+            ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1428,5 +1448,110 @@ mod tests {
         assert!(!super::is_read_only_scope(hub::Host::HERE, Scope::Read));
         assert!(!super::is_read_only_scope(hub::Host(1), Scope::Full));
         assert!(super::is_read_only_scope(hub::Host(1), Scope::Read));
+    }
+
+    #[test]
+    fn read_only_call_gate_blocks_writes_and_unshared_pr_reads() {
+        use crate::github::{Ask, Kind};
+        use crate::proto::Call;
+        use std::path::PathBuf;
+
+        let dir = PathBuf::from("/repo");
+
+        // Pure reads are allowed regardless of `pr_sharing`.
+        assert!(super::may_call_read_only(&Call::Watch, false));
+        assert!(super::may_call_read_only(
+            &Call::Here {
+                agents: Vec::new(),
+                commands: std::collections::BTreeMap::new(),
+            },
+            false
+        ));
+        assert!(super::may_call_read_only(
+            &Call::Commits {
+                dir: dir.clone(),
+                key: 1,
+            },
+            false
+        ));
+        assert!(super::may_call_read_only(
+            &Call::ReadFile {
+                path: dir.join("src/main.rs"),
+                full: false,
+            },
+            false
+        ));
+        assert!(super::may_call_read_only(
+            &Call::Forge {
+                folder: dir.clone(),
+                kind: Kind::Issue,
+                ask: Ask::List {
+                    state: "open".into(),
+                    search: String::new(),
+                },
+                linear: None,
+            },
+            false
+        ));
+
+        // Write / lifecycle / terminal calls (`reads().is_none()`) are blocked even with `pr_sharing`.
+        for blocked in [
+            Call::Keep(Vec::new()),
+            Call::Stop {
+                agent: "claude-acp".into(),
+            },
+            Call::Probe {
+                agent: "claude-acp".into(),
+                dir: dir.clone(),
+                delete: true,
+                close: false,
+            },
+            Call::SaveSettings(Box::default()),
+            Call::TermClose { id: 1, force: true },
+        ] {
+            assert!(!super::may_call_read_only(&blocked, false));
+            assert!(!super::may_call_read_only(&blocked, true));
+        }
+
+        // PR reads require `pr_sharing == true` on a `Scope::Read` server.
+        for pr_read in [
+            Call::ReadPr {
+                dir: dir.clone(),
+                key: 1,
+            },
+            Call::PrText {
+                dir: dir.clone(),
+                number: 42,
+            },
+            Call::ListPrs {
+                folder: dir.clone(),
+            },
+            Call::Forge {
+                folder: dir.clone(),
+                kind: Kind::Pr,
+                ask: Ask::List {
+                    state: "open".into(),
+                    search: String::new(),
+                },
+                linear: None,
+            },
+        ] {
+            assert!(!super::may_call_read_only(&pr_read, false));
+            assert!(super::may_call_read_only(&pr_read, true));
+        }
+
+        // PR mutations remain blocked even when `pr_sharing == true`.
+        assert!(!super::may_call_read_only(
+            &Call::Forge {
+                folder: dir,
+                kind: Kind::Pr,
+                ask: Ask::Create {
+                    title: "T".into(),
+                    body: "B".into(),
+                },
+                linear: None,
+            },
+            true
+        ));
     }
 }

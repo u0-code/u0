@@ -113,10 +113,13 @@ impl Desk {
     }
 
     /// Send each server each of its sessions' meta that is not as it has
-    /// it; none to one whose sessions did not read.
+    /// it; none to one whose sessions did not read, or that may only read.
     pub(crate) fn save_index(&mut self) {
         let mut changed: Vec<(Host, Vec<store::Meta>)> = Vec::new();
         for s in &self.sessions.all {
+            if self.is_read_only_host(s.host) {
+                continue;
+            }
             let Some(meta) = s.kept() else { continue };
             let id = meta.id.clone().expect("a kept thread has an id");
             let at = (s.host, meta.agent.clone(), id);
@@ -138,6 +141,9 @@ impl Desk {
     /// record; `keep_out`: its agent keeps it, and its list is not to bring
     /// it back.
     pub(crate) fn unkeep(&mut self, host: Host, agent: String, id: SessionId, keep_out: bool) {
+        if self.is_read_only_host(host) {
+            return;
+        }
         self.kept.remove(&(host, agent.clone(), id.clone()));
         self.call(
             host,
@@ -167,6 +173,12 @@ impl Desk {
     /// Send what happened in the session `key` since its record was last
     /// sent; a session its agent has not named yet keeps it until then.
     pub(crate) fn flush(&mut self, key: u64) {
+        let Some(host) = self.sessions.at(key).map(|s| s.host) else {
+            return;
+        };
+        if self.is_read_only_host(host) {
+            return;
+        }
         let Some(s) = self.sessions.at_mut(key) else {
             return;
         };
@@ -176,29 +188,43 @@ impl Desk {
         }
         let events = std::mem::take(&mut s.log);
         s.recorded = true;
-        let (host, agent) = (s.host, s.meta.agent.clone());
+        let agent = s.meta.agent.clone();
         self.call(host, Call::Append { agent, id, events });
     }
 
     /// Write every record and the index, and wait until they are written:
     /// as the window closes.
     pub(crate) fn keep_all(&mut self) {
+        let read_only: std::collections::HashSet<Host> = self
+            .machines
+            .iter()
+            .filter(|m| self.is_read_only_host(m.host))
+            .map(|m| m.host)
+            .collect();
         // A turn going on as u0 closes may go on in the agent; the
         // record says where u0 lost sight of it.
         for s in &mut self.sessions.all {
-            if matches!(s.state, crate::session::State::Working) {
+            if !read_only.contains(&s.host) && matches!(s.state, crate::session::State::Working) {
                 s.note(&crate::tr(
                     "u0 closed mid-turn; the agent may have finished it.",
                 ));
             }
         }
-        let keys: Vec<u64> = self.sessions.all.iter().map(|s| s.key).collect();
+        let keys: Vec<u64> = self
+            .sessions
+            .all
+            .iter()
+            .filter(|s| !read_only.contains(&s.host))
+            .map(|s| s.key)
+            .collect();
         for key in keys {
             self.flush(key);
         }
         self.save_index();
         for m in &self.machines {
-            m.settle();
+            if !read_only.contains(&m.host) {
+                m.settle();
+            }
         }
     }
 
@@ -257,8 +283,13 @@ impl Desk {
     /// Drop the record of the session `key`: it is loaded from its agent
     /// again, and written afresh as it comes.
     pub(crate) fn drop_record(&mut self, key: u64) {
-        let host = self.sessions.at(key).map(|s| s.host);
-        if let (Some(host), Some(call)) = (host, self.sessions.drop_record(key)) {
+        let Some(host) = self.sessions.at(key).map(|s| s.host) else {
+            return;
+        };
+        if self.is_read_only_host(host) {
+            return;
+        }
+        if let Some(call) = self.sessions.drop_record(key) {
             self.call(host, call);
         }
     }
@@ -266,6 +297,17 @@ impl Desk {
     /// Open the session `key`, which has no record, from its agent. A
     /// subagent opens from its record only: its agent does not load it.
     fn open_unrecorded(&mut self, key: u64) {
+        let Some(host) = self.sessions.at(key).map(|s| s.host) else {
+            return;
+        };
+        if self.is_read_only_host(host) {
+            if let Some(s) = self.sessions.at_mut(key)
+                && !matches!(s.state, State::Working | State::Idle)
+            {
+                s.state = State::Closed;
+            }
+            return;
+        }
         let Some(s) = self.sessions.at_mut(key) else {
             return;
         };
@@ -279,7 +321,7 @@ impl Desk {
         s.set_total(None);
         s.redo = None;
         s.state = State::Opening;
-        let (host, agent) = (s.host, s.meta.agent.clone());
+        let agent = s.meta.agent.clone();
         self.open_when_running(host, &agent, key);
     }
 
@@ -291,6 +333,7 @@ impl Desk {
         let idle: Vec<(Host, String)> = self
             .slots
             .iter()
+            .filter(|s| !self.is_read_only_host(s.host))
             .filter(|s| matches!(s.stage, crate::hub::Stage::Running { .. }))
             .filter(|s| s.used.elapsed() >= IDLE)
             .filter(|slot| !self.agent_busy(slot.host, &slot.entry.id))
@@ -306,6 +349,9 @@ impl Desk {
     /// Let go of the process of `agent` on `host`: its sessions' records
     /// are written and they close, to be resumed when one is written in.
     pub(crate) fn let_go(&mut self, host: Host, agent: &str) {
+        if self.is_read_only_host(host) {
+            return;
+        }
         let keys: Vec<u64> = self
             .sessions
             .all

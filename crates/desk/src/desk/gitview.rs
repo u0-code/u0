@@ -108,11 +108,13 @@ impl Desk {
             },
         );
         // Without gh there is no answer, and no pull request shown.
-        self.review
-            .pr_checked_at
-            .borrow_mut()
-            .insert(key, SystemTime::now());
-        self.call(s.host, Call::ReadPr { dir, key });
+        if !self.is_read_only_host(s.host) || self.settings_on(s.host).pr_sharing {
+            self.review
+                .pr_checked_at
+                .borrow_mut()
+                .insert(key, SystemTime::now());
+            self.call(s.host, Call::ReadPr { dir, key });
+        }
     }
 
     /// Ask git about the folder the session `key` works in.
@@ -245,7 +247,9 @@ impl Desk {
         }
         let now = SystemTime::now();
         for s in self.sessions.all.iter().filter(|s| {
-            s.git_dir().is_some() && (s.meta.worktree.is_some() || Some(s.key) == self.current)
+            s.git_dir().is_some()
+                && (s.meta.worktree.is_some() || Some(s.key) == self.current)
+                && (!self.is_read_only_host(s.host) || self.settings_on(s.host).pr_sharing)
         }) {
             if let Some(dir) = s.git_dir() {
                 self.review.pr_checked_at.borrow_mut().insert(s.key, now);

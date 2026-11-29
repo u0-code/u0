@@ -43,6 +43,9 @@ impl Desk {
             (_, Some(s)) => (s.host, s.meta.agent.clone()),
             (_, None) => return,
         };
+        if self.is_read_only_host(host) {
+            return;
+        }
         let agent = self.writer_on(host, own);
         let w = &self.settings_on(host).writer;
         let model = (w.agent.as_ref() == Some(&agent))

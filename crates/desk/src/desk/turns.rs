@@ -14,17 +14,35 @@ use crate::{
 
 impl Desk {
     /// Whether the draft on screen works in a worktree of its own; the
-    /// choice is remembered for the next.
+    /// choice is remembered for the next on its server.
     pub fn set_worktree(&mut self, on: bool, cx: &mut Context<Self>) {
+        let mut host = crate::hub::Host::HERE;
         if let Some(key) = self.current
-            && let Some(s) = self.sessions.at_mut(key)
-            && s.state == State::Draft
+            && let Some(s) = self.sessions.at(key)
         {
-            s.wants_worktree = on && s.git_dir().is_some();
-            self.composer.draft.keep_apart(s.wants_worktree);
+            host = s.host;
+            if self.is_read_only_host(host) {
+                return;
+            }
+            if let Some(s) = self.sessions.at_mut(key)
+                && s.state == State::Draft
+            {
+                s.wants_worktree = on && s.git_dir().is_some();
+                self.composer.draft.keep_apart(s.wants_worktree);
+            }
+        } else if let Some(s) = self.unbegun() {
+            host = s.host;
+            if self.is_read_only_host(host) {
+                return;
+            }
         }
-        self.settings.worktree = on;
-        self.save_settings();
+        if !self.settings_readonly(host)
+            && crate::policy::locked("worktree").is_none()
+            && crate::policy::current().is_ok()
+        {
+            self.settings_on_mut(host).worktree = on;
+            self.save_settings_on(host);
+        }
         cx.notify();
     }
 
@@ -127,6 +145,13 @@ impl Desk {
     /// A turn ended: in a repository the files are checkpointed again, and
     /// what the turn changed is read.
     pub(super) fn end_turn(&mut self, key: u64) {
+        if self
+            .sessions
+            .at(key)
+            .is_some_and(|s| self.is_read_only_host(s.host))
+        {
+            return;
+        }
         self.flush(key);
         self.save_index();
         let Some(s) = self.sessions.at_mut(key) else {
