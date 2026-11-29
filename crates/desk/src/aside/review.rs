@@ -345,11 +345,16 @@ impl Desk {
         let key = s.key;
         let (d_ws, d_mode) = (cx.entity(), cx.entity());
 
+        let ws_locked = self.setting_locked_on(crate::hub::Host::HERE, &["no_spacing"]);
         let hide_ws = Checkbox::new("rc-hide-ws")
             .label(crate::tr("Hide whitespace"))
             .checked(self.settings.no_spacing)
+            .disabled(ws_locked)
             .on_checked_change(move |on, _, cx| {
                 d_ws.update(cx, |this, cx| {
+                    if this.setting_locked_on(crate::hub::Host::HERE, &["no_spacing"]) {
+                        return;
+                    }
                     this.settings.no_spacing = on;
                     this.save_settings();
                     this.refresh_diffs(key);
@@ -362,15 +367,33 @@ impl Desk {
         } else {
             "unified"
         };
+        let mode_locked = self.setting_locked_on(
+            crate::hub::Host::HERE,
+            &["side_by_side", "diff_auto_layout"],
+        );
         let switcher = ToggleGroup::new("rc-diff-mode")
             .size(ToggleSize::Sm)
             .fit_content(true)
             .value([mode_val])
-            .item(ToggleGroupItem::new("unified").child(crate::tr("Unified")))
-            .item(ToggleGroupItem::new("split").child(crate::tr("Side by side")))
+            .item(
+                ToggleGroupItem::new("unified")
+                    .disabled(mode_locked)
+                    .child(crate::tr("Unified")),
+            )
+            .item(
+                ToggleGroupItem::new("split")
+                    .disabled(mode_locked)
+                    .child(crate::tr("Side by side")),
+            )
             .on_value_change(move |vals, _, cx| {
                 let split = vals.first().is_some_and(|v| v.as_ref() == "split");
                 d_mode.update(cx, |this, cx| {
+                    if this.setting_locked_on(
+                        crate::hub::Host::HERE,
+                        &["side_by_side", "diff_auto_layout"],
+                    ) {
+                        return;
+                    }
                     this.settings.diff_auto_layout = false;
                     this.settings.side_by_side = split;
                     this.save_settings();

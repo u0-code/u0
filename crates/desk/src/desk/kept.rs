@@ -246,7 +246,10 @@ impl Desk {
                 let (host, agent) = (s.host, s.meta.agent.clone());
                 self.call(host, Call::Read { key, agent, id });
             }
-            None => self.open_unrecorded(key),
+            None if !matches!(s.state, crate::session::State::Broken(_)) => {
+                self.open_unrecorded(key);
+            }
+            None => {}
         }
     }
 

@@ -694,6 +694,9 @@ pub fn handle(cx: &mut App, shown: &Shown) {
         d.open_page(crate::desk::Page::Usage, window, cx);
     });
     on::<LightOrDark>(cx, shown, |d, window, cx| {
+        if d.setting_locked_on(crate::hub::Host::HERE, &["look"]) {
+            return;
+        }
         // From the look as drawn now, the other one.
         d.settings.look = if crate::theme::is_light() {
             crate::settings::Look::Dark
@@ -799,6 +802,9 @@ pub fn handle(cx: &mut App, shown: &Shown) {
 /// until it ends, so updating the window from inside it fails.
 /// The whole window drawn at `scale` percent, kept for the next run.
 fn rescale(d: &mut Desk, scale: u16, cx: &mut Context<Desk>) {
+    if d.setting_locked_on(crate::hub::Host::HERE, &["scale"]) {
+        return;
+    }
     d.settings.scale = scale;
     d.save_settings();
     cx.notify();

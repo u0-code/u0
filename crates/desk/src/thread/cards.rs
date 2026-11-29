@@ -474,9 +474,7 @@ impl Desk {
                     ).to_string()
                 },
             );
-            let mut alert = Alert::new(id)
-                .variant(AlertVariant::Warning)
-                .full_width(true)
+            let mut alert = ui::alert(id, AlertVariant::Warning)
                 .title(title)
                 .words(goes);
             if !is_guest {
@@ -491,9 +489,7 @@ impl Desk {
             return div().child(alert);
         }
         let reset = when::reset_at(text, now);
-        let mut alert = Alert::new(id)
-            .variant(AlertVariant::Warning)
-            .full_width(true)
+        let mut alert = ui::alert(id, AlertVariant::Warning)
             .title(title)
             .words(if reset.is_some() {
                 text.to_owned()
@@ -620,16 +616,25 @@ impl Desk {
                             .on_click({
                                 let br = branch.clone();
                                 cx.listener(move |this, _, window, cx| {
-                                    this.new_in(place.clone(), window, cx);
-                                    if !br.is_empty()
-                                        && let Some(dk) = this.current
-                                        && let Some(ds) =
-                                            this.sessions.at_mut(dk).filter(|ds| ds.is_draft())
-                                    {
-                                        ds.begin = Some(crate::session::Begin::Branch(br.clone()));
-                                        ds.wants_worktree = true;
-                                        cx.notify();
-                                    }
+                                    let br = br.clone();
+                                    this.begin_about(
+                                        place.clone(),
+                                        None,
+                                        std::rc::Rc::new(move |d, _, cx| {
+                                            if !br.is_empty()
+                                                && let Some(dk) = d.current
+                                                && let Some(ds) =
+                                                    d.sessions.at_mut(dk).filter(|ds| ds.is_draft())
+                                            {
+                                                ds.begin =
+                                                    Some(crate::session::Begin::Branch(br.clone()));
+                                                ds.wants_worktree = true;
+                                                cx.notify();
+                                            }
+                                        }),
+                                        window,
+                                        cx,
+                                    );
                                 })
                             }),
                         ),

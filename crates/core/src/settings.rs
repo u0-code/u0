@@ -1405,6 +1405,19 @@ pub struct Prefs {
     pub closed: Closed,
 }
 
+impl Prefs {
+    /// Whether this project explicitly chose worktree vs local (`Prefs::worktree`
+    /// or `Prefs::over["worktree"]`).
+    #[must_use]
+    pub fn own_worktree(&self) -> Option<bool> {
+        self.worktree.or_else(|| {
+            self.over
+                .get("worktree")
+                .and_then(serde_json::Value::as_bool)
+        })
+    }
+}
+
 /// What you closed of what u0 offers in a project.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1697,15 +1710,18 @@ impl Settings {
     }
 
     fn overlaid(&self, project: &Path) -> Result<Self, String> {
-        let Some(over) = (self.prefs.get(project))
-            .map(|p| &p.over)
-            .filter(|o| !o.is_empty())
-        else {
+        let Some(pref) = self.prefs.get(project) else {
             return Ok(self.clone());
         };
+        if pref.over.is_empty() && pref.worktree.is_none() {
+            return Ok(self.clone());
+        }
         let mut all = serde_json::to_value(self).expect("settings serialize");
-        for (k, v) in over {
+        for (k, v) in &pref.over {
             all[k] = v.clone();
+        }
+        if let Some(wt) = pref.worktree {
+            all["worktree"] = serde_json::Value::Bool(wt);
         }
         serde_json::from_value(all).map_err(|e| e.to_string())
     }
@@ -1734,12 +1750,15 @@ impl Settings {
             serde_json::to_value(&*self).expect("settings serialize"),
             serde_json::to_value(&theirs).expect("settings serialize"),
         );
-        let over = &mut self.prefs.entry(project.to_path_buf()).or_default().over;
+        let pref = self.prefs.entry(project.to_path_buf()).or_default();
         for k in Self::PROJECT {
-            if mine[k] == all[k] {
-                over.remove(k);
+            if k == "worktree" {
+                pref.over.remove("worktree");
+                pref.worktree = (mine[k] != all[k]).then(|| mine[k].as_bool()).flatten();
+            } else if mine[k] == all[k] {
+                pref.over.remove(k);
             } else {
-                over.insert(k.to_owned(), mine[k].clone());
+                pref.over.insert(k.to_owned(), mine[k].clone());
             }
         }
     }
@@ -1748,6 +1767,38 @@ impl Settings {
     pub fn save(&self, home: &Path) {
         let text = serde_json::to_vec_pretty(self).expect("settings serialize");
         crate::store::queue(crate::store::Job::Write(home.join("settings.json"), text));
+    }
+
+    /// Validate that `home`'s existing `settings.json` and local organization
+    /// policy are readable, re-apply locked policy values onto `self`, queue
+    /// the write, and return the effective settings.
+    #[must_use]
+    pub fn save_checked(&self, home: &Path) -> Option<Self> {
+        if Self::load(home).1.is_some() {
+            return None;
+        }
+        let effective = match crate::policy::current() {
+            Err(_) => return None,
+            Ok(None) => self.clone(),
+            Ok(Some(policy)) => {
+                let serde_json::Value::Object(mut mine) =
+                    serde_json::to_value(self).expect("settings serialize")
+                else {
+                    unreachable!("settings are an object")
+                };
+                let serde_json::Value::Object(mut all) =
+                    serde_json::to_value(Self::default()).expect("settings serialize")
+                else {
+                    unreachable!("settings are an object")
+                };
+                policy.apply(&mut mine, &all).ok()?;
+                all.extend(mine);
+                serde_json::from_value(serde_json::Value::Object(all)).ok()?
+            }
+        };
+        effective.overs_read().ok()?;
+        effective.save(home);
+        Some(effective)
     }
 
     /// Switch the agent `id` on or off.
@@ -1825,6 +1876,12 @@ mod tests {
         // What a project cannot hold is not held.
         s.hold(p, |s| s.twelve = true);
         assert!(s.prefs[p].over.is_empty() && !s.twelve);
+        // Per-project worktree choice is unified across Prefs::worktree and Settings::of.
+        s.hold(p, |s| s.worktree = true);
+        assert_eq!(s.prefs[p].worktree, Some(true));
+        assert!(s.of(p).worktree && !s.worktree);
+        s.hold(p, |s| s.worktree = false);
+        assert_eq!(s.prefs[p].worktree, None);
     }
 
     #[test]
@@ -1890,6 +1947,22 @@ mod tests {
         let s = Settings::read(&path, Some(&nested)).unwrap();
         assert!(!s.confirm.delete);
         assert_eq!(s.confirm.quit, Quit::Double);
+
+        std::fs::write(
+            &path,
+            r#"{"enabled": [], "folders": ["/p"], "worktree": true, "ask_before_push": false,
+                "prefs": {"/p": {"worktree": true, "over": {"ask_before_push": false}}}}"#,
+        )
+        .unwrap();
+        let locked_over: crate::policy::Policy = serde_json::from_str(
+            r#"{"organization": "Corp", "settings": {
+                "worktree": {"value": false, "locked": true},
+                "ask_before_push": {"value": true, "locked": true}}}"#,
+        )
+        .unwrap();
+        let s = Settings::read(&path, Some(&locked_over)).unwrap();
+        assert!(!s.of(Path::new("/p")).worktree);
+        assert!(s.of(Path::new("/p")).ask_before_push);
     }
 
     #[test]

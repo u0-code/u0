@@ -363,9 +363,6 @@ impl Desk {
         for &k in &gone {
             self.clean_split(k);
         }
-        if self.current.is_some_and(|k| gone.contains(&k)) {
-            self.current = None;
-        }
         if let Some(m) = self.machine_mut(host) {
             m.tasks = None;
         }

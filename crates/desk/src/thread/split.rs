@@ -72,6 +72,15 @@ impl Desk {
                     other,
                     other_left: false,
                 });
+                self.refresh_git(other);
+                self.look(other);
+                if self.sessions.at(other).is_some_and(|s| {
+                    !s.recorded
+                        && (s.state == State::Closed
+                            || (s.items.is_empty() && matches!(s.state, State::Broken(_))))
+                }) {
+                    self.read_record(other);
+                }
                 cx.notify();
             }
             return;
@@ -129,9 +138,68 @@ impl Desk {
         }
     }
 
-    /// Keep `split` valid when session `gone` is archived or forgotten.
+    /// Keep `split` and `current` valid when session `gone` is archived or
+    /// forgotten, isolating composer drafts and loading any promoted pane.
     pub(crate) fn clean_split(&mut self, gone: u64) {
-        (self.split, self.current) = Split::without(self.split, self.current, gone);
+        let was_current = self.current == Some(gone);
+        let kept = self.sessions.at(gone).is_some();
+        let (next_split, next_cur) = Split::without(self.split, self.current, gone);
+        self.split = next_split;
+        if !kept {
+            self.composer.drafts.remove(&gone);
+        }
+        if self
+            .composer
+            .editing_queued
+            .as_ref()
+            .is_some_and(|(k, _)| *k == gone)
+        {
+            self.composer.editing_queued = None;
+        }
+        if !was_current {
+            return;
+        }
+        if let Some(other) = next_cur.filter(|&k| k != gone) {
+            self.swap_drafts(kept.then_some(gone), other);
+            let unsent = self
+                .sessions
+                .at(other)
+                .map(|s| s.meta.unsent.clone())
+                .unwrap_or_default();
+            self.composer.pending_line = Some(unsent);
+            self.review.scope = crate::git::Scope::All;
+            self.review.committing = false;
+            self.current = Some(other);
+            self.refresh_git(other);
+            self.look(other);
+            if self.sessions.at(other).is_some_and(|s| {
+                !s.recorded
+                    && (s.state == State::Closed
+                        || (s.items.is_empty() && matches!(s.state, State::Broken(_))))
+            }) {
+                self.read_record(other);
+            }
+        } else {
+            if kept {
+                let draft = std::mem::take(&mut self.composer.draft);
+                if !draft.attached.is_empty()
+                    || !draft.also_run.is_empty()
+                    || draft.in_background
+                    || draft.from_link
+                {
+                    self.composer.drafts.insert(gone, draft);
+                }
+            } else {
+                self.composer.draft = crate::desk::mention::Draft::default();
+            }
+            self.composer.noting = None;
+            self.composer.previewing_chip = None;
+            self.composer.viewing_attached = None;
+            self.composer.pending_line = Some(String::new());
+            self.review.scope = crate::git::Scope::All;
+            self.review.committing = false;
+            self.current = None;
+        }
     }
 
     /// Header bar for one split pane (`ph` / `ph--focus` in `SplitSideChat`).

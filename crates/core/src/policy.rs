@@ -315,6 +315,26 @@ impl Policy {
                 }
             }
         }
+        if let Some(serde_json::Value::Object(prefs_map)) = settings.get_mut("prefs") {
+            for proj_val in prefs_map.values_mut() {
+                if let Some(proj_obj) = proj_val.as_object_mut() {
+                    for (key, managed) in &self.settings {
+                        if !managed.locked {
+                            continue;
+                        }
+                        if let Some(over) = proj_obj
+                            .get_mut("over")
+                            .and_then(serde_json::Value::as_object_mut)
+                        {
+                            over.remove(key);
+                        }
+                        if key == "worktree" {
+                            proj_obj.remove("worktree");
+                        }
+                    }
+                }
+            }
+        }
         Ok(())
     }
 }

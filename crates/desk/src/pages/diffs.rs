@@ -737,6 +737,14 @@ impl Desk {
                 desk_reset.update(cx, |this, cx| {
                     set(&mut this.settings, default);
                     this.save_settings();
+                    if id == "no_spacing" {
+                        for sk in [this.current, this.split.map(|sp| sp.other)]
+                            .into_iter()
+                            .flatten()
+                        {
+                            this.refresh_diffs(sk);
+                        }
+                    }
                     this.settings_took(cx);
                     cx.notify();
                 });
@@ -745,6 +753,14 @@ impl Desk {
                 desk_set.update(cx, |this, cx| {
                     set(&mut this.settings, on);
                     this.save_settings();
+                    if id == "no_spacing" {
+                        for sk in [this.current, this.split.map(|sp| sp.other)]
+                            .into_iter()
+                            .flatten()
+                        {
+                            this.refresh_diffs(sk);
+                        }
+                    }
                     this.settings_took(cx);
                     cx.notify();
                 });

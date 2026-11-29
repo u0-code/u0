@@ -131,12 +131,17 @@ impl Desk {
             && (crate::policy::current().is_err() || crate::policy::locked(key).is_some())
     }
 
+    /// Whether mutating `keys` on `host` is blocked by server state,
+    /// unreadable settings, or local policy (when `host == Host::HERE`).
+    pub(crate) fn setting_locked_on(&self, host: Host, keys: &[&str]) -> bool {
+        self.settings_readonly(host)
+            || (host == Host::HERE && keys.iter().any(|k| crate::policy::locked(k).is_some()))
+    }
+
     /// Whether editing `keys` on `self.pages.on` is blocked by server state,
     /// unreadable settings, or local policy (when `self.pages.on == Host::HERE`).
     pub(crate) fn edited_locked(&self, keys: &[&str]) -> bool {
-        self.settings_readonly(self.pages.on)
-            || (self.pages.on == Host::HERE
-                && keys.iter().any(|k| crate::policy::locked(k).is_some()))
+        self.setting_locked_on(self.pages.on, keys)
     }
 
     /// Banners shown over the thread area: unreadable policy or

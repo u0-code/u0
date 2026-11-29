@@ -170,10 +170,13 @@ impl Desk {
                         );
                     } else {
                         left = left.child(self.chat_header(s, narrow, window, cx));
+                        let live_wt = !self.worktree_removed(s) && !s.meta.flags.archived;
                         if !narrow {
                             right = right
-                                .children(self.script_split_button(s, cx))
-                                .children(Self::commit_button(s, cx))
+                                .when(live_wt, |r| {
+                                    r.children(self.script_split_button(s, cx))
+                                        .children(Self::commit_button(s, cx))
+                                })
                                 // A device paired to read reads every project of this
                                 // Mac, so the button says so; a thread on another
                                 // server is not this Mac's to share.
@@ -628,6 +631,9 @@ impl Desk {
 
     /// Show the transcript as `view` says, and keep it so.
     pub fn set_view(&mut self, view: crate::settings::View, cx: &mut Context<Self>) {
+        if self.setting_locked_on(crate::hub::Host::HERE, &["view"]) {
+            return;
+        }
         self.settings.view = view;
         self.save_settings();
         cx.notify();

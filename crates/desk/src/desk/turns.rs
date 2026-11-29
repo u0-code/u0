@@ -467,6 +467,8 @@ impl Desk {
             if let Some(wt) = s.meta.worktree.take() {
                 s.branch = Some(wt.branch);
             }
+            s.set_total(None);
+            s.scripts.clear();
             s.state = State::Broken(
                 crate::tr("Its worktree was removed. Start a new thread to go on.").into(),
             );

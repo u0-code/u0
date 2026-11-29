@@ -203,8 +203,11 @@ impl Desk {
         let desk_pick = cx.entity();
         let scope_pick = scope.clone();
 
-        let row = self
-            .srow(id, crate::tr(title), crate::tr(about))
+        let mut row = self.srow(id, crate::tr(title), crate::tr(about));
+        if scope.is_some() {
+            row = row.also_policy_key("prefs");
+        }
+        let row = row
             .project_override(held, over_by, inherited, move |_, cx| {
                 desk_reset.update(cx, |this, cx| {
                     if let Some(p) = this.pages.scope.clone() {
@@ -260,41 +263,44 @@ impl Desk {
         let (d_over, d_mod, d_set) = (cx.entity(), cx.entity(), cx.entity());
         let sc = scope.clone();
 
-        self.srow(id, crate::tr(title), crate::tr(about))
-            .project_override(
-                scope.is_some() && now != everywhere,
-                over_by,
-                crate::tr(if everywhere { "On" } else { "Off" }),
-                move |_, cx| {
-                    d_over.update(cx, |this, cx| {
-                        if let Some(p) = this.pages.scope.clone() {
-                            this.edited_mut().hold(&p, |s| set(s, everywhere));
-                            this.save_edited();
-                            this.settings_took(cx);
-                        }
-                        cx.notify();
-                    });
-                },
-            )
-            .modified(scope.is_none() && now != default_val, move |_, cx| {
-                d_mod.update(cx, |this, cx| {
-                    set(this.edited_mut(), default_val);
-                    this.save_edited();
-                    this.settings_took(cx);
-                    cx.notify();
-                });
-            })
-            .switch(now, move |on, _, cx| {
-                d_set.update(cx, |this, cx| {
-                    match &sc {
-                        Some(p) => this.edited_mut().hold(p, |s| set(s, on)),
-                        None => set(this.edited_mut(), on),
+        let mut row = self.srow(id, crate::tr(title), crate::tr(about));
+        if scope.is_some() {
+            row = row.also_policy_key("prefs");
+        }
+        row.project_override(
+            scope.is_some() && now != everywhere,
+            over_by,
+            crate::tr(if everywhere { "On" } else { "Off" }),
+            move |_, cx| {
+                d_over.update(cx, |this, cx| {
+                    if let Some(p) = this.pages.scope.clone() {
+                        this.edited_mut().hold(&p, |s| set(s, everywhere));
+                        this.save_edited();
+                        this.settings_took(cx);
                     }
-                    this.save_edited();
-                    this.settings_took(cx);
                     cx.notify();
                 });
-            })
+            },
+        )
+        .modified(scope.is_none() && now != default_val, move |_, cx| {
+            d_mod.update(cx, |this, cx| {
+                set(this.edited_mut(), default_val);
+                this.save_edited();
+                this.settings_took(cx);
+                cx.notify();
+            });
+        })
+        .switch(now, move |on, _, cx| {
+            d_set.update(cx, |this, cx| {
+                match &sc {
+                    Some(p) => this.edited_mut().hold(p, |s| set(s, on)),
+                    None => set(this.edited_mut(), on),
+                }
+                this.save_edited();
+                this.settings_took(cx);
+                cx.notify();
+            });
+        })
     }
 
     /// A setting of the server the page is of, set for the whole machine:

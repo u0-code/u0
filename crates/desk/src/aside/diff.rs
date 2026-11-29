@@ -441,6 +441,293 @@ fn styled_diff_code(line: &DiffLine, settings: &Settings) -> StyledText {
     StyledText::new(text).with_runs(runs)
 }
 
+/// Shared unified and side-by-side hunk renderer honoring `diff_theme_colors`,
+/// `blue_orange`, and `diff_wrap` across both the session Diff pane and PR `Code` tab.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "shared unified/split diff hunk renderer parameterized by layout, palette/wrap settings, comment trigger, and per-line annotations"
+)]
+pub(crate) fn render_diff_hunks(
+    id_prefix: &str,
+    fix: usize,
+    hunks: &[DiffHunk],
+    settings: &Settings,
+    split: bool,
+    wide_pad: bool,
+    can_comment: bool,
+    on_comment: impl Fn(u64, &mut gpui::Window, &mut gpui::App) + Clone + 'static,
+    mut annotations_for: impl FnMut(usize, usize, u64) -> Vec<AnyElement>,
+) -> Div {
+    let wrap_code = settings.diff_wrap;
+    let mono_font = typography::font(FontFamilyKey::Mono, 400).family;
+    let mut seen_annos = std::collections::HashSet::<u64>::new();
+    let mut out = div()
+        .flex()
+        .flex_col()
+        .font_family(mono_font)
+        .text_size(px(12.))
+        .line_height(px(ROW))
+        .bg(theme::role(ColorRole::Background))
+        .text_color(theme::role(ColorRole::TextPrimary));
+
+    for (hi, hunk) in hunks.iter().enumerate() {
+        out = out.child(
+            div()
+                .px(px(16.))
+                .py(px(4.))
+                .bg(theme::role(ColorRole::LayerAccent01))
+                .text_color(theme::role(ColorRole::TextSecondary))
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .child(hunk.header.clone()),
+        );
+        if !split {
+            for (li, line) in hunk.lines.iter().enumerate() {
+                let line_no = u64::from(line.new.or(line.old).unwrap_or(0));
+                let (bg, ink, _) = diff_palette(settings, line.kind);
+                let num_ink = ink.unwrap_or_else(|| theme::role(ColorRole::TextHelper));
+                let mark_ink = ink.unwrap_or_else(|| theme::role(ColorRole::TextSecondary));
+                let marker = match line.kind {
+                    LineKind::Context => " ",
+                    LineKind::Added => "+",
+                    LineKind::Removed => "-",
+                };
+                let group = SharedString::from(format!("{id_prefix}-ln-{fix}-{hi}-{li}"));
+                let add_id = SharedString::from(format!("{id_prefix}-add-{fix}-{hi}-{li}"));
+                let on_c = on_comment.clone();
+                out = out.child(
+                    div()
+                        .id(group.clone())
+                        .group(group.clone())
+                        .relative()
+                        .flex()
+                        .when_some(bg, gpui::Styled::bg)
+                        .hover(|st| st.bg(theme::role(ColorRole::BackgroundHover)))
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(px(48.))
+                                .pr(px(8.))
+                                .text_right()
+                                .text_color(num_ink)
+                                .child(line.old.map(|n| n.to_string()).unwrap_or_default()),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(px(48.))
+                                .pr(px(8.))
+                                .text_right()
+                                .text_color(num_ink)
+                                .child(line.new.map(|n| n.to_string()).unwrap_or_default()),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(px(20.))
+                                .text_center()
+                                .text_color(mark_ink)
+                                .child(marker),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .overflow_hidden()
+                                .when(!wrap_code, gpui::Styled::whitespace_nowrap)
+                                .child(styled_diff_code(line, settings)),
+                        )
+                        .when(can_comment && line_no > 0, |d| {
+                            d.child(
+                                div()
+                                    .id(add_id)
+                                    .absolute()
+                                    .left(px(84.))
+                                    .top(px(1.))
+                                    .size(px(18.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .bg(theme::role(ColorRole::ButtonPrimary))
+                                    .invisible()
+                                    .group_hover(group, gpui::Styled::visible)
+                                    .on_click(move |_, window, cx| on_c(line_no, window, cx))
+                                    .child(
+                                        Icon::carbon(CarbonIcon::Add)
+                                            .size_length(px(12.))
+                                            .color(theme::role(ColorRole::TextOnColor)),
+                                    ),
+                            )
+                        }),
+                );
+                if line_no > 0 && !seen_annos.contains(&line_no) {
+                    let annos = annotations_for(hi, li, line_no);
+                    if !annos.is_empty() {
+                        seen_annos.insert(line_no);
+                        out = out.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(8.))
+                                .pt(px(8.))
+                                .pb(px(8.))
+                                .pr(px(16.))
+                                .pl(px(if wide_pad { 116. } else { 16. }))
+                                .bg(theme::role(ColorRole::Layer01))
+                                .border_t_1()
+                                .border_b_1()
+                                .border_color(theme::role(ColorRole::BorderSubtle01))
+                                .children(annos),
+                        );
+                    }
+                }
+            }
+            continue;
+        }
+
+        for (ri, (left_ix, right_ix)) in pair_split_rows(&hunk.lines).into_iter().enumerate() {
+            let left_line = left_ix.map(|i| &hunk.lines[i]);
+            let right_line = right_ix.map(|i| &hunk.lines[i]);
+            let render_half = |side_tag: &'static str,
+                               half_line: Option<&DiffLine>,
+                               show_num: Option<u32>,
+                               is_left: bool|
+             -> gpui::Stateful<Div> {
+                let group = SharedString::from(format!("{id_prefix}-{side_tag}-{fix}-{hi}-{ri}"));
+                let add_id =
+                    SharedString::from(format!("{id_prefix}-add-{side_tag}-{fix}-{hi}-{ri}"));
+                let mut cell = div()
+                    .id(group.clone())
+                    .group(group.clone())
+                    .relative()
+                    .flex()
+                    .flex_1()
+                    .w_1_2()
+                    .min_w(px(0.))
+                    .when(is_left, |d| {
+                        d.border_r_1()
+                            .border_color(theme::role(ColorRole::BorderSubtle01))
+                    });
+                let Some(dl) = half_line else {
+                    return cell
+                        .bg(theme::role(ColorRole::Layer01))
+                        .child(div().h(px(ROW)));
+                };
+                let cell_kind = if (is_left && dl.kind == LineKind::Added)
+                    || (!is_left && dl.kind == LineKind::Removed)
+                {
+                    LineKind::Context
+                } else {
+                    dl.kind
+                };
+                let (bg, ink, _) = diff_palette(settings, cell_kind);
+                let num_ink = ink.unwrap_or_else(|| theme::role(ColorRole::TextHelper));
+                let mark_ink = ink.unwrap_or_else(|| theme::role(ColorRole::TextSecondary));
+                let marker = match cell_kind {
+                    LineKind::Context => " ",
+                    LineKind::Added => "+",
+                    LineKind::Removed => "-",
+                };
+                let target_ln = u64::from(show_num.unwrap_or(0));
+                let on_c = on_comment.clone();
+                cell = cell
+                    .when_some(bg, gpui::Styled::bg)
+                    .hover(|st| st.bg(theme::role(ColorRole::BackgroundHover)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(44.))
+                            .pr(px(8.))
+                            .text_right()
+                            .text_color(num_ink)
+                            .child(show_num.map(|n| n.to_string()).unwrap_or_default()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(18.))
+                            .text_center()
+                            .text_color(mark_ink)
+                            .child(marker),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .overflow_hidden()
+                            .when(!wrap_code, gpui::Styled::whitespace_nowrap)
+                            .child(styled_diff_code(dl, settings)),
+                    );
+                if can_comment && target_ln > 0 {
+                    cell = cell.child(
+                        div()
+                            .id(add_id)
+                            .absolute()
+                            .left(px(42.))
+                            .top(px(1.))
+                            .size(px(18.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .bg(theme::role(ColorRole::ButtonPrimary))
+                            .invisible()
+                            .group_hover(group, gpui::Styled::visible)
+                            .on_click(move |_, window, cx| on_c(target_ln, window, cx))
+                            .child(
+                                Icon::carbon(CarbonIcon::Add)
+                                    .size_length(px(12.))
+                                    .color(theme::role(ColorRole::TextOnColor)),
+                            ),
+                    );
+                }
+                cell
+            };
+
+            let left_cell = render_half("l", left_line, left_line.and_then(|l| l.old), true);
+            let right_cell = render_half("r", right_line, right_line.and_then(|l| l.new), false);
+            out = out.child(div().flex().w_full().child(left_cell).child(right_cell));
+
+            let mut row_annos = Vec::new();
+            for cand in [
+                right_line.and_then(|l| l.new),
+                left_line.and_then(|l| l.old),
+            ]
+            .into_iter()
+            .flatten()
+            .map(u64::from)
+            {
+                if cand > 0 && !seen_annos.contains(&cand) {
+                    let annos = annotations_for(hi, ri, cand);
+                    if !annos.is_empty() {
+                        seen_annos.insert(cand);
+                        row_annos.extend(annos);
+                    }
+                }
+            }
+            if !row_annos.is_empty() {
+                out = out.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .pt(px(8.))
+                        .pb(px(8.))
+                        .pl(px(if wide_pad { 62. } else { 16. }))
+                        .pr(px(if wide_pad { 24. } else { 16. }))
+                        .bg(theme::role(ColorRole::Layer01))
+                        .border_t_1()
+                        .border_b_1()
+                        .border_color(theme::role(ColorRole::BorderSubtle01))
+                        .children(row_annos),
+                );
+            }
+        }
+    }
+    out
+}
+
 /// Extract the old path from a `rename from <path>` patch line, if present.
 pub(crate) fn renamed_from(patch: &str) -> Option<String> {
     patch
@@ -511,6 +798,21 @@ impl Desk {
     pub(super) fn use_split_diff(&self) -> bool {
         if self.settings.diff_auto_layout {
             self.panes.whole || self.right_width() >= 860.
+        } else {
+            self.settings.side_by_side
+        }
+    }
+
+    /// Whether the pull request `Code` tab uses side-by-side split layout.
+    pub(crate) fn pr_use_split(&self) -> bool {
+        if self.settings.diff_auto_layout {
+            let win_w = self.settings.frame.map_or(1280., |[_, _, w, _]| w as f32);
+            let left_w = if self.left_shown {
+                (self.settings.left as f32).max(crate::style::SIDEBAR_MIN_WIDTH)
+            } else {
+                0.
+            };
+            (win_w - left_w - 80.) >= 860.
         } else {
             self.settings.side_by_side
         }
@@ -1001,148 +1303,43 @@ impl Desk {
         cx: &Context<Self>,
     ) -> Div {
         let desk = cx.entity();
-        let wrap_code = self.settings.diff_wrap;
-        let mono_font = typography::font(FontFamilyKey::Mono, 400).family;
-        let mut out = div()
-            .flex()
-            .flex_col()
-            .font_family(mono_font)
-            .text_size(px(12.))
-            .line_height(px(ROW))
-            .bg(theme::role(ColorRole::Background))
-            .text_color(theme::role(ColorRole::TextPrimary));
-
-        for (hi, hunk) in hunks.iter().enumerate() {
-            out = out.child(
-                div()
-                    .px(px(16.))
-                    .py(px(4.))
-                    .bg(theme::role(ColorRole::LayerAccent01))
-                    .text_color(theme::role(ColorRole::TextSecondary))
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .child(hunk.header.clone()),
-            );
-            for (li, line) in hunk.lines.iter().enumerate() {
-                let line_no = line.new.or(line.old).unwrap_or(0) as usize;
-                let (bg, ink, _) = diff_palette(&self.settings, line.kind);
-                let num_ink = ink.unwrap_or_else(|| theme::role(ColorRole::TextHelper));
-                let mark_ink = ink.unwrap_or_else(|| theme::role(ColorRole::TextSecondary));
-                let marker = match line.kind {
-                    LineKind::Context => " ",
-                    LineKind::Added => "+",
-                    LineKind::Removed => "-",
-                };
-                let group = SharedString::from(format!("uni-ln-{fix}-{hi}-{li}"));
-                let add_id = SharedString::from(format!("uni-add-{fix}-{hi}-{li}"));
-                let d_comment = desk.clone();
-                let c_path = path_buf.to_path_buf();
-                out = out.child(
-                    div()
-                        .id(group.clone())
-                        .group(group.clone())
-                        .relative()
-                        .flex()
-                        .when_some(bg, gpui::Styled::bg)
-                        .hover(|st| st.bg(theme::role(ColorRole::BackgroundHover)))
-                        .child(
-                            div()
-                                .flex_none()
-                                .w(px(48.))
-                                .pr(px(8.))
-                                .text_right()
-                                .text_color(num_ink)
-                                .child(line.old.map(|n| n.to_string()).unwrap_or_default()),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .w(px(48.))
-                                .pr(px(8.))
-                                .text_right()
-                                .text_color(num_ink)
-                                .child(line.new.map(|n| n.to_string()).unwrap_or_default()),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .w(px(20.))
-                                .text_center()
-                                .text_color(mark_ink)
-                                .child(marker),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .overflow_hidden()
-                                .when(!wrap_code, gpui::Styled::whitespace_nowrap)
-                                .child(styled_diff_code(line, &self.settings)),
-                        )
-                        .when(!guest, |d| {
-                            d.child(
-                                div()
-                                    .id(add_id)
-                                    .absolute()
-                                    .left(px(84.))
-                                    .top(px(1.))
-                                    .size(px(18.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .bg(theme::role(ColorRole::ButtonPrimary))
-                                    .invisible()
-                                    .group_hover(group, gpui::Styled::visible)
-                                    .on_click(move |_, window, cx| {
-                                        let p = c_path.clone();
-                                        d_comment.update(cx, |d, cx| {
-                                            d.begin_comment(p, line_no, window, cx);
-                                        });
-                                    })
-                                    .child(
-                                        Icon::carbon(CarbonIcon::Add)
-                                            .size_length(px(12.))
-                                            .color(theme::role(ColorRole::TextOnColor)),
-                                    ),
-                            )
-                        }),
-                );
+        let c_path = path_buf.to_path_buf();
+        render_diff_hunks(
+            "uni",
+            fix,
+            hunks,
+            &self.settings,
+            false,
+            true,
+            !guest,
+            move |ln, window, cx| {
+                let p = c_path.clone();
+                desk.update(cx, |d, cx| {
+                    d.begin_comment(p, usize::try_from(ln).unwrap_or(0), window, cx);
+                });
+            },
+            |hi, li, ln| {
+                let line_no = usize::try_from(ln).unwrap_or(0);
                 if self.review.commenting.as_ref() == Some(&(path_buf.to_path_buf(), line_no)) {
-                    out = out.child(
-                        div()
-                            .pt(px(8.))
-                            .pb(px(8.))
-                            .pr(px(16.))
-                            .pl(px(116.))
-                            .bg(theme::role(ColorRole::Layer01))
-                            .border_t_1()
-                            .border_b_1()
-                            .border_color(theme::role(ColorRole::BorderSubtle01))
-                            .child(self.draft_comment_box(
-                                SharedString::from(format!("uni-draft-{fix}-{hi}-{li}")),
-                                cx,
-                            )),
-                    );
+                    vec![
+                        self.draft_comment_box(
+                            SharedString::from(format!("uni-draft-{fix}-{hi}-{li}")),
+                            cx,
+                        )
+                        .into_any_element(),
+                    ]
                 } else if let Some((_, said, at)) =
-                    file_comments.iter().find(|(ln, _, _)| *ln == line_no)
+                    file_comments.iter().find(|(n, _, _)| *n == line_no)
                 {
-                    out = out.child(
-                        div()
-                            .pt(px(8.))
-                            .pb(px(8.))
-                            .pr(px(16.))
-                            .pl(px(116.))
-                            .bg(theme::role(ColorRole::Layer01))
-                            .border_t_1()
-                            .border_b_1()
-                            .border_color(theme::role(ColorRole::BorderSubtle01))
-                            .child(self.comment_card(path_buf, line_no, said, *at, cx)),
-                    );
+                    vec![
+                        self.comment_card(path_buf, line_no, said, *at, cx)
+                            .into_any_element(),
+                    ]
+                } else {
+                    Vec::new()
                 }
-            }
-        }
-        out
+            },
+        )
     }
 
     /// Carbon side-by-side split diff view (`DiffFileHeader` + 2-column paired hunks +
@@ -1151,8 +1348,6 @@ impl Desk {
         let desk = cx.entity();
         let guest = self.is_read_only_host(s.host);
         let whole = self.panes.whole;
-        let wrap_code = self.settings.diff_wrap;
-        let mono_font = typography::font(FontFamilyKey::Mono, 400).family;
         let files = files_of(s, &self.review.scope).unwrap_or_default();
         let shown: Vec<&FileDiff> = files
             .iter()
@@ -1198,192 +1393,44 @@ impl Desk {
                 self.settings.highlight_words,
                 self.settings.diff_context,
             );
-            let mut file_box = div()
-                .flex()
-                .flex_col()
-                .font_family(mono_font.clone())
-                .text_size(px(12.))
-                .line_height(px(ROW))
-                .bg(theme::role(ColorRole::Background))
-                .text_color(theme::role(ColorRole::TextPrimary));
-
-            for (hi, hunk) in hunks.iter().enumerate() {
-                file_box = file_box.child(
-                    div()
-                        .px(px(16.))
-                        .py(px(4.))
-                        .bg(theme::role(ColorRole::LayerAccent01))
-                        .text_color(theme::role(ColorRole::TextSecondary))
-                        .whitespace_nowrap()
-                        .overflow_hidden()
-                        .child(hunk.header.clone()),
-                );
-                for (ri, (left_ix, right_ix)) in
-                    pair_split_rows(&hunk.lines).into_iter().enumerate()
-                {
-                    let left_line = left_ix.map(|i| &hunk.lines[i]);
-                    let right_line = right_ix.map(|i| &hunk.lines[i]);
-                    let comment_line_no = right_line
-                        .and_then(|l| l.new)
-                        .or_else(|| left_line.and_then(|l| l.old))
-                        .unwrap_or(0) as usize;
-
-                    let render_half = |side_tag: &'static str,
-                                       half_line: Option<&DiffLine>,
-                                       show_num: Option<u32>,
-                                       is_left: bool|
-                     -> gpui::Stateful<Div> {
-                        let group = SharedString::from(format!("spl-{side_tag}-{fix}-{hi}-{ri}"));
-                        let add_id =
-                            SharedString::from(format!("spl-add-{side_tag}-{fix}-{hi}-{ri}"));
-                        let mut cell = div()
-                            .id(group.clone())
-                            .group(group.clone())
-                            .relative()
-                            .flex()
-                            .flex_1()
-                            .w_1_2()
-                            .min_w(px(0.))
-                            .when(is_left, |d| {
-                                d.border_r_1()
-                                    .border_color(theme::role(ColorRole::BorderSubtle01))
-                            });
-                        let Some(dl) = half_line else {
-                            return cell
-                                .bg(theme::role(ColorRole::Layer01))
-                                .child(div().h(px(ROW)));
-                        };
-                        let cell_kind = if (is_left && dl.kind == LineKind::Added)
-                            || (!is_left && dl.kind == LineKind::Removed)
-                        {
-                            LineKind::Context
-                        } else {
-                            dl.kind
-                        };
-                        let (bg, ink, _) = diff_palette(&self.settings, cell_kind);
-                        let num_ink = ink.unwrap_or_else(|| theme::role(ColorRole::TextHelper));
-                        let mark_ink = ink.unwrap_or_else(|| theme::role(ColorRole::TextSecondary));
-                        let marker = match cell_kind {
-                            LineKind::Context => " ",
-                            LineKind::Added => "+",
-                            LineKind::Removed => "-",
-                        };
-                        let target_ln = show_num.unwrap_or(0) as usize;
-                        let d_comment = desk.clone();
-                        let c_path = path_buf.clone();
-                        cell = cell
-                            .when_some(bg, gpui::Styled::bg)
-                            .hover(|st| st.bg(theme::role(ColorRole::BackgroundHover)))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .w(px(44.))
-                                    .pr(px(8.))
-                                    .text_right()
-                                    .text_color(num_ink)
-                                    .child(show_num.map(|n| n.to_string()).unwrap_or_default()),
+            let d_comment = desk.clone();
+            let c_path = path_buf.clone();
+            let file_box = render_diff_hunks(
+                "spl",
+                fix,
+                &hunks,
+                &self.settings,
+                true,
+                whole,
+                !guest,
+                move |ln, window, cx| {
+                    let p = c_path.clone();
+                    d_comment.update(cx, |d, cx| {
+                        d.begin_comment(p, usize::try_from(ln).unwrap_or(0), window, cx);
+                    });
+                },
+                |hi, ri, ln| {
+                    let line_no = usize::try_from(ln).unwrap_or(0);
+                    if self.review.commenting.as_ref() == Some(&(path_buf.clone(), line_no)) {
+                        vec![
+                            self.draft_comment_box(
+                                SharedString::from(format!("split-draft-{fix}-{hi}-{ri}")),
+                                cx,
                             )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .w(px(18.))
-                                    .text_center()
-                                    .text_color(mark_ink)
-                                    .child(marker),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .overflow_hidden()
-                                    .when(!wrap_code, gpui::Styled::whitespace_nowrap)
-                                    .child(styled_diff_code(dl, &self.settings)),
-                            );
-                        if !guest && target_ln > 0 {
-                            cell = cell.child(
-                                div()
-                                    .id(add_id)
-                                    .absolute()
-                                    .left(px(42.))
-                                    .top(px(1.))
-                                    .size(px(18.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .bg(theme::role(ColorRole::ButtonPrimary))
-                                    .invisible()
-                                    .group_hover(group, gpui::Styled::visible)
-                                    .on_click(move |_, window, cx| {
-                                        let p = c_path.clone();
-                                        d_comment.update(cx, |d, cx| {
-                                            d.begin_comment(p, target_ln, window, cx);
-                                        });
-                                    })
-                                    .child(
-                                        Icon::carbon(CarbonIcon::Add)
-                                            .size_length(px(12.))
-                                            .color(theme::role(ColorRole::TextOnColor)),
-                                    ),
-                            );
-                        }
-                        cell
-                    };
-
-                    let left_cell =
-                        render_half("l", left_line, left_line.and_then(|l| l.old), true);
-                    let right_cell =
-                        render_half("r", right_line, right_line.and_then(|l| l.new), false);
-                    file_box =
-                        file_box.child(div().flex().w_full().child(left_cell).child(right_cell));
-
-                    if comment_line_no > 0 {
-                        let anno_pad_l = if whole { 62. } else { 16. };
-                        let anno_pad_r = if whole { 24. } else { 16. };
-                        if self.review.commenting.as_ref()
-                            == Some(&(path_buf.clone(), comment_line_no))
-                        {
-                            file_box = file_box.child(
-                                div()
-                                    .pt(px(8.))
-                                    .pb(px(8.))
-                                    .pl(px(anno_pad_l))
-                                    .pr(px(anno_pad_r))
-                                    .bg(theme::role(ColorRole::Layer01))
-                                    .border_t_1()
-                                    .border_b_1()
-                                    .border_color(theme::role(ColorRole::BorderSubtle01))
-                                    .child(self.draft_comment_box(
-                                        SharedString::from(format!("split-draft-{fix}-{hi}-{ri}")),
-                                        cx,
-                                    )),
-                            );
-                        } else if let Some((_, said, at)) = file_comments
-                            .iter()
-                            .find(|(ln, _, _)| *ln == comment_line_no)
-                        {
-                            file_box = file_box.child(
-                                div()
-                                    .pt(px(8.))
-                                    .pb(px(8.))
-                                    .pl(px(anno_pad_l))
-                                    .pr(px(anno_pad_r))
-                                    .bg(theme::role(ColorRole::Layer01))
-                                    .border_t_1()
-                                    .border_b_1()
-                                    .border_color(theme::role(ColorRole::BorderSubtle01))
-                                    .child(self.comment_card(
-                                        &path_buf,
-                                        comment_line_no,
-                                        said,
-                                        *at,
-                                        cx,
-                                    )),
-                            );
-                        }
+                            .into_any_element(),
+                        ]
+                    } else if let Some((_, said, at)) =
+                        file_comments.iter().find(|(n, _, _)| *n == line_no)
+                    {
+                        vec![
+                            self.comment_card(&path_buf, line_no, said, *at, cx)
+                                .into_any_element(),
+                        ]
+                    } else {
+                        Vec::new()
                     }
-                }
-            }
+                },
+            );
             list = list.child(file_box);
         }
 

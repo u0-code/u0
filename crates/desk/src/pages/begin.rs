@@ -322,8 +322,7 @@ impl Desk {
             })
             .to_string();
 
-            let own_wt =
-                prefs.and_then(|p| p.over.get("worktree").and_then(serde_json::Value::as_bool));
+            let own_wt = prefs.and_then(crate::settings::Prefs::own_worktree);
             let (works_name, works_from) = if is_git {
                 let wt = own_wt.unwrap_or(set.worktree);
                 (

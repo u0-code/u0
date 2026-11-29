@@ -286,13 +286,24 @@ impl Sessions {
         events: Option<Vec<store::Event>>,
         probe: Option<&Probe>,
     ) -> Read {
-        let Some(s) = self.at(key).filter(|s| s.state == State::Closed) else {
+        let Some(s) = self.at(key).filter(|s| {
+            s.state == State::Closed || (s.items.is_empty() && matches!(s.state, State::Broken(_)))
+        }) else {
             return Read::Left;
         };
-        // A subagent has no other copy; any other is loaded from its agent.
-        let cut = |e: &[store::Event]| s.parent.is_none() && store::cut_short(e);
+        let broken = match &s.state {
+            State::Broken(why) => Some(why.clone()),
+            _ => None,
+        };
+        // A subagent or a broken worktree has no live agent copy; any other is loaded from its agent.
+        let cut =
+            |e: &[store::Event]| broken.is_none() && s.parent.is_none() && store::cut_short(e);
         let Some(events) = events.filter(|e| !e.is_empty()) else {
-            return Read::Unrecorded;
+            return if broken.is_some() {
+                Read::Left
+            } else {
+                Read::Unrecorded
+            };
         };
         if cut(&events) {
             return Read::Unrecorded;
@@ -300,6 +311,9 @@ impl Sessions {
         let s = self.at_mut(key).expect("found above");
         s.forget();
         s.replay(events);
+        if let Some(why) = broken {
+            s.state = State::Broken(why);
+        }
         s.recorded = true;
         if s.options.is_empty()
             && let Some(p) = probe

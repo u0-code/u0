@@ -300,7 +300,12 @@ impl Pages {
         });
         cx.subscribe(&copy_untracked, |this, input, e: &InputEvent, cx| {
             if let InputEvent::Change = e {
-                if this.edited_locked(&["copy_untracked", "prefs"]) {
+                let keys: &[&str] = if this.pages.scope.is_some() {
+                    &["copy_untracked", "prefs"]
+                } else {
+                    &["copy_untracked"]
+                };
+                if this.edited_locked(keys) {
                     return;
                 }
                 let next = input.read(cx).value().trim().to_owned();
@@ -416,7 +421,12 @@ impl Pages {
         });
         cx.subscribe(&branch_template_input, |this, input, e: &InputEvent, cx| {
             if let InputEvent::Change = e {
-                if this.edited_locked(&["branch_template", "prefs"]) {
+                let keys: &[&str] = if this.pages.scope.is_some() {
+                    &["branch_template", "prefs"]
+                } else {
+                    &["branch_template"]
+                };
+                if this.edited_locked(keys) {
                     return;
                 }
                 let next = input.read(cx).value().trim().to_owned();

@@ -29,7 +29,7 @@ use u0ui::{
 mod aside;
 
 use crate::{
-    aside::diff::{is_test, parse_hunks_context, renamed_from},
+    aside::diff::{is_test, parse_hunks_context, renamed_from, render_diff_hunks},
     desk::{Desk, forge::Tab},
     fonts::Faces,
     github::{Act, Detail, Item},
@@ -116,6 +116,11 @@ impl Desk {
             Some(Ok(d)) => d,
         };
         if f.tab == Tab::Code {
+            let max_code_w = if self.pr_use_split() {
+                px(1440.)
+            } else {
+                px(960.)
+            };
             let head = div()
                 .flex()
                 .flex_col()
@@ -135,7 +140,7 @@ impl Desk {
                     .child(
                         div()
                             .w_full()
-                            .max_w(px(960.))
+                            .max_w(max_code_w)
                             .h_full()
                             .child(self.pr_code(d, cx)),
                     ),
@@ -708,6 +713,145 @@ impl Desk {
                 continue;
             }
             let hunks = parse_hunks_context(&patch_chunk, highlight_words, diff_context);
+            let split = self.pr_use_split();
+            let custom_look = split
+                || readonly
+                || self.settings.diff_theme_colors
+                || self.settings.blue_orange
+                || self.settings.diff_wrap;
+            let build_annos = |hi: usize, li: usize, line_no: u64| -> Vec<AnyElement> {
+                let mut annos: Vec<AnyElement> = Vec::new();
+                for t in d
+                    .threads
+                    .iter()
+                    .filter(|t| t.path == path && t.line == Some(line_no))
+                {
+                    annos.push(Self::pr_thread_card(t, true, readonly, cx).into_any_element());
+                }
+                if let Some(l) = r.lines.iter().find(|l| l.path == path && l.line == line_no) {
+                    let at = r
+                        .line_times
+                        .get(&(l.path.clone(), l.line))
+                        .copied()
+                        .unwrap_or_else(std::time::SystemTime::now);
+                    let clock = when::clock(at, twelve);
+                    let (d_edit, d_del) = (desk.clone(), desk.clone());
+                    let (ep, dp) = (l.path.clone(), l.path.clone());
+                    let el = l.line;
+                    annos.push(
+                        ReviewThreadCard::new(SharedString::from(format!(
+                            "pr-draft-{fix}-{hi}-{li}"
+                        )))
+                        .draft(true)
+                        .in_diff(true)
+                        .comments([ReviewComment::new(crate::tr("You"), clock, l.body.clone())
+                            .note(crate::tr_with("on line %{n}", &[("n", &el)]))
+                            .icon(CarbonIcon::User)
+                            .color(u0ui::components::avatar::AvatarColor::Gray)])
+                        .texts(ReviewThreadTexts {
+                            reply: crate::tr("Reply…"),
+                            reply_label: crate::tr("Reply"),
+                            resolve: crate::tr("Resolve conversation"),
+                            unresolve: crate::tr("Unresolve"),
+                            add_to_chat: crate::tr("Add to thread"),
+                            pending: crate::tr("Pending"),
+                            not_sent: crate::tr("Not sent yet"),
+                            edit: crate::tr("Edit"),
+                            delete: crate::tr("Delete"),
+                        })
+                        .on_edit(move |window, cx| {
+                            let p = ep.clone();
+                            d_edit.update(cx, |this, cx| {
+                                this.begin_line(p, el, window, cx);
+                            });
+                        })
+                        .on_delete(move |_, cx| {
+                            let p = dp.clone();
+                            d_del.update(cx, |this, cx| this.drop_line(&p, el, cx));
+                        })
+                        .into_any_element(),
+                    );
+                }
+                if r.commenting.as_ref() == Some(&(path.clone(), line_no)) {
+                    let (d_save, d_cancel) = (desk.clone(), desk.clone());
+                    annos.push(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.))
+                            .p(px(12.))
+                            .bg(theme::role(ColorRole::Layer02))
+                            .border_1()
+                            .border_color(theme::role(ColorRole::BorderSubtle01))
+                            .child(
+                                Textarea::new(
+                                    SharedString::from(format!("pr-note-{fix}-{hi}-{li}")),
+                                    &r.note,
+                                )
+                                .placeholder(crate::tr("Comment on this line"))
+                                .rows(2)
+                                .layer(LayerLevel::Two),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .justify_end()
+                                    .gap(px(8.))
+                                    .child(
+                                        Button::new(
+                                            SharedString::from(format!(
+                                                "pr-note-cancel-{fix}-{hi}-{li}"
+                                            )),
+                                            crate::tr("Cancel"),
+                                        )
+                                        .variant(ButtonVariant::Ghost)
+                                        .size(ButtonSize::Sm)
+                                        .on_click(
+                                            move |_, _, cx| {
+                                                d_cancel.update(cx, Desk::cancel_line);
+                                            },
+                                        ),
+                                    )
+                                    .child(
+                                        Button::new(
+                                            SharedString::from(format!(
+                                                "pr-note-save-{fix}-{hi}-{li}"
+                                            )),
+                                            crate::tr("Save"),
+                                        )
+                                        .variant(ButtonVariant::Primary)
+                                        .size(ButtonSize::Sm)
+                                        .on_click(
+                                            move |_, _, cx| {
+                                                d_save.update(cx, Desk::add_line);
+                                            },
+                                        ),
+                                    ),
+                            )
+                            .into_any_element(),
+                    );
+                }
+                annos
+            };
+            if custom_look {
+                let d_comment = desk.clone();
+                let c_path = path.clone();
+                list = list.child(render_diff_hunks(
+                    "pr",
+                    fix,
+                    &hunks,
+                    &self.settings,
+                    split,
+                    true,
+                    !readonly,
+                    move |ln, window, cx| {
+                        let p = c_path.clone();
+                        d_comment.update(cx, |this, cx| this.begin_line(p, ln, window, cx));
+                    },
+                    build_annos,
+                ));
+                continue;
+            }
             let line_numbers: Vec<Vec<u64>> = hunks
                 .iter()
                 .map(|h| {
@@ -719,123 +863,15 @@ impl Desk {
                 .collect();
             let mut view = DiffView::new(SharedString::from(format!("pr-dfv-{fix}-{path}")))
                 .comment_label(crate::tr("Comment on this line"));
+            let mut seen_annos = std::collections::HashSet::<u64>::new();
             for (hi, lines) in line_numbers.iter().enumerate() {
                 for (li, &line_no) in lines.iter().enumerate() {
-                    if line_no == 0 {
+                    if line_no == 0 || seen_annos.contains(&line_no) {
                         continue;
                     }
-                    let mut annos: Vec<AnyElement> = Vec::new();
-                    for t in d
-                        .threads
-                        .iter()
-                        .filter(|t| t.path == path && t.line == Some(line_no))
-                    {
-                        annos.push(Self::pr_thread_card(t, true, readonly, cx).into_any_element());
-                    }
-                    if let Some(l) = r.lines.iter().find(|l| l.path == path && l.line == line_no) {
-                        let at = r
-                            .line_times
-                            .get(&(l.path.clone(), l.line))
-                            .copied()
-                            .unwrap_or_else(std::time::SystemTime::now);
-                        let clock = when::clock(at, twelve);
-                        let (d_edit, d_del) = (desk.clone(), desk.clone());
-                        let (ep, dp) = (l.path.clone(), l.path.clone());
-                        let el = l.line;
-                        annos.push(
-                            ReviewThreadCard::new(SharedString::from(format!(
-                                "pr-draft-{fix}-{hi}-{li}"
-                            )))
-                            .draft(true)
-                            .in_diff(true)
-                            .comments([ReviewComment::new(crate::tr("You"), clock, l.body.clone())
-                                .note(crate::tr_with("on line %{n}", &[("n", &el)]))
-                                .icon(CarbonIcon::User)
-                                .color(u0ui::components::avatar::AvatarColor::Gray)])
-                            .texts(ReviewThreadTexts {
-                                reply: crate::tr("Reply…"),
-                                reply_label: crate::tr("Reply"),
-                                resolve: crate::tr("Resolve conversation"),
-                                unresolve: crate::tr("Unresolve"),
-                                add_to_chat: crate::tr("Add to thread"),
-                                pending: crate::tr("Pending"),
-                                not_sent: crate::tr("Not sent yet"),
-                                edit: crate::tr("Edit"),
-                                delete: crate::tr("Delete"),
-                            })
-                            .on_edit(move |window, cx| {
-                                let p = ep.clone();
-                                d_edit.update(cx, |this, cx| {
-                                    this.begin_line(p, el, window, cx);
-                                });
-                            })
-                            .on_delete(move |_, cx| {
-                                let p = dp.clone();
-                                d_del.update(cx, |this, cx| this.drop_line(&p, el, cx));
-                            })
-                            .into_any_element(),
-                        );
-                    }
-                    if r.commenting.as_ref() == Some(&(path.clone(), line_no)) {
-                        let (d_save, d_cancel) = (desk.clone(), desk.clone());
-                        annos.push(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(8.))
-                                .p(px(12.))
-                                .bg(theme::role(ColorRole::Layer02))
-                                .border_1()
-                                .border_color(theme::role(ColorRole::BorderSubtle01))
-                                .child(
-                                    Textarea::new(
-                                        SharedString::from(format!("pr-note-{fix}-{hi}-{li}")),
-                                        &r.note,
-                                    )
-                                    .placeholder(crate::tr("Comment on this line"))
-                                    .rows(2)
-                                    .layer(LayerLevel::Two),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .justify_end()
-                                        .gap(px(8.))
-                                        .child(
-                                            Button::new(
-                                                SharedString::from(format!(
-                                                    "pr-note-cancel-{fix}-{hi}-{li}"
-                                                )),
-                                                crate::tr("Cancel"),
-                                            )
-                                            .variant(ButtonVariant::Ghost)
-                                            .size(ButtonSize::Sm)
-                                            .on_click(
-                                                move |_, _, cx| {
-                                                    d_cancel.update(cx, Desk::cancel_line);
-                                                },
-                                            ),
-                                        )
-                                        .child(
-                                            Button::new(
-                                                SharedString::from(format!(
-                                                    "pr-note-save-{fix}-{hi}-{li}"
-                                                )),
-                                                crate::tr("Save"),
-                                            )
-                                            .variant(ButtonVariant::Primary)
-                                            .size(ButtonSize::Sm)
-                                            .on_click(
-                                                move |_, _, cx| {
-                                                    d_save.update(cx, Desk::add_line);
-                                                },
-                                            ),
-                                        ),
-                                )
-                                .into_any_element(),
-                        );
-                    }
+                    let mut annos = build_annos(hi, li, line_no);
                     if !annos.is_empty() {
+                        seen_annos.insert(line_no);
                         let content = if annos.len() == 1 {
                             annos.pop().expect("len == 1")
                         } else {

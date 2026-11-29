@@ -140,6 +140,17 @@ impl Desk {
 
     /// Add a project from the palette: open it, or open the palette at it.
     pub fn add_project_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.setting_locked_on(self.palette.on, &["folders"]) {
+            let Some(host) = self
+                .machines
+                .iter()
+                .find(|m| !self.setting_locked_on(m.host, &["folders"]))
+                .map(|m| m.host)
+            else {
+                return;
+            };
+            self.palette.on = host;
+        }
         if !self.palette.open {
             self.toggle_palette(window, cx);
         }
@@ -148,6 +159,17 @@ impl Desk {
 
     /// Clone a repository from the palette, opened at its page.
     pub fn clone_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.setting_locked_on(self.palette.on, &["folders"]) {
+            let Some(host) = self
+                .machines
+                .iter()
+                .find(|m| !self.setting_locked_on(m.host, &["folders"]))
+                .map(|m| m.host)
+            else {
+                return;
+            };
+            self.palette.on = host;
+        }
         if !self.palette.open {
             self.toggle_palette(window, cx);
         }
@@ -277,6 +299,9 @@ impl Desk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.setting_locked_on(p.host, &["folders"]) {
+            return;
+        }
         let dir = p.folder.clone();
         self.call(p.host, crate::proto::Call::MakeFolder { dir });
         if self.prefs(p).archived {
@@ -673,7 +698,9 @@ impl Desk {
     /// another (macOS's folder picker shows this Mac's).
     fn parent_row(&self) -> Row {
         let on = self.palette.on;
-        let choose = if on == crate::hub::Host::HERE {
+        let choose = if on == crate::hub::Host::HERE
+            && !self.setting_locked_on(crate::hub::Host::HERE, &["projects_in"])
+        {
             Act::ChooseParent
         } else {
             Act::On(on)
@@ -688,7 +715,7 @@ impl Desk {
         let writable: Vec<&crate::hub::Machine> = self
             .machines
             .iter()
-            .filter(|m| m.up == crate::hub::Up::On && !self.is_read_only_host(m.host))
+            .filter(|m| m.up == crate::hub::Up::On && !self.setting_locked_on(m.host, &["folders"]))
             .collect();
         if writable.len() < 2 {
             return Vec::new();

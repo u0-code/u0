@@ -569,7 +569,13 @@ impl Server {
                 (self.shared.send)(Event::Index(index));
                 self.say_tasks();
             }
-            Call::SaveSettings(settings) => settings.save(&self.shared.home),
+            Call::SaveSettings(settings) => {
+                if let Some(effective) = settings.save_checked(&self.shared.home)
+                    && effective != *settings
+                {
+                    (self.shared.send)(Event::Settings(Box::new(effective)));
+                }
+            }
             Call::Share(share) => self.share(share),
             Call::SetTask(task) => self.shared.set_task(task),
             Call::DropTask(id) => self.drop_task(id),

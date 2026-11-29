@@ -811,12 +811,14 @@ impl Desk {
             .to_owned();
         let new_name_val = self.onboarding.new_name.read(cx).value().trim().to_owned();
         let tab = self.onboarding.tab.as_ref();
-        let can_submit = match tab {
-            "open" => !folder_val.is_empty(),
-            "clone" => Source::read(&url_val).is_some(),
-            "new" => !new_name_val.is_empty(),
-            _ => false,
-        };
+        let folders_locked = self.setting_locked_on(host, &["folders"]);
+        let can_submit = !folders_locked
+            && match tab {
+                "open" => !folder_val.is_empty(),
+                "clone" => Source::read(&url_val).is_some(),
+                "new" => !new_name_val.is_empty(),
+                _ => false,
+            };
 
         let machine_row = || {
             let desk = cx.entity();
@@ -1176,6 +1178,9 @@ impl Desk {
             .flex_col()
             .on_drop(
                 cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
+                    if this.setting_locked_on(Host::HERE, &["folders"]) {
+                        return;
+                    }
                     if let Some(first) = paths.paths().first() {
                         let dir = if first.is_dir() {
                             first.clone()

@@ -256,7 +256,7 @@ impl Desk {
         let side = gpui::Focusable::focus_handle(self.side.read(cx), cx);
         let line = gpui::Focusable::focus_handle(self.composer.input.read(cx), cx);
         let mut areas = Vec::new();
-        if self.sidebar_shown(window) {
+        if self.sidebar_shown(window) && !self.projects().is_empty() {
             areas.push(Area::Sidebar);
         }
         let thread_visible =
@@ -802,21 +802,29 @@ impl Desk {
         }
         rows.push(key("go_to_file", "Go to file"));
         rows.push(key("search_words", "Search project contents"));
-        rows.push(Row::new(
-            "folder-plus",
-            crate::tr("New project"),
-            Act::Sub(Sub::Make),
-        ));
-        rows.push(Row::new(
-            "folder",
-            crate::tr("Add project"),
-            Act::Sub(Sub::Add),
-        ));
-        rows.push(Row::new(
-            "sun",
-            crate::tr("Change appearance"),
-            Act::Sub(Sub::Look),
-        ));
+        let any_folders_writable = self
+            .machines
+            .iter()
+            .any(|m| !self.setting_locked_on(m.host, &["folders"]));
+        if any_folders_writable {
+            rows.push(Row::new(
+                "folder-plus",
+                crate::tr("New project"),
+                Act::Sub(Sub::Make),
+            ));
+            rows.push(Row::new(
+                "folder",
+                crate::tr("Add project"),
+                Act::Sub(Sub::Add),
+            ));
+        }
+        if !self.setting_locked_on(crate::hub::Host::HERE, &["look"]) {
+            rows.push(Row::new(
+                "sun",
+                crate::tr("Change appearance"),
+                Act::Sub(Sub::Look),
+            ));
+        }
         rows.push(key("next_area", "Focus next area"));
         rows.push(key("settings", "Open settings"));
         rows.push(Row::new(
@@ -851,18 +859,20 @@ impl Desk {
         if let Some(project) = self.chosen_project() {
             let pinned = self.prefs(&project).pinned;
             let name = self.project_name(&project);
-            rows.push(
-                Row::new(
-                    "pin",
-                    crate::tr(if pinned {
-                        "Unpin project"
-                    } else {
-                        "Pin project"
-                    }),
-                    Act::PinProject(project.clone()),
-                )
-                .sub(name.clone()),
-            );
+            if !self.setting_locked_on(project.host, &["prefs"]) {
+                rows.push(
+                    Row::new(
+                        "pin",
+                        crate::tr(if pinned {
+                            "Unpin project"
+                        } else {
+                            "Pin project"
+                        }),
+                        Act::PinProject(project.clone()),
+                    )
+                    .sub(name.clone()),
+                );
+            }
             rows.push(
                 Row::new(
                     "settings",
@@ -1057,16 +1067,18 @@ impl Desk {
                     Row::new("square-pen", title, Act::NewIn(p))
                 })
                 .collect();
-            for (look, word) in [
-                (crate::settings::Look::System, "System"),
-                (crate::settings::Look::Light, "Light"),
-                (crate::settings::Look::Dark, "Dark"),
-            ] {
-                suggested.push(Row::new(
-                    "sun",
-                    crate::tr_with("Change appearance: %{word}", &[("word", &crate::tr(word))]),
-                    Act::Look(look),
-                ));
+            if !self.setting_locked_on(crate::hub::Host::HERE, &["look"]) {
+                for (look, word) in [
+                    (crate::settings::Look::System, "System"),
+                    (crate::settings::Look::Light, "Light"),
+                    (crate::settings::Look::Dark, "Dark"),
+                ] {
+                    suggested.push(Row::new(
+                        "sun",
+                        crate::tr_with("Change appearance: %{word}", &[("word", &crate::tr(word))]),
+                        Act::Look(look),
+                    ));
+                }
             }
             groups.push(("Suggestions", suggested));
             groups.push((
@@ -1386,8 +1398,11 @@ impl Desk {
             Act::ProjectSettings(folder) => self.project_settings(&folder, window, cx),
             Act::BringIn(folder) => self.bring_threads(&folder, window, cx),
             Act::Look(look) => {
-                self.settings.look = look;
-                self.save_settings();
+                if !self.setting_locked_on(crate::hub::Host::HERE, &["look"]) {
+                    self.settings.look = look;
+                    self.sync_appearance(window, cx);
+                    self.save_settings();
+                }
             }
             Act::Tab(tab) => self.open_settings_tab(tab, window, cx),
             Act::File(name) => self.open_file(&name, window, cx),

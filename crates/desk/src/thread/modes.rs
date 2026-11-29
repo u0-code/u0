@@ -128,7 +128,9 @@ impl Desk {
     /// with `"Mode · listed by %{name}"` + `<Kbd>⇧⌘A</Kbd>` header and `⌘1..⌘9`
     /// keycaps (`ComposerMore.dc.html`).
     fn mode_list_panel(&self, _window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
-        let header = match self.session() {
+        let unbegun = self.unbegun();
+        let shown = self.session().or(unbegun.as_ref());
+        let header = match shown {
             Some(s) => crate::tr_with(
                 "Mode · listed by %{name}",
                 &[("name", &self.short_name_of(&s.meta.agent))],
@@ -136,8 +138,7 @@ impl Desk {
             None => crate::tr("Mode · this thread"),
         };
         let keys = crate::keys::keys_of(cx, "mode");
-        let (config, modes) = self
-            .session()
+        let (config, modes) = shown
             .and_then(modes_of)
             .unwrap_or_else(|| (None, Vec::new()));
         let active = modes

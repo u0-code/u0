@@ -105,6 +105,7 @@ pub struct Composer {
     pub noting: Option<usize>,
     pub note: Entity<InputState>,
     pub drafts: HashMap<u64, Draft>,
+    pub pending_line: Option<String>,
 }
 
 /// What goes with a session's draft besides its text, kept with that
@@ -209,6 +210,11 @@ impl Composer {
                     if !input.read(cx).value().is_empty() {
                         this.begin_unbegun(window, cx);
                     }
+                    if let Some(cur) = this.current
+                        && let Some(s) = this.sessions.at_mut(cur)
+                    {
+                        input.read(cx).value().trim().clone_into(&mut s.meta.unsent);
+                    }
                     this.composer.offer = 0;
                     this.composer.recalled = None;
                     // Editing what waits to go keeps it back.
@@ -259,6 +265,7 @@ impl Composer {
             noting: None,
             note,
             drafts: HashMap::new(),
+            pending_line: None,
         }
     }
 }
@@ -272,6 +279,7 @@ impl Desk {
     /// Put `text` in the composer in place of what it held, the cursor at
     /// its end, as though it had been typed.
     pub(crate) fn put_line(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer.pending_line = None;
         self.composer.input.update(cx, |i, cx| {
             i.set_value(text.to_owned(), window, cx);
             i.set_selected_range(text.len()..text.len(), cx);
@@ -1114,6 +1122,7 @@ impl Desk {
     /// chosen folder as an `@`-mention.
     pub(crate) fn attach_folders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.popup = crate::desk::Popup::Closed;
+        self.ensure_thread_session(window, cx);
         let can_additional = self.session().is_some_and(|s| {
             s.host == crate::hub::Host::HERE
                 && s.state == crate::session::State::Draft

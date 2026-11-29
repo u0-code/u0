@@ -875,13 +875,7 @@ impl Desk {
         if self.dictation.is_none() {
             self.speech = None;
         }
-        let refused = match self.machine(host) {
-            Some(m) if host != hub::Host::HERE => {
-                m.refused.is_some() || m.up != hub::Up::On || m.scope == crate::access::Scope::Read
-            }
-            _ => self.settings_refused.is_some(),
-        };
-        if !refused {
+        if !self.settings_readonly(host) {
             let settings = Box::new(self.settings_on(host).clone());
             self.call(host, Call::SaveSettings(settings));
         }
@@ -1125,7 +1119,7 @@ impl Desk {
     /// model and mode the settings begin with, and what was last chosen.
     fn fresh(&self, key: u64, agent: &str, p: &Place) -> Session {
         let set = self.settings_on(p.host);
-        let worktree = (self.prefs(p).worktree).unwrap_or(set.worktree);
+        let worktree = self.settings_in(Some(p)).worktree;
         let last = self.prefs(p).last.get(agent).cloned();
         let mut s = Session::new(key, agent, p.folder.clone());
         s.host = p.host;
@@ -1246,11 +1240,12 @@ impl Desk {
         self.refresh_git(key);
         // Its branch read again: it may have changed since it ran.
         self.look(key);
-        let closed = self
-            .sessions
-            .at(key)
-            .is_some_and(|s| s.state == State::Closed && !s.recorded);
-        if closed {
+        let needs_record = self.sessions.at(key).is_some_and(|s| {
+            !s.recorded
+                && (s.state == State::Closed
+                    || (s.items.is_empty() && matches!(s.state, State::Broken(_))))
+        });
+        if needs_record {
             self.read_record(key);
         }
         self.to_bottom(cx);
@@ -1424,6 +1419,9 @@ impl Desk {
     /// Ask for a folder of this Mac's to add as a project, and begin a
     /// session in it.
     pub fn add_project(window: &mut Window, cx: &mut Context<Self>) {
+        if Self::policy_locked_on(hub::Host::HERE, "folders") {
+            return;
+        }
         let answer = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -1435,7 +1433,9 @@ impl Desk {
                 && let Some(folder) = paths.into_iter().next()
             {
                 let _ = this.update_in(cx, |this, window, cx| {
-                    this.add_and_begin(&Place::new(hub::Host::HERE, folder), window, cx);
+                    if !this.setting_locked_on(hub::Host::HERE, &["folders"]) {
+                        this.add_and_begin(&Place::new(hub::Host::HERE, folder), window, cx);
+                    }
                 });
             }
         })
@@ -1487,9 +1487,6 @@ impl Desk {
             self.remove_checkout(wt, key);
         }
         self.clean_split(key);
-        if self.current == Some(key) {
-            self.current = None;
-        }
         cx.notify();
     }
 
@@ -1595,8 +1592,10 @@ impl Desk {
             }
             self.look(key);
         }
-        self.settings_on_mut(p.host).used(&p.folder);
-        self.save_settings_on(p.host);
+        if !self.setting_locked_on(p.host, &["folders"]) {
+            self.settings_on_mut(p.host).used(&p.folder);
+            self.save_settings_on(p.host);
+        }
         cx.notify();
     }
 
@@ -1782,6 +1781,12 @@ impl Desk {
             }
             return;
         }
+        if matches!(
+            popup,
+            Popup::Mode | Popup::Model | Popup::ModelMode | Popup::Base | Popup::Branch
+        ) {
+            self.ensure_thread_session(window, cx);
+        }
         // The pull requests a worktree can begin from are asked for once,
         // as their menu opens.
         if *popup == Popup::Base {
@@ -1817,6 +1822,9 @@ impl Desk {
     pub fn toggle_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) {
         let width = f32::from(window.viewport_size().width);
         if width - self.left_width() >= THREAD_LEAST {
+            if self.setting_locked_on(hub::Host::HERE, &["sidebar_hidden"]) {
+                return;
+            }
             self.settings.sidebar_hidden = !self.settings.sidebar_hidden;
             self.panes.left_over = false;
             self.save_settings();
@@ -2454,11 +2462,17 @@ impl Desk {
     /// t3code's least; dragged to under a quarter of its least, hidden.
     fn drag_left(&mut self, x: f32, window: &Window, cx: &mut Context<Self>) {
         if x < LEFT_LEAST / 4. {
-            self.settings.sidebar_hidden = true;
+            if !self.setting_locked_on(hub::Host::HERE, &["sidebar_hidden"]) {
+                self.settings.sidebar_hidden = true;
+            }
         } else {
-            let most = f32::from(window.viewport_size().width) - MIDDLE_LEAST;
-            self.settings.left = x.clamp(LEFT_LEAST, most.max(LEFT_LEAST)) as u32;
-            self.settings.sidebar_hidden = false;
+            if !self.setting_locked_on(hub::Host::HERE, &["left"]) {
+                let most = f32::from(window.viewport_size().width) - MIDDLE_LEAST;
+                self.settings.left = x.clamp(LEFT_LEAST, most.max(LEFT_LEAST)) as u32;
+            }
+            if !self.setting_locked_on(hub::Host::HERE, &["sidebar_hidden"]) {
+                self.settings.sidebar_hidden = false;
+            }
         }
         cx.notify();
     }
@@ -2472,6 +2486,9 @@ impl Desk {
     /// The right column's edge dragged to `x`: its width, leaving the
     /// session column its least.
     fn drag_right(&mut self, x: f32, window: &Window, cx: &mut Context<Self>) {
+        if self.setting_locked_on(hub::Host::HERE, &["right"]) {
+            return;
+        }
         let width = f32::from(window.viewport_size().width);
         let most = (width - THREAD_LEAST).max(RIGHT_LEAST);
         self.settings.right = (width - x).clamp(RIGHT_LEAST, most) as u32;
@@ -2490,6 +2507,9 @@ impl Desk {
 
 impl Render for Desk {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(line) = self.composer.pending_line.take() {
+            self.put_line(&line, window, cx);
+        }
         // Speech recognition ready for the composer's speech button.
         self.speech(window, cx);
         if self.draft_due().is_some() {

@@ -32,8 +32,20 @@ enum Plan {
         all_busy: bool,
     },
     /// A project: its display name, whether it is pinned, how many
-    /// threads were found in it since, and whether its server is read-only.
-    Project(Place, String, bool, usize, bool),
+    /// threads were found in it since, and server/policy lock flags.
+    #[allow(
+        clippy::struct_excessive_bools,
+        reason = "independent pinned, read-only, prefs-locked, and remove-locked flags for the menu"
+    )]
+    Project {
+        folder: Place,
+        name: String,
+        pinned: bool,
+        new: usize,
+        read_only: bool,
+        prefs_locked: bool,
+        remove_locked: bool,
+    },
     Server(Host, bool),
 }
 
@@ -106,7 +118,17 @@ impl Desk {
                     let pinned = d.prefs(&folder).pinned;
                     let new = d.found_in(&folder, store::Found::New).len();
                     let read_only = d.is_read_only_host(folder.host);
-                    Plan::Project(folder, name, pinned, new, read_only)
+                    let prefs_locked = d.setting_locked_on(folder.host, &["prefs"]);
+                    let remove_locked = d.setting_locked_on(folder.host, &["folders", "prefs"]);
+                    Plan::Project {
+                        folder,
+                        name,
+                        pinned,
+                        new,
+                        read_only,
+                        prefs_locked,
+                        remove_locked,
+                    }
                 }
                 Some(Row::Server(host)) => Plan::Server(host, d.is_read_only_host(host)),
                 _ => return menu,
@@ -129,9 +151,25 @@ impl Desk {
                 window,
                 cx,
             ),
-            Plan::Project(folder, name, pinned, new, read_only) => {
-                project_menu(menu, &folder, &name, pinned, new, read_only, desk)
-            }
+            Plan::Project {
+                folder,
+                name,
+                pinned,
+                new,
+                read_only,
+                prefs_locked,
+                remove_locked,
+            } => project_menu(
+                menu,
+                &folder,
+                &name,
+                pinned,
+                new,
+                read_only,
+                prefs_locked,
+                remove_locked,
+                desk,
+            ),
             Plan::Server(host, read_only) => server_menu(menu, host, read_only, desk),
         }
     }
@@ -523,6 +561,11 @@ fn chosen_menu(
         )
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    clippy::fn_params_excessive_bools,
+    reason = "renders the project context menu from pre-collected read-only and policy lock flags"
+)]
 fn project_menu(
     menu: PopupMenu,
     folder: &Place,
@@ -530,6 +573,8 @@ fn project_menu(
     pinned: bool,
     new: usize,
     read_only: bool,
+    prefs_locked: bool,
+    remove_locked: bool,
     desk: &Entity<Desk>,
 ) -> PopupMenu {
     let on = |f: fn(&mut Desk, &Place, &mut Window, &mut Context<Desk>)| {
@@ -590,7 +635,7 @@ fn project_menu(
             crate::tr("Rename"),
             CarbonIcon::Edit,
             String::new(),
-            read_only,
+            read_only || prefs_locked,
             on(|d, f, window, cx| d.begin_rename(Renaming::Project(f.clone()), window, cx)),
         ))
         .item(shortcut_item(
@@ -601,7 +646,7 @@ fn project_menu(
             }),
             CarbonIcon::Pin,
             String::new(),
-            read_only,
+            read_only || prefs_locked,
             on(|d, f, _, cx| d.toggle_project_pin(f, cx)),
         ))
         .item(shortcut_item(
@@ -628,12 +673,16 @@ fn project_menu(
             crate::tr("Archive project"),
             CarbonIcon::Archive,
             String::new(),
-            read_only,
+            read_only || prefs_locked,
             on(|d, f, _, cx| d.archive_project(f, cx)),
         ))
         .item(
-            ui::danger_item(crate::tr("Remove from u0"), "trash", read_only)
-                .on_click(move |_, window, cx| remove_click(window, cx)),
+            ui::danger_item(
+                crate::tr("Remove from u0"),
+                "trash",
+                read_only || remove_locked,
+            )
+            .on_click(move |_, window, cx| remove_click(window, cx)),
         )
 }
 

@@ -324,6 +324,9 @@ impl Desk {
                 .inside(HandleEdge::Leading)
                 .on_drag(RightEdge, |edge, _, _, cx| cx.new(|_| edge.clone()))
                 .on_double_click(cx.listener(|this, _, _, cx| {
+                    if this.setting_locked_on(crate::hub::Host::HERE, &["right"]) {
+                        return;
+                    }
                     this.settings.right = crate::settings::RIGHT;
                     this.save_settings();
                     cx.notify();

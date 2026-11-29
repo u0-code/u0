@@ -212,43 +212,46 @@ impl Desk {
             SharedString::from(global_val.clone())
         };
         let (desk_over, desk_mod) = (cx.entity(), cx.entity());
-        self.srow(id, crate::tr(title), crate::tr(about))
-            .project_override(
-                scope.is_some() && shown_val != global_val,
-                over_by,
-                inherited,
-                move |window, cx| {
-                    let g = global_val.clone();
-                    desk_over.update(cx, |this, cx| {
-                        if let Some(p) = this.pages.scope.clone() {
-                            let val = g.clone();
-                            this.edited_mut().hold(&p, |s| val.clone_into(of(s)));
-                            field(&this.pages)
-                                .clone()
-                                .update(cx, |i, cx| i.set_value(g, window, cx));
-                            this.save_edited();
-                            this.settings_took(cx);
-                        }
-                        cx.notify();
-                    });
-                },
-            )
-            .modified(
-                scope.is_none() && shown_val != default,
-                move |window, cx| {
-                    let default = default.clone();
-                    desk_mod.update(cx, |this, cx| {
-                        default.clone_into(of(this.edited_mut()));
+        let mut row = self.srow(id, crate::tr(title), crate::tr(about));
+        if scope.is_some() {
+            row = row.also_policy_key("prefs");
+        }
+        row.project_override(
+            scope.is_some() && shown_val != global_val,
+            over_by,
+            inherited,
+            move |window, cx| {
+                let g = global_val.clone();
+                desk_over.update(cx, |this, cx| {
+                    if let Some(p) = this.pages.scope.clone() {
+                        let val = g.clone();
+                        this.edited_mut().hold(&p, |s| val.clone_into(of(s)));
                         field(&this.pages)
                             .clone()
-                            .update(cx, |i, cx| i.set_value(default, window, cx));
+                            .update(cx, |i, cx| i.set_value(g, window, cx));
                         this.save_edited();
                         this.settings_took(cx);
-                        cx.notify();
-                    });
-                },
-            )
-            .text_input(field(&self.pages), faces, true)
+                    }
+                    cx.notify();
+                });
+            },
+        )
+        .modified(
+            scope.is_none() && shown_val != default,
+            move |window, cx| {
+                let default = default.clone();
+                desk_mod.update(cx, |this, cx| {
+                    default.clone_into(of(this.edited_mut()));
+                    field(&this.pages)
+                        .clone()
+                        .update(cx, |i, cx| i.set_value(default, window, cx));
+                    this.save_edited();
+                    this.settings_took(cx);
+                    cx.notify();
+                });
+            },
+        )
+        .text_input(field(&self.pages), faces, true)
     }
 
     fn worktree_location_srow(&self, scoped: bool, faces: &Faces, cx: &mut Context<Self>) -> SRow {

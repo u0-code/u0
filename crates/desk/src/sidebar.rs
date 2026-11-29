@@ -115,6 +115,9 @@ impl Desk {
             .overflow_hidden()
             // Folders dropped from Finder become projects on this Mac.
             .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
+                if this.setting_locked_on(Host::HERE, &["folders"]) {
+                    return;
+                }
                 for dir in paths.paths().iter().filter(|p| p.is_dir()) {
                     this.adopt(&Place::new(Host::HERE, dir.clone()));
                 }
@@ -133,6 +136,9 @@ impl Desk {
                     .inside(HandleEdge::Trailing)
                     .on_drag(LeftEdge, |edge, _, _, cx| cx.new(|_| edge.clone()))
                     .on_double_click(cx.listener(|this, _, _, cx| {
+                        if this.setting_locked_on(Host::HERE, &["left"]) {
+                            return;
+                        }
                         this.settings.left = crate::settings::LEFT;
                         this.save_settings();
                         cx.notify();

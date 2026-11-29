@@ -246,6 +246,9 @@ impl Desk {
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut Prefs),
     ) {
+        if self.setting_locked_on(p.host, &["prefs"]) {
+            return;
+        }
         let mut prefs = self.prefs(p);
         f(&mut prefs);
         let all = &mut self.settings_on_mut(p.host).prefs;
@@ -281,7 +284,13 @@ impl Desk {
 
     /// Whether new sessions in the project work in a worktree of their own.
     pub fn set_project_worktree(&mut self, p: &Place, on: bool, cx: &mut Context<Self>) {
-        self.set_prefs(p, cx, |p| p.worktree = Some(on));
+        if self.setting_locked_on(p.host, &["worktree", "prefs"]) {
+            return;
+        }
+        self.set_prefs(p, cx, |p| {
+            p.worktree = Some(on);
+            p.over.remove("worktree");
+        });
     }
 
     /// The folder new and cloned projects go in on `host`, as its settings
@@ -310,7 +319,7 @@ impl Desk {
 
     /// Clone `url` into `to`, unless a clone goes on already.
     pub fn clone_into(&mut self, to: Place, url: String, cx: &mut Context<Self>) {
-        if self.adding.cloning.is_some() {
+        if self.adding.cloning.is_some() || self.setting_locked_on(to.host, &["folders"]) {
             return;
         }
         self.adding.cloning = Some(crate::hub::Install {
@@ -345,6 +354,9 @@ impl Desk {
         publish: bool,
         cx: &mut Context<Self>,
     ) {
+        if self.setting_locked_on(host, &["folders"]) {
+            return;
+        }
         let name = name.trim().to_owned();
         if name.is_empty() {
             return;
@@ -382,11 +394,16 @@ impl Desk {
 
     /// Ask for the folder new and cloned projects go in on this Mac.
     pub fn choose_parent(window: &mut gpui::Window, cx: &mut Context<Self>) {
+        if Self::policy_locked_on(Host::HERE, "projects_in") {
+            return;
+        }
         Self::ask_folder(
             "Put them here",
             |d, folder, _, _| {
-                d.settings.projects_in = Some(folder);
-                d.save_settings();
+                if !d.setting_locked_on(Host::HERE, &["projects_in"]) {
+                    d.settings.projects_in = Some(folder);
+                    d.save_settings();
+                }
             },
             window,
             cx,
@@ -423,6 +440,9 @@ impl Desk {
     /// Make `p` a project on its server, listed with the agents' sessions
     /// in it; one new offers the threads they keep there to bring in.
     pub(crate) fn adopt(&mut self, p: &Place) {
+        if self.setting_locked_on(p.host, &["folders"]) {
+            return;
+        }
         let new = !self.settings_on(p.host).folders.contains(&p.folder);
         self.settings_on_mut(p.host).used(&p.folder);
         self.save_settings_on(p.host);

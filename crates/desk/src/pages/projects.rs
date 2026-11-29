@@ -455,9 +455,7 @@ impl Desk {
             agent_row.into_search_row(),
         ];
         if self.held.get(folder).is_some_and(|h| h.repo) {
-            let worktree = prefs
-                .worktree
-                .unwrap_or(self.settings_on(folder.host).worktree);
+            let worktree = self.settings_in(Some(folder)).worktree;
             let (desk, dir) = (cx.entity(), folder.clone());
             settings_rows.push(
                 self.srow(
@@ -466,6 +464,7 @@ impl Desk {
                     crate::tr("In the folder, or a worktree on a new branch."),
                 )
                 .policy_key("prefs")
+                .also_policy_key("worktree")
                 .segmented(
                     [
                         (crate::tr("Local"), false),
@@ -1074,6 +1073,9 @@ impl Desk {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.setting_locked_on(folder.host, &["folders", "prefs"]) {
+            return;
+        }
         self.pages.confirm_remove_project = Some(folder.clone());
         cx.notify();
     }
@@ -1131,6 +1133,9 @@ impl Desk {
     }
 
     fn remove_project(&mut self, folder: &Place, cx: &mut Context<Self>) {
+        if self.setting_locked_on(folder.host, &["folders", "prefs"]) {
+            return;
+        }
         let keys: Vec<u64> = self
             .sessions
             .all

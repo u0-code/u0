@@ -169,12 +169,13 @@ impl Desk {
         s.holds(repo, repos);
         s.git.summaries = summaries;
         if missing
-            && s.meta.worktree.is_some()
+            && (s.meta.worktree.is_some() || s.meta.folder != s.meta.project)
             && !matches!(
                 s.state,
                 State::Working | State::Opening | State::Draft | State::Broken(_)
             )
         {
+            s.set_total(None);
             s.state = State::Broken(
                 crate::tr("Its worktree was removed. Start a new thread to go on.").into(),
             );

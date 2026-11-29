@@ -158,9 +158,6 @@ impl Desk {
         s.meta.tags.clone_from(&meta.tags);
         if meta.flags.archived {
             self.clean_split(key);
-            if self.current == Some(key) {
-                self.current = None;
-            }
         }
         self.save_index();
         cx.notify();
@@ -300,9 +297,6 @@ impl Desk {
             }
             if matches!(what, Undone::Archive | Undone::Delete) {
                 self.clean_split(key);
-                if self.current == Some(key) {
-                    self.current = None;
-                }
             }
         }
         if what == Undone::Settle {
@@ -650,7 +644,9 @@ impl Desk {
                 .sessions
                 .at(*key)
                 .is_some_and(|s| self.is_read_only_host(s.host)),
-            Renaming::Project(p) | Renaming::Mark(p) => self.is_read_only_host(p.host),
+            Renaming::Project(p) | Renaming::Mark(p) => {
+                self.is_read_only_host(p.host) || self.setting_locked_on(p.host, &["prefs"])
+            }
         };
         if read_only {
             return;

@@ -42,11 +42,15 @@ impl Desk {
         let defaults = Settings::default();
 
         // ── 1. New threads summary & push confirmation ────────────────────
-        let agent_label = global.default_agent.as_deref().map_or_else(
+        let own_agent = scope
+            .as_ref()
+            .and_then(|p| global.prefs.get(p))
+            .and_then(|pr| pr.agent.as_deref());
+        let agent_label = own_agent.or(global.default_agent.as_deref()).map_or_else(
             || crate::tr("The thread on screen").to_string(),
             |id| self.name_of(id),
         );
-        let work_where = crate::tr(if global.worktree {
+        let work_where = crate::tr(if effective.worktree {
             "New worktree"
         } else {
             "Local folder"
@@ -144,7 +148,7 @@ impl Desk {
 
         let (d1, d2, d3, d4) = (cx.entity(), cx.entity(), cx.entity(), cx.entity());
         let (sc1, sc2) = (scope.clone(), scope.clone());
-        let auto_settle_row = self
+        let mut auto_settle_base = self
             .srow(
                 "auto_settle",
                 crate::tr("Auto-settle inactive threads"),
@@ -152,7 +156,11 @@ impl Desk {
                     "Move idle threads to Settled in the sidebar; anything said brings them back.",
                 ),
             )
-            .policy_key("settle_days")
+            .policy_key("settle_days");
+        if scoped {
+            auto_settle_base = auto_settle_base.also_policy_key("prefs");
+        }
+        let auto_settle_row = auto_settle_base
             .project_override(
                 settle_overridden,
                 scope_name,
@@ -204,6 +212,9 @@ impl Desk {
                 crate::tr("Days without activity before a thread settles."),
             )
             .disabled(self.edited_offline() || !settle_on);
+        if scoped {
+            settle_days_row = settle_days_row.also_policy_key("prefs");
+        }
         let settle_days_locked = settle_days_row.is_locked();
         settle_days_row = settle_days_row.control(
             u0ui::u0::primitives::Stepper::new("settle-days-stepper")

@@ -642,6 +642,7 @@ impl Desk {
                 .full_width(true)
                 .title(crate::tr("Opened from a prompt link"))
                 .words(body)
+                .close_label(crate::tr("Close"))
                 .on_close(move |_, cx| {
                     desk.update(cx, |this, cx| {
                         this.composer.draft.from_link = false;
@@ -694,7 +695,9 @@ impl Desk {
             "__scratch__",
             crate::tr("No project (scratch)"),
         ));
-        if active.is_none_or(|s| s.host == Host::HERE) {
+        if active.is_none_or(|s| s.host == Host::HERE)
+            && !self.setting_locked_on(Host::HERE, &["folders"])
+        {
             select_items.push(ListItem::labeled(
                 "__choose__",
                 crate::tr("Choose a folder…"),
@@ -1294,7 +1297,11 @@ impl Desk {
                         .is_some_and(|&hit_ix| hit_ix == i);
                 let at = s.key;
                 let can_side = self.can_fork(s) && s.beside.is_none();
-                let cite = (!is_guest).then_some((at, i, can_side));
+                let cite = (!is_guest
+                    && !self.worktree_removed(s)
+                    && !s.meta.flags.archived
+                    && s.parent.is_none())
+                .then_some((at, i, can_side));
                 markdown::render_highlighted(
                     faces,
                     Some(s.key),
