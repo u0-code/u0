@@ -162,6 +162,10 @@ pub struct Desk {
     /// Why the settings could not be read, while that is so: nothing is
     /// saved over them.
     pub settings_refused: Option<String>,
+    /// Whether the top thread banner for unreadable `settings.json` was
+    /// dismissed for this session (`settings_refused` stays active so
+    /// Settings pages and write-protection remain enforced).
+    pub bad_settings_dismissed: bool,
     /// Why `keybindings.json` could not be read, while that is so: u0 uses
     /// its own keys and leaves the file untouched.
     pub keys_refused: Option<String>,
@@ -617,6 +621,7 @@ impl Desk {
             home,
             settings,
             settings_refused,
+            bad_settings_dismissed: false,
             keys_refused,
             keys_yours,
             renaming: None,

@@ -198,6 +198,9 @@ pub struct Settings {
     /// How an agent's work shows in the thread: Claude's transcript views.
     #[serde(default)]
     pub view: View,
+    /// Read by nothing: kept so settings files saved with it keep reading.
+    #[serde(default)]
+    pub paragraphs: bool,
     /// TeX in what an agent says (`$…$`, `$$…$$`) is set as formulas.
     #[serde(default)]
     pub math: bool,
@@ -368,6 +371,10 @@ pub struct Settings {
     /// none, the system default.
     #[serde(default)]
     pub browser: Option<PathBuf>,
+    /// Read by nothing yet: links open in `browser`. It stays so settings
+    /// files saved with it keep reading.
+    #[serde(default)]
+    pub ask_browser: bool,
     /// `⌘`-clicking a URL printed in a terminal opens it where pages open
     /// (`⌥⌘`, in your browser).
     #[serde(default = "yes")]
@@ -381,6 +388,9 @@ pub struct Settings {
     /// Desktop window snapshot settings.
     #[serde(default)]
     pub snapshots: Snapshots,
+    /// Read by nothing: kept so settings files saved with it keep reading.
+    #[serde(default)]
+    pub ask_worktree: bool,
     /// The agent a new thread begins with in a project that names none of
     /// its own (`Prefs::agent`); none, that of the thread on screen.
     #[serde(default)]
@@ -1422,6 +1432,11 @@ impl Prefs {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Closed {
+    /// Read by nothing: the bar above the composer it kept closed is gone
+    /// (a turn's changes are under it, the commit in the title bar). It
+    /// stays so settings files saved with it keep reading.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub changes: std::collections::BTreeMap<PathBuf, String>,
     /// The offer to publish it, while it has no remote: once it has one,
     /// it is offered again should it lose it.
     #[serde(default)]
@@ -1497,6 +1512,7 @@ impl Default for Settings {
             terminal_size: TermSize::default(),
             view: View::default(),
             send: SendKey::default(),
+            paragraphs: false,
             math: false,
             language: None,
             left: left(),
@@ -1553,10 +1569,12 @@ impl Default for Settings {
             proactive_panels: true,
             open_pages: PagesIn::default(),
             browser: None,
+            ask_browser: false,
             cmd_click_urls: true,
             dev_server: DevServerOpen::default(),
             forward_port: first_forward_port(),
             snapshots: Snapshots::default(),
+            ask_worktree: false,
             default_agent: None,
             default_model: None,
             default_modes: std::collections::BTreeMap::new(),
@@ -1676,7 +1694,7 @@ impl Settings {
     }
 
     /// The settings a project may hold otherwise than everywhere else.
-    pub const PROJECT: [&'static str; 23] = [
+    pub const PROJECT: [&'static str; 24] = [
         "merge",
         "uncredit",
         "auto_pull",
@@ -1696,6 +1714,7 @@ impl Settings {
         "keep_dirty_worktrees",
         "tidy_after",
         "worktree",
+        "ask_worktree",
         "ask_before_push",
         "streaming",
         "settle_days",
@@ -2032,12 +2051,24 @@ mod tests {
     }
 
     #[test]
-    fn what_a_project_closed_is_kept_and_nothing_else_is_read() {
-        let read: Prefs = serde_json::from_str(r#"{"closed": {"publish": true}}"#).unwrap();
+    fn what_a_project_closed_is_kept_by_its_folder_and_nothing_else_is_read() {
+        let read: Prefs =
+            serde_json::from_str(r#"{"closed": {"changes": {"/p/wt": "00ff"}, "publish": true}}"#)
+                .unwrap();
+        assert_eq!(read.closed.changes[Path::new("/p/wt")], "00ff");
         assert!(read.closed.publish);
         let none = serde_json::to_string(&Prefs::default()).unwrap();
         assert!(!none.contains("closed"));
         assert!(serde_json::from_str::<Prefs>(r#"{"closed": {"bar": true}}"#).is_err());
+
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join("settings.json"),
+            r#"{"enabled": [], "folders": [], "paragraphs": false, "ask_browser": false, "ask_worktree": false,
+                "prefs": {"/p": {"over": {"ask_worktree": true}, "closed": {"changes": {"/p/wt": "00ff"}, "publish": true}}}}"#,
+        )
+        .unwrap();
+        assert_eq!(Settings::load(home.path()).1, None);
     }
 
     #[test]

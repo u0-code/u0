@@ -95,7 +95,10 @@ impl Desk {
     fn format_file_error(tidy: &str, file: &str) -> String {
         let mut s = tidy;
         for suffix in [
+            ". Move it away to start afresh; until then nothing is saved.",
+            " Move it away to start afresh; until then nothing is saved.",
             "; until then nothing is saved.",
+            ". Until it is put right nothing is saved.",
             " Until it is put right nothing is saved.",
             " Move it away to start afresh; until then threads are not remembered.",
             ". Move it away to start afresh; until then threads are not remembered.",
@@ -157,27 +160,38 @@ impl Desk {
                     .child(Self::bad_policy_banner("thread-bad-policy", bad, cx))
                     .into_any_element(),
             );
-        } else if let Some(why) = &self.settings_refused {
-            let desk = cx.entity();
+        } else if !self.bad_settings_dismissed
+            && let Some(why) = &self.settings_refused
+        {
+            let (desk, desk_close) = (cx.entity(), cx.entity());
             let again = AlertAction::new(crate::tr("Read them again")).on_click(move |_, cx| {
                 desk.update(cx, Self::read_settings_again);
             });
-            let tidy = self.tidy_file_error(why, "settings.json");
+            let tidy = format!(
+                "{}.",
+                self.tidy_file_error(why, "settings.json")
+                    .trim_end_matches('.')
+            );
             out.push(
                 div()
                     .px(px(16.))
                     .pt(px(8.))
-                    .child(banner(
-                        "thread-bad-settings",
-                        AlertVariant::Error,
-                        crate::tr("Your settings did not read"),
-                        crate::tr_with(
-                            "%{why} u0 runs on its defaults and saves nothing until it reads.",
-                            &[("why", &tidy)],
-                        ),
-                        None,
-                        Some(again),
-                    ))
+                    .child(
+                        crate::ui::alert("thread-bad-settings", AlertVariant::Error)
+                            .title(crate::tr("Your settings did not read"))
+                            .words(crate::tr_with(
+                                "%{why} u0 runs on its defaults and saves nothing until it reads.",
+                                &[("why", &tidy)],
+                            ))
+                            .action(again)
+                            .close_label(crate::tr("Close"))
+                            .on_close(move |_, cx| {
+                                desk_close.update(cx, |this, cx| {
+                                    this.bad_settings_dismissed = true;
+                                    cx.notify();
+                                });
+                            }),
+                    )
                     .into_any_element(),
             );
         }
@@ -487,6 +501,13 @@ mod tests {
                 "settings.json"
             ),
             "~/.u0/settings.json: expected `,` or `}` at line 14 column 3"
+        );
+        assert_eq!(
+            Desk::format_file_error(
+                "~/.u0/settings.json does not read (unknown field `changes`, expected `publish` at line 29 column 17). Move it away to start afresh; until then nothing is saved.",
+                "settings.json"
+            ),
+            "~/.u0/settings.json: unknown field `changes`, expected `publish` at line 29 column 17"
         );
     }
 }

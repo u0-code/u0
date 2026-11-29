@@ -51,6 +51,7 @@ impl Desk {
             );
         }
         self.settings_refused = refused;
+        self.bad_settings_dismissed = false;
         cx.notify();
     }
 
