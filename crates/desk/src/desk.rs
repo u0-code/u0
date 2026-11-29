@@ -887,8 +887,13 @@ impl Desk {
     /// screen, else the first listed that is not a scratch session's.
     pub fn chosen_project(&self) -> Option<Place> {
         self.session()
+            .filter(|s| !self.is_read_only_host(s.host))
             .map(Place::project_of)
-            .or_else(|| self.projects().into_iter().find(|p| !self.is_scratch(p)))
+            .or_else(|| {
+                self.projects()
+                    .into_iter()
+                    .find(|p| !self.is_read_only_host(p.host) && !self.is_scratch(p))
+            })
     }
 
     /// The project a new session starts in; with none yet, a scratch
@@ -1230,8 +1235,14 @@ impl Desk {
     /// the one project.
     pub fn new_anywhere(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.filter.as_slice() {
-            [only] => self.new_in(only.clone(), window, cx),
-            _ if self.projects().len() > 1 => {
+            [only] if !self.is_read_only_host(only.host) => self.new_in(only.clone(), window, cx),
+            _ if self
+                .projects()
+                .into_iter()
+                .filter(|p| !self.is_read_only_host(p.host))
+                .count()
+                > 1 =>
+            {
                 self.toggle_palette(window, cx);
                 self.new_in_page(window, cx);
             }
@@ -1251,6 +1262,9 @@ impl Desk {
     /// screen if it runs on its server and can run, else the first there
     /// that can.
     pub fn new_in(&mut self, p: Place, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_read_only_host(p.host) {
+            return;
+        }
         if let Some(key) = self.draft_in(&p) {
             self.show(key, window, cx);
             return;

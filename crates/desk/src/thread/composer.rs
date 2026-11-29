@@ -8,20 +8,19 @@
 
 use gpui::component::{
     Sizable as _,
-    input::{Enter, Escape, IndentInline, MoveDown, MoveUp, Textarea, TextareaState},
+    input::{Enter, Escape, IndentInline, MoveDown, MoveUp, Textarea},
     menu::{PopupMenu, PopupMenuItem},
     popover::Popover,
     progress::ProgressCircle,
     speech::SpeechStatus,
 };
 use gpui::{
-    AnyElement, AppContext as _, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use u0ui::{
     components::{
-        badge::{Badge, BadgeSize, BadgeVariant},
         button::{Button as CarbonButton, ButtonSize, ButtonVariant},
         dialog::{Dialog, DialogSize},
         form::FieldSize,
@@ -83,7 +82,7 @@ impl Desk {
         let Some(s) = self.session().or(unbegun.as_ref()) else {
             return div();
         };
-        if let Some(shut) = self.shut(faces, s, column, window, cx) {
+        if let Some(shut) = self.shut(s, column, cx) {
             return shut;
         }
         let name = self.name_of(&s.meta.agent);
@@ -597,22 +596,14 @@ impl Desk {
     }
 
     /// Read-only composer bar (`ReadOnlyComposerBar`) for removed-worktree,
-    /// archived, or subagent threads, and the Guest suggestion/read-only dock
-    /// (`Guest.dc.html` `.gv-pend` + Carbon `InputGroup`).
-    fn shut(
-        &self,
-        faces: &Faces,
-        s: &Session,
-        column: f32,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
+    /// archived, or subagent threads, and the Guest read-only dock
+    /// (`Guest.dc.html` disabled Carbon `InputGroup` + read-only caption).
+    fn shut(&self, s: &Session, column: f32, cx: &mut Context<Self>) -> Option<Div> {
         if let Some(m) = self
             .machine(s.host)
-            .filter(|m| m.host != crate::hub::Host::HERE && m.scope == crate::access::Scope::Read)
-            .or_else(|| self.guest_machine())
+            .filter(|_| self.is_read_only_host(s.host))
         {
-            return Some(self.guest_composer_dock(faces, s, &m.name.clone(), column, window, cx));
+            return Some(Self::guest_composer_dock(s, &m.name, column));
         }
         let bar = if Desk::worktree_removed(s) {
             ReadOnlyComposerBar::new(s.meta.title.clone())
@@ -660,50 +651,7 @@ impl Desk {
         )
     }
 
-    #[allow(
-        clippy::too_many_lines,
-        reason = "renders Guest.dc.html working row, .gv-pend suggestion card, InputGroup, and read-only caption"
-    )]
-    fn guest_composer_dock(
-        &self,
-        faces: &Faces,
-        s: &Session,
-        host_name: &str,
-        column: f32,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let pending_state = window.use_keyed_state(
-            SharedString::from(format!("guest-suggest-pending-{}", s.key)),
-            cx,
-            |_, _| None::<(SharedString, SharedString)>,
-        );
-        let input_placeholder =
-            crate::tr_with("Suggest a message to %{host}…", &[("host", &host_name)]);
-        let guest_input = window
-            .use_keyed_state(
-                SharedString::from(format!("guest-suggest-input-{}", s.key)),
-                cx,
-                |w, cx| {
-                    cx.new(|cx| {
-                        TextareaState::new(w, cx)
-                            .auto_grow(1, 5)
-                            .placeholder(input_placeholder.clone())
-                    })
-                },
-            )
-            .read(cx)
-            .clone();
-        let obs_state = window.use_keyed_state(
-            SharedString::from(format!("guest-suggest-obs-{}", s.key)),
-            cx,
-            |_, _| false,
-        );
-        if !*obs_state.read(cx) {
-            obs_state.update(cx, |v, _| *v = true);
-            cx.observe(&guest_input, |_, _, cx| cx.notify()).detach();
-        }
-
+    fn guest_composer_dock(s: &Session, host_name: &str, column: f32) -> Div {
         let working = matches!(s.state, State::Working | State::Opening)
             && s.waiting().is_none()
             && s.eliciting().is_none();
@@ -721,201 +669,55 @@ impl Desk {
             ind
         });
 
-        let pending = pending_state.read(cx).clone();
-        let pend_card = pending.as_ref().map(|(at_time, text)| {
-            let withdraw_state = pending_state.clone();
-            let restore_input = guest_input.clone();
-            let restore_text = text.to_string();
-            div()
-                .flex()
-                .w_full()
-                .bg(theme::role(ColorRole::Background))
-                .border_1()
-                .border_color(theme::role(ColorRole::BorderSubtle01))
-                .child(
-                    div()
-                        .w(px(3.))
-                        .flex_none()
-                        .self_stretch()
-                        .bg(theme::role(ColorRole::BorderStrong01)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .gap(px(8.))
-                        .py(px(12.))
-                        .pl(px(13.))
-                        .pr(px(4.))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .type_style(TypeStyle::Label01)
-                                .text_color(theme::role(ColorRole::TextSecondary))
-                                .child(
-                                    div()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme::role(ColorRole::TextPrimary))
-                                        .child(crate::tr("Your suggestion")),
-                                )
-                                .child(
-                                    Badge::new(crate::tr("Later"))
-                                        .size(BadgeSize::Sm)
-                                        .variant(BadgeVariant::Gray),
-                                )
-                                .child(crate::tr_with(
-                                    "%{time} · waiting for %{host} to take it on that Mac",
-                                    &[("time", at_time), ("host", &host_name)],
-                                ))
-                                .child(div().flex_1())
-                                .child(
-                                    CarbonButton::new("guest-withdraw", crate::tr("Withdraw"))
-                                        .variant(ButtonVariant::Ghost)
-                                        .size(ButtonSize::Sm)
-                                        .on_click(move |_, w, cx| {
-                                            withdraw_state.update(cx, |slot, cx| {
-                                                *slot = None;
-                                                cx.notify();
-                                            });
-                                            restore_input.update(cx, |inp, cx| {
-                                                inp.set_value(restore_text.clone(), w, cx);
-                                            });
-                                        }),
-                                ),
-                        )
-                        .child(
-                            ui::text(faces, text.clone())
-                                .text_size(px(14.))
-                                .line_height(px(20.))
-                                .text_color(theme::role(ColorRole::TextPrimary)),
-                        ),
-                )
-        });
-
-        let has_pending = pending.is_some();
-        let input_group = if has_pending {
-            div()
-                .flex()
-                .flex_col()
-                .w_full()
-                .bg(theme::role(ColorRole::Field01))
-                .border_1()
-                .border_color(theme::role(ColorRole::BorderSubtle01))
-                .child(
-                    div()
-                        .min_h(px(64.))
-                        .px(px(16.))
-                        .py(px(12.))
-                        .text_size(px(14.))
-                        .line_height(px(20.))
-                        .text_color(theme::role(ColorRole::TextDisabled))
-                        .child(crate::tr_with(
-                            "One suggestion at a time. You can write the next one after %{host} answers.",
-                            &[("host", &host_name)],
-                        )),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .min_h(px(40.))
-                        .px(px(8.))
-                        .border_t_1()
-                        .border_color(theme::role(ColorRole::BorderSubtle01))
-                        .child(
-                            CarbonButton::new("guest-attach", crate::tr("Attach"))
-                                .variant(ButtonVariant::Ghost)
-                                .size(ButtonSize::Sm)
-                                .icon(CarbonIcon::Add)
-                                .disabled(true),
-                        )
-                        .child(
-                            div()
-                                .type_style(TypeStyle::Label01)
-                                .text_color(theme::role(ColorRole::TextDisabled))
-                                .child(crate::tr("Up to 4 files · 10 MB")),
-                        )
-                        .child(div().flex_1())
-                        .child(
-                            CarbonButton::new("guest-send-disabled", crate::tr("Send"))
-                                .variant(ButtonVariant::Ghost)
-                                .size(ButtonSize::Sm)
-                                .disabled(true),
-                        ),
-                )
-        } else {
-            let typed_val = guest_input.read(cx).value().trim().to_string();
-            let send_disabled = typed_val.is_empty();
-            let send_state = pending_state;
-            let clear_input = guest_input.clone();
-            let twelve = self.settings.twelve;
-            div()
-                .flex()
-                .flex_col()
-                .w_full()
-                .bg(theme::role(ColorRole::Field01))
-                .border_1()
-                .border_color(theme::role(ColorRole::BorderSubtle01))
-                .child(
-                    div().min_h(px(64.)).px(px(16.)).py(px(12.)).child(
-                        u0ui::components::textarea::Textarea::new(
-                            "guest-suggest-box",
-                            &guest_input,
-                        )
-                        .layer(LayerLevel::One),
+        let input_group = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .bg(theme::role(ColorRole::Field01))
+            .border_1()
+            .border_color(theme::role(ColorRole::BorderSubtle01))
+            .child(
+                div()
+                    .min_h(px(64.))
+                    .px(px(16.))
+                    .py(px(12.))
+                    .text_size(px(14.))
+                    .line_height(px(20.))
+                    .text_color(theme::role(ColorRole::TextDisabled))
+                    .child(crate::tr(
+                        "Read-only · suggesting a message is coming later",
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .min_h(px(40.))
+                    .px(px(8.))
+                    .border_t_1()
+                    .border_color(theme::role(ColorRole::BorderSubtle01))
+                    .child(
+                        CarbonButton::new("guest-attach", crate::tr("Attach"))
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Sm)
+                            .icon(CarbonIcon::Add)
+                            .disabled(true),
+                    )
+                    .child(
+                        div()
+                            .type_style(TypeStyle::Label01)
+                            .text_color(theme::role(ColorRole::TextDisabled))
+                            .child(crate::tr("Up to 4 files · 10 MB")),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        CarbonButton::new("guest-send", crate::tr("Send"))
+                            .variant(ButtonVariant::Primary)
+                            .size(ButtonSize::Sm)
+                            .disabled(true),
                     ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .min_h(px(40.))
-                        .px(px(8.))
-                        .border_t_1()
-                        .border_color(theme::role(ColorRole::BorderSubtle01))
-                        .child(
-                            CarbonButton::new("guest-attach", crate::tr("Attach"))
-                                .variant(ButtonVariant::Ghost)
-                                .size(ButtonSize::Sm)
-                                .icon(CarbonIcon::Add)
-                                .disabled(true),
-                        )
-                        .child(
-                            div()
-                                .type_style(TypeStyle::Label01)
-                                .text_color(theme::role(ColorRole::TextHelper))
-                                .child(crate::tr("Up to 4 files · 10 MB")),
-                        )
-                        .child(div().flex_1())
-                        .child(
-                            CarbonButton::new("guest-send", crate::tr("Send"))
-                                .variant(ButtonVariant::Primary)
-                                .size(ButtonSize::Sm)
-                                .disabled(send_disabled)
-                                .on_click(move |_, w, cx| {
-                                    let msg = clear_input.read(cx).value().trim().to_string();
-                                    if msg.is_empty() {
-                                        return;
-                                    }
-                                    let stamp = SharedString::from(crate::when::clock(
-                                        std::time::SystemTime::now(),
-                                        twelve,
-                                    ));
-                                    send_state.update(cx, |slot, cx| {
-                                        *slot = Some((stamp, SharedString::from(msg)));
-                                        cx.notify();
-                                    });
-                                    clear_input.update(cx, |inp, cx| inp.set_value("", w, cx));
-                                }),
-                        ),
-                )
-        };
+            );
 
         let caption = crate::tr_with(
             "Read only: you watch the threads, diffs and files of %{host}'s projects, and change nothing. Permission cards, terminals and settings stay with %{host}.",
@@ -928,7 +730,6 @@ impl Desk {
                 .gap(px(12.))
                 .w(px(column))
                 .children(working_row)
-                .children(pend_card)
                 .child(input_group)
                 .child(
                     div()

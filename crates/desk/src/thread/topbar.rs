@@ -294,15 +294,15 @@ impl Desk {
         let mut head = ChatHeader::new("chat-head", s.shown_title().to_owned())
             .inline(true)
             .layout(None)
-            .rename_label(crate::tr("Rename thread"))
-            .on_rename({
-                let desk = cx.entity();
-                move |window, cx| {
-                    desk.update(cx, |this, cx| {
-                        this.begin_rename(Renaming::Session { key, here: true }, window, cx);
-                    });
-                }
+            .rename_label(crate::tr("Rename thread"));
+        if !self.is_read_only_host(s.host) {
+            let desk = cx.entity();
+            head = head.on_rename(move |window, cx| {
+                desk.update(cx, |this, cx| {
+                    this.begin_rename(Renaming::Session { key, here: true }, window, cx);
+                });
             });
+        }
         let details_mode = self.settings.thread_details;
         let show_meta = details_mode != crate::settings::ThreadDetails::Hidden;
         if show_meta && let Some(b) = &s.branch {

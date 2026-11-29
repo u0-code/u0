@@ -260,7 +260,12 @@ impl Desk {
             areas.push(Area::Sidebar);
         }
         areas.push(Area::Composer);
-        if self.drawer.open && !self.terminals_beside() {
+        if self.drawer.open
+            && !self.terminals_beside()
+            && !self
+                .session()
+                .is_some_and(|s| self.is_read_only_host(s.host))
+        {
             areas.push(Area::Terminals);
         }
         let now = if side.contains_focused(window, cx) {
@@ -543,7 +548,7 @@ impl Desk {
     /// Open a file found in its tab in the column beside the session, as
     /// t3code opens it (and jump to `:line` when given); with no session, in
     /// your editor.
-    fn open_file(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_file(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.session().is_some() {
             let (path_str, line_suffix) = split_file_query(name);
             let pos = line_suffix.and_then(parse_jump_position);
@@ -608,6 +613,7 @@ impl Desk {
         });
         rows.push(key("new_scratch", "New thread without a project"));
         let s = self.session();
+        let s_ro = s.is_some_and(|s| self.is_read_only_host(s.host));
         if let Some(s) = s {
             rows.push(key("find", "Find in the thread"));
             rows.push(Row::new(
@@ -615,80 +621,84 @@ impl Desk {
                 crate::tr("Copy the conversation"),
                 Act::CopyThread,
             ));
-            rows.push(Row::new(
-                "copy",
-                crate::tr("Copy a link to what you are writing"),
-                Act::CopyPromptLink,
-            ));
+            if !s_ro {
+                rows.push(Row::new(
+                    "copy",
+                    crate::tr("Copy a link to what you are writing"),
+                    Act::CopyPromptLink,
+                ));
+            }
             if s.git.pr.is_some() {
                 rows.push(key("copy_pr", "Copy the pull request's address"));
             }
-            rows.push(Row::new(
-                "retry",
-                crate::tr("Restart the thread"),
-                Act::Restart,
-            ));
-            if s.meta.id.is_some() {
+            if !s_ro {
                 rows.push(Row::new(
                     "retry",
-                    crate::tr("Regenerate title"),
-                    Act::Retitle,
+                    crate::tr("Restart the thread"),
+                    Act::Restart,
                 ));
-            }
-            if s.meta.worktree.is_some() {
-                let branch = s
-                    .branch
-                    .clone()
-                    .unwrap_or_else(|| crate::tr("its worktree").to_string());
+                if s.meta.id.is_some() {
+                    rows.push(Row::new(
+                        "retry",
+                        crate::tr("Regenerate title"),
+                        Act::Retitle,
+                    ));
+                }
+                if s.meta.worktree.is_some() {
+                    let branch = s
+                        .branch
+                        .clone()
+                        .unwrap_or_else(|| crate::tr("its worktree").to_string());
+                    rows.push(Row::new(
+                        "square-pen",
+                        crate::tr_with(
+                            "New thread on %{branch}",
+                            &[("branch", &ui::fit(&branch, 22))],
+                        ),
+                        Act::NewInWorktree,
+                    ));
+                }
+                let pinned = s.meta.flags.pinned.is_some();
+                rows.push(key("pin", if pinned { "Unpin" } else { "Pin" }));
+                let settled = s.meta.flags.settled.is_some();
+                rows.push(key("settle", if settled { "Un-settle" } else { "Settle" }));
+                if !s.meta.flags.unread {
+                    rows.push(Row::new("bell", crate::tr("Mark unread"), Act::Unread));
+                }
                 rows.push(Row::new(
-                    "square-pen",
-                    crate::tr_with(
-                        "New thread on %{branch}",
-                        &[("branch", &ui::fit(&branch, 22))],
-                    ),
-                    Act::NewInWorktree,
-                ));
-            }
-            let pinned = s.meta.flags.pinned.is_some();
-            rows.push(key("pin", if pinned { "Unpin" } else { "Pin" }));
-            let settled = s.meta.flags.settled.is_some();
-            rows.push(key("settle", if settled { "Un-settle" } else { "Settle" }));
-            if !s.meta.flags.unread {
-                rows.push(Row::new("bell", crate::tr("Mark unread"), Act::Unread));
-            }
-            rows.push(Row::new(
-                "bulb",
-                crate::tr("Ask a side question"),
-                Act::Beside,
-            ));
-            rows.push(Row::new(
-                "sliders",
-                crate::tr("Switch agent"),
-                Act::Sub(Sub::Agent),
-            ));
-            rows.push(Row::new(
-                "list",
-                crate::tr("Tag the thread"),
-                Act::Sub(Sub::Tag),
-            ));
-            if s.repo {
-                rows.push(Row::new(
-                    "pull-request",
-                    crate::tr("Link a pull request or issue"),
-                    Act::Sub(Sub::Link),
-                ));
-            }
-            if !matches!(s.state, State::Working | State::Opening) {
-                rows.push(Row::new(
-                    "archive",
-                    crate::tr("Archive the thread"),
-                    Act::Archive,
+                    "bulb",
+                    crate::tr("Ask a side question"),
+                    Act::Beside,
                 ));
                 rows.push(Row::new(
-                    "trash",
-                    crate::tr("Delete the thread"),
-                    Act::Delete,
+                    "sliders",
+                    crate::tr("Switch agent"),
+                    Act::Sub(Sub::Agent),
                 ));
+                rows.push(Row::new(
+                    "list",
+                    crate::tr("Tag the thread"),
+                    Act::Sub(Sub::Tag),
+                ));
+                if s.repo {
+                    rows.push(Row::new(
+                        "pull-request",
+                        crate::tr("Link a pull request or issue"),
+                        Act::Sub(Sub::Link),
+                    ));
+                }
+                if !matches!(s.state, State::Working | State::Opening) {
+                    rows.push(Row::new(
+                        "archive",
+                        crate::tr("Archive the thread"),
+                        Act::Archive,
+                    ));
+                    rows.push(Row::new(
+                        "trash",
+                        crate::tr("Delete the thread"),
+                        Act::Delete,
+                    ));
+                }
             }
         }
         rows.push(key("go_to_file", "Go to file"));
@@ -718,7 +728,7 @@ impl Desk {
         if let Some(project) = self.chosen_project().or_else(|| {
             self.projects()
                 .into_iter()
-                .find(|p| !self.prefs(p).archived)
+                .find(|p| !self.is_read_only_host(p.host) && !self.prefs(p).archived)
         }) {
             let name = self.project_name(&project);
             let new = self.found_in(&project, crate::store::Found::New).len();
@@ -779,10 +789,32 @@ impl Desk {
             "next_area",
             "settings",
         ];
+        let remote = s.is_some_and(|s| s.host != crate::hub::Host::HERE);
         for (name, does, _) in crate::keys::ACTIONS {
-            if !listed.contains(&name) && (s.is_some() || !needs_session(name)) {
-                rows.push(key(name, does));
+            if listed.contains(&name) || (s.is_none() && needs_session(name)) {
+                continue;
             }
+            if remote && name == "open_folder" {
+                continue;
+            }
+            if s_ro
+                && matches!(
+                    name,
+                    "new_here"
+                        | "drawer"
+                        | "model"
+                        | "mode"
+                        | "effort"
+                        | "stop"
+                        | "clear_terminal"
+                        | "next_terminal"
+                        | "previous_terminal"
+                        | "dictate"
+                )
+            {
+                continue;
+            }
+            rows.push(key(name, does));
         }
         rows
     }
@@ -919,6 +951,7 @@ impl Desk {
             let mut suggested: Vec<Row> = self
                 .projects()
                 .into_iter()
+                .filter(|p| !self.is_read_only_host(p.host))
                 .map(|p| {
                     let name = self.project_on(&p);
                     let title = crate::tr_with("New thread in %{name}", &[("name", &name)]);
@@ -1119,7 +1152,11 @@ impl Desk {
     /// The open pull requests and issues of the project on screen, to
     /// begin a session from.
     fn github_rows(&self) -> Vec<(&'static str, Vec<Row>)> {
-        let Some(project) = self.session().map(super::Place::project_of) else {
+        let Some(project) = self
+            .session()
+            .filter(|s| !self.is_read_only_host(s.host))
+            .map(super::Place::project_of)
+        else {
             return Vec::new();
         };
         let of = |map: &HashMap<super::Place, Vec<(u64, String)>>| {
@@ -1265,12 +1302,22 @@ impl Desk {
                 self.start_from_issue(folder, n, &title, false, None, window, cx);
             }
             Act::Link(link) => {
-                if let Some(key) = self.current {
+                if let Some(key) = self.current
+                    && self
+                        .sessions
+                        .at(key)
+                        .is_some_and(|s| !self.is_read_only_host(s.host))
+                {
                     self.link(key, link);
                 }
             }
             Act::Tag(tag) => {
-                if let Some(s) = self.current.and_then(|key| self.sessions.at_mut(key)) {
+                let writable = self
+                    .current
+                    .and_then(|key| self.sessions.at(key))
+                    .is_some_and(|s| !self.is_read_only_host(s.host));
+                if writable && let Some(s) = self.current.and_then(|key| self.sessions.at_mut(key))
+                {
                     if let Some(at) = s.meta.tags.iter().position(|t| *t == tag) {
                         s.meta.tags.remove(at);
                     } else {
@@ -1280,7 +1327,7 @@ impl Desk {
                 }
             }
             Act::SwitchAgent(agent) => {
-                if let Some(s) = self.session() {
+                if let Some(s) = self.session().filter(|s| !self.is_read_only_host(s.host)) {
                     let (key, draft) = (s.key, s.is_draft());
                     if draft {
                         self.switch_agent(&agent, cx);

@@ -124,6 +124,13 @@ impl Desk {
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut store::Flags),
     ) {
+        if self
+            .sessions
+            .at(key)
+            .is_some_and(|s| self.is_read_only_host(s.host))
+        {
+            return;
+        }
         if let Some(flags) = self.flags_mut(key) {
             f(flags);
         }
@@ -158,6 +165,13 @@ impl Desk {
 
     /// Pin the session `key` on top, or take the pin off.
     pub fn toggle_pin(&mut self, key: u64, cx: &mut Context<Self>) {
+        if self
+            .sessions
+            .at(key)
+            .is_some_and(|s| self.is_read_only_host(s.host))
+        {
+            return;
+        }
         if self.flags_mut(key).is_some_and(|f| f.pinned.is_some()) {
             self.unpin(vec![key], cx);
             return;
@@ -173,7 +187,15 @@ impl Desk {
     }
 
     /// Take the pin off the sessions `keys`, asking first if you said to.
-    pub fn unpin(&mut self, keys: Vec<u64>, cx: &mut Context<Self>) {
+    pub fn unpin(&mut self, mut keys: Vec<u64>, cx: &mut Context<Self>) {
+        keys.retain(|&k| {
+            self.sessions
+                .at(k)
+                .is_some_and(|s| !self.is_read_only_host(s.host))
+        });
+        if keys.is_empty() {
+            return;
+        }
         self.ask_first(self.settings.confirm.unpin, Undone::Unpin, keys, cx);
     }
 
@@ -181,7 +203,16 @@ impl Desk {
     /// pinned (of every project) if that one is pinned, else among the
     /// rest of its project.
     pub fn move_session(&mut self, moved: u64, before: u64, cx: &mut Context<Self>) {
-        if moved == before {
+        if moved == before
+            || self
+                .sessions
+                .at(moved)
+                .is_some_and(|s| self.is_read_only_host(s.host))
+            || self
+                .sessions
+                .at(before)
+                .is_some_and(|s| self.is_read_only_host(s.host))
+        {
             return;
         }
         let Some(target) = self.sessions.at(before) else {
@@ -226,6 +257,18 @@ impl Desk {
     /// Do `what` to the sessions `keys`, to be taken back for a moment: an
     /// action like the last one, still to be taken back, joins it.
     pub(crate) fn undoable(&mut self, what: Undone, keys: &[u64], cx: &mut Context<Self>) {
+        let keys: Vec<u64> = keys
+            .iter()
+            .copied()
+            .filter(|&k| {
+                self.sessions
+                    .at(k)
+                    .is_some_and(|s| !self.is_read_only_host(s.host))
+            })
+            .collect();
+        if keys.is_empty() {
+            return;
+        }
         if self
             .undo
             .as_ref()
@@ -235,7 +278,7 @@ impl Desk {
         }
         let now = store::secs(SystemTime::now());
         let mut before = self.undo.take().map(|u| u.before).unwrap_or_default();
-        for &key in keys {
+        for &key in &keys {
             let Some(flags) = self.flags_mut(key) else {
                 continue;
             };
@@ -260,7 +303,7 @@ impl Desk {
             }
         }
         if what == Undone::Settle {
-            self.on_settle(keys, cx);
+            self.on_settle(&keys, cx);
         }
         self.chosen.clear();
         self.undo = Some(Undo {
@@ -317,6 +360,13 @@ impl Desk {
 
     /// The pointer, Settle held, passed over the session `key`'s row.
     pub fn sweep_over(&mut self, key: u64, cx: &mut Context<Self>) {
+        if self
+            .sessions
+            .at(key)
+            .is_some_and(|s| self.is_read_only_host(s.host))
+        {
+            return;
+        }
         if !self.sweep.is_empty() && !self.sweep.contains(&key) {
             self.sweep.push(key);
             cx.notify();
@@ -335,6 +385,13 @@ impl Desk {
 
     /// Done for now, or back among the rest.
     pub fn toggle_settled(&mut self, key: u64, cx: &mut Context<Self>) {
+        if self
+            .sessions
+            .at(key)
+            .is_some_and(|s| self.is_read_only_host(s.host))
+        {
+            return;
+        }
         if self.flags_mut(key).is_some_and(|f| f.settled.is_some()) {
             self.mark(key, cx, |f| f.settled = None);
         } else {
@@ -357,9 +414,21 @@ impl Desk {
 
     /// Put the sessions `keys` out of the way until `until`.
     pub fn snooze(&mut self, keys: &[u64], until: Later, cx: &mut Context<Self>) {
+        let keys: Vec<u64> = keys
+            .iter()
+            .copied()
+            .filter(|&k| {
+                self.sessions
+                    .at(k)
+                    .is_some_and(|s| !self.is_read_only_host(s.host))
+            })
+            .collect();
+        if keys.is_empty() {
+            return;
+        }
         let at = store::secs(until.at(SystemTime::now()));
-        self.undoable(Undone::Snooze, keys, cx);
-        for &key in keys {
+        self.undoable(Undone::Snooze, &keys, cx);
+        for &key in &keys {
             if let Some(f) = self.flags_mut(key) {
                 f.snoozed = Some(at);
             }
@@ -375,6 +444,13 @@ impl Desk {
     /// Archive the session `key`: hidden and read only until restored;
     /// asking first if you said to.
     pub fn archive(&mut self, key: u64, cx: &mut Context<Self>) {
+        if self
+            .sessions
+            .at(key)
+            .is_some_and(|s| self.is_read_only_host(s.host))
+        {
+            return;
+        }
         self.ask_first(
             self.settings.confirm.archive,
             Undone::Archive,
@@ -391,7 +467,15 @@ impl Desk {
     /// said to; and for one that alone works in its worktree, whether that
     /// goes too. Each is deleted after a moment in which it can be taken
     /// back; until then it is only hidden.
-    pub fn ask_delete(&mut self, keys: Vec<u64>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn ask_delete(&mut self, mut keys: Vec<u64>, window: &mut Window, cx: &mut Context<Self>) {
+        keys.retain(|&k| {
+            self.sessions
+                .at(k)
+                .is_some_and(|s| !self.is_read_only_host(s.host))
+        });
+        if keys.is_empty() {
+            return;
+        }
         let alone = match keys.as_slice() {
             [key] => self
                 .sessions
@@ -558,6 +642,16 @@ impl Desk {
 
     /// Begin renaming `what`, its name as it is in the line for it.
     pub fn begin_rename(&mut self, what: Renaming, window: &mut Window, cx: &mut Context<Self>) {
+        let read_only = match &what {
+            Renaming::Session { key, .. } => self
+                .sessions
+                .at(*key)
+                .is_some_and(|s| self.is_read_only_host(s.host)),
+            Renaming::Project(p) | Renaming::Mark(p) => self.is_read_only_host(p.host),
+        };
+        if read_only {
+            return;
+        }
         let name = match &what {
             Renaming::Session { key, .. } => self
                 .sessions

@@ -292,8 +292,13 @@ pub fn render_highlighted(
                 .on_link_click(move |to, click, window, cx| {
                     follow(&links, to, click.modifiers().platform, window, cx);
                 })
-                .code_block_actions(move |block, _, _| {
-                    code_actions(&blocks, &block.lang().unwrap_or_default(), &block.code())
+                .code_block_actions(move |block, _, cx| {
+                    code_actions(
+                        &blocks,
+                        &block.lang().unwrap_or_default(),
+                        &block.code(),
+                        cx,
+                    )
                 }),
         )
         .children(sel_overlay)
@@ -583,8 +588,14 @@ impl MarkdownPlugin for Paths {
 
     fn render(&self, node: &MarkdownNode, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let (desk, path) = (self.0.clone(), node.as_text().to_owned());
-        let full = (desk.upgrade())
-            .map(|d| d.read(cx).full_path(&path).display().to_string())
+        let (full, remote) = (desk.upgrade())
+            .map(|d| {
+                let d = d.read(cx);
+                let remote = d
+                    .session()
+                    .is_some_and(|s| s.host != crate::hub::Host::HERE);
+                (d.full_path(&path).display().to_string(), remote)
+            })
             .unwrap_or_default();
         let (opens, written) = (desk.clone(), path.clone());
         div()
@@ -601,8 +612,16 @@ impl MarkdownPlugin for Paths {
                     .font_family(crate::fonts::faces(cx).mono.clone())
                     .child(path.clone()),
             )
-            .on_click(move |_: &ClickEvent, _, cx| {
-                let _ = desk.update(cx, |d, _| d.open_named(&path));
+            .on_click(move |_: &ClickEvent, window, cx| {
+                let _ = desk.update(cx, |d, cx| {
+                    if d.session()
+                        .is_some_and(|s| s.host != crate::hub::Host::HERE)
+                    {
+                        d.open_file(&path, window, cx);
+                    } else {
+                        d.open_named(&path);
+                    }
+                });
             })
             .context_menu(move |menu, _, _| {
                 let copy = |label: &str, text: String| {
@@ -611,12 +630,23 @@ impl MarkdownPlugin for Paths {
                     })
                 };
                 let (desk, path) = (opens.clone(), written.clone());
+                let open_label = if remote {
+                    crate::tr("Open file")
+                } else {
+                    crate::tr("Open in your editor")
+                };
                 menu.item(
-                    PopupMenuItem::new(crate::tr("Open in your editor")).on_click(
-                        move |_, _, cx| {
-                            let _ = desk.update(cx, |d, _| d.open_named(&path));
-                        },
-                    ),
+                    PopupMenuItem::new(open_label).on_click(move |_, window, cx| {
+                        let _ = desk.update(cx, |d, cx| {
+                            if d.session()
+                                .is_some_and(|s| s.host != crate::hub::Host::HERE)
+                            {
+                                d.open_file(&path, window, cx);
+                            } else {
+                                d.open_named(&path);
+                            }
+                        });
+                    }),
                 )
                 .item(copy("Copy the path", written.clone()))
                 .item(copy("Copy the full path", full.clone()))
@@ -626,8 +656,12 @@ impl MarkdownPlugin for Paths {
 
 /// From a code block's corner: run it in a terminal of yours when it is a
 /// shell's, and copy it.
-fn code_actions(desk: &WeakEntity<Desk>, lang: &str, code: &str) -> Div {
-    let shell = matches!(lang, "bash" | "sh" | "zsh" | "shell" | "console" | "fish");
+fn code_actions(desk: &WeakEntity<Desk>, lang: &str, code: &str, cx: &App) -> Div {
+    let shell = matches!(lang, "bash" | "sh" | "zsh" | "shell" | "console" | "fish")
+        && desk.upgrade().is_some_and(|d| {
+            let d = d.read(cx);
+            d.session().is_some_and(|s| !d.is_read_only_host(s.host))
+        });
     let command: String = code
         .lines()
         .map(|l| l.strip_prefix("$ ").unwrap_or(l))

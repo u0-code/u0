@@ -400,6 +400,9 @@ impl Desk {
     /// Stop the turn going on in the session on screen.
     pub fn stop(&mut self, cx: &mut Context<Self>) {
         let Some(s) = self.session() else { return };
+        if self.is_read_only_host(s.host) {
+            return;
+        }
         if let (Some((host, agent)), Some(id)) = (self.running(s.key), s.meta.id.clone()) {
             // Questions still open are answered as cancelled, as ACP asks.
             let open: Vec<_> = s
@@ -441,6 +444,13 @@ impl Desk {
 
     /// Stop the work of the subagent `key`, where its agent lets it be.
     pub fn stop_sub(&mut self, key: u64, cx: &mut Context<Self>) {
+        if self
+            .sessions
+            .at(key)
+            .is_some_and(|c| self.is_read_only_host(c.host))
+        {
+            return;
+        }
         let id = self.sessions.at(key).and_then(|c| c.meta.id.clone());
         if let (Some((host, agent)), Some(id)) = (self.running(key), id) {
             self.call(host, Call::Cancel { agent, session: id });
@@ -451,6 +461,13 @@ impl Desk {
     /// Stop by force the agent of the session `key`, which would not stop
     /// its turn: its process is ended, and started again when wanted.
     pub fn force_stop(&mut self, key: u64, cx: &mut Context<Self>) {
+        if self
+            .sessions
+            .at(key)
+            .is_some_and(|s| self.is_read_only_host(s.host))
+        {
+            return;
+        }
         self.stopping = None;
         if let Some((host, agent)) = self.running(key) {
             self.call(host, Call::Kill { agent });
@@ -698,6 +715,12 @@ impl Desk {
     /// Put the session on screen in the mode `mode`.
     pub fn set_mode(&mut self, mode: String, cx: &mut Context<Self>) {
         self.popup = Popup::Closed;
+        if self
+            .session()
+            .is_some_and(|s| self.is_read_only_host(s.host))
+        {
+            return;
+        }
         let Some(key) = self.current else { return };
         self.remember(|c| c.mode = Some(mode.clone()));
         let Some(s) = self.session() else { return };
@@ -725,6 +748,12 @@ impl Desk {
     /// Choose `value` for the session's option `config`.
     pub fn set_option(&mut self, config: String, value: String, cx: &mut Context<Self>) {
         self.popup = Popup::Closed;
+        if self
+            .session()
+            .is_some_and(|s| self.is_read_only_host(s.host))
+        {
+            return;
+        }
         let Some(key) = self.current else { return };
         self.remember(|c| {
             c.options.insert(config.clone(), value.clone());

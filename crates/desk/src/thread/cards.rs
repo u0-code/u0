@@ -106,7 +106,7 @@ impl Desk {
                         this.reveal_in_diff(std::path::Path::new(path.as_ref()), cx);
                     });
                 });
-        if idle && !self.is_read_only_host(s.host) && self.guest_machine().is_none() {
+        if idle && !self.is_read_only_host(s.host) {
             let desk = cx.entity();
             card = card.on_undo(move |window, cx| {
                 desk.update(cx, |this, cx| this.ask_undo(turn, window, cx));
@@ -172,7 +172,7 @@ impl Desk {
             head = head.on_copy(move |_, cx| {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone()));
             });
-            if !self.is_read_only_host(s.host) && self.guest_machine().is_none() {
+            if !self.is_read_only_host(s.host) {
                 let quoted = text;
                 let desk_reply = cx.entity();
                 head = head.on_reply(move |window, cx| {
@@ -197,7 +197,7 @@ impl Desk {
         prefix: &str,
         cx: &mut Context<Self>,
     ) -> Option<DropdownMenu> {
-        if self.is_read_only_host(s.host) || self.guest_machine().is_some() {
+        if self.is_read_only_host(s.host) {
             return None;
         }
         let others = self.others(s.host, &s.meta.agent);
@@ -240,7 +240,7 @@ impl Desk {
         secs: u64,
         cx: &mut Context<Self>,
     ) -> Div {
-        let is_guest = self.is_read_only_host(s.host) || self.guest_machine().is_some();
+        let is_guest = self.is_read_only_host(s.host);
         let took = when::took(std::time::Duration::from_secs(secs));
         let name = self.name_of(&s.meta.agent);
         let body: gpui::AnyElement = match reason {
@@ -440,7 +440,7 @@ impl Desk {
                         && t.next.is_some()
                 })
             });
-        let is_guest = self.is_read_only_host(s.host) || self.guest_machine().is_some();
+        let is_guest = self.is_read_only_host(s.host);
         if let Some(task) = resuming {
             let (task_id, at) = (task.id, task.next.map(crate::store::time));
             let goes = at.map_or_else(
@@ -533,7 +533,7 @@ impl Desk {
     /// The agent stopped / failed to start (`#ts-fail`), or the session's
     /// worktree was removed (`#ts-wt`).
     pub(super) fn broken(&self, s: &Session, why: &str, cx: &mut Context<Self>) -> Div {
-        let is_guest = self.is_read_only_host(s.host) || self.guest_machine().is_some();
+        let is_guest = self.is_read_only_host(s.host);
         if Self::worktree_removed(s) {
             let wt_path = s
                 .meta
@@ -671,8 +671,7 @@ impl Desk {
             ));
         if let Some(guest_host) = self
             .machine(s.host)
-            .filter(|m| m.host != crate::hub::Host::HERE && m.scope == crate::access::Scope::Read)
-            .or_else(|| self.guest_machine())
+            .filter(|_| self.is_read_only_host(s.host))
             .map(|m| m.name.clone())
         {
             return div().flex().flex_col().gap(px(8.)).child(alert).child(

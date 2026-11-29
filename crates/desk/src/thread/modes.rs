@@ -199,7 +199,12 @@ impl Desk {
 
     /// Open the mode's menu (⇧⌘A).
     pub fn open_mode(&mut self, cx: &mut Context<Self>) {
-        if self.session().and_then(Self::mode_name).is_some() {
+        if self
+            .session()
+            .filter(|s| !self.is_read_only_host(s.host))
+            .and_then(Self::mode_name)
+            .is_some()
+        {
             self.popup = Popup::Mode;
             cx.notify();
         }

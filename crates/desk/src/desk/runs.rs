@@ -395,6 +395,9 @@ impl Desk {
         first: Option<&str>,
         cx: &mut Context<Self>,
     ) {
+        if self.is_read_only_host(host) {
+            return;
+        }
         let id = self.sessions.take_key();
         let size = self
             .drawer
@@ -454,9 +457,15 @@ impl Desk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((key, dir)) = self.session().map(|s| (s.key, s.meta.folder.clone())) else {
+        let Some((key, dir, host)) = self
+            .session()
+            .map(|s| (s.key, s.meta.folder.clone(), s.host))
+        else {
             return;
         };
+        if self.is_read_only_host(host) {
+            return;
+        }
         self.open_terminal_in(key, &dir, first, cx);
         window.focus(&self.drawer.focus, cx);
     }
@@ -507,6 +516,12 @@ impl Desk {
     /// Open or close the drawer (⌘J); opened with no terminal beside the
     /// session, it opens one.
     pub fn toggle_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .session()
+            .is_some_and(|s| self.is_read_only_host(s.host))
+        {
+            return;
+        }
         self.drawer.open = !self.drawer.open;
         if self.drawer.open {
             if self.session_terminals().is_empty() {
@@ -696,6 +711,7 @@ impl Desk {
     pub fn run_script(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(command) = self
             .session()
+            .filter(|s| !self.is_read_only_host(s.host))
             .and_then(|s| s.scripts.iter().find(|x| x.name == name))
             .map(|x| x.command.clone())
         else {

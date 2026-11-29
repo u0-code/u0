@@ -724,6 +724,12 @@ pub fn handle(cx: &mut App, shown: &Shown) {
     });
     on::<Settle>(cx, shown, |d, window, cx| {
         if let Some(key) = d.current {
+            if d.sessions
+                .at(key)
+                .is_some_and(|s| d.is_read_only_host(s.host))
+            {
+                return;
+            }
             // Settled, it leaves what is at hand: the next session comes
             // up, as t3code's settle and advance.
             if d.sessions
@@ -742,7 +748,7 @@ pub fn handle(cx: &mut App, shown: &Shown) {
     });
     on::<TakeBack>(cx, shown, |d, _, cx| d.take_back(cx));
     on::<OpenFolder>(cx, shown, |d, _, _| {
-        if let Some(s) = d.session() {
+        if let Some(s) = d.session().filter(|s| s.host == crate::hub::Host::HERE) {
             d.edit(s.meta.folder.clone(), None);
         }
     });

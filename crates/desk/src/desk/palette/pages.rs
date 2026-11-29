@@ -96,7 +96,10 @@ impl Desk {
         let typed = self.palette.input.read(cx).value().to_string();
         self.palette.pages.push((sub, typed));
         if matches!(sub, Sub::Add | Sub::Clone | Sub::Make) && self.palette.pages.len() == 1 {
-            self.palette.on = self.session().map_or(crate::hub::Host::HERE, |s| s.host);
+            self.palette.on = self
+                .session()
+                .filter(|s| !self.is_read_only_host(s.host))
+                .map_or(crate::hub::Host::HERE, |s| s.host);
         }
         if sub == Sub::Clone {
             self.ask_repos(self.palette.on);
@@ -275,21 +278,30 @@ impl Desk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let in_project = |s: &&crate::session::Session| {
+            s.host == p.host && s.meta.project == p.folder && self.listed_now(s)
+        };
         let latest = self
             .sessions
             .all
             .iter()
-            .filter(|s| {
-                s.host == p.host
-                    && s.meta.project == p.folder
-                    && self.listed_now(s)
-                    && s.meta.flags.settled.is_none()
-            })
+            .filter(in_project)
+            .filter(|s| s.meta.flags.settled.is_none())
             .max_by_key(|s| super::lists::used(s))
+            .or_else(|| {
+                self.is_read_only_host(p.host).then(|| {
+                    self.sessions
+                        .all
+                        .iter()
+                        .filter(in_project)
+                        .max_by_key(|s| super::lists::used(s))
+                })?
+            })
             .map(|s| s.key);
         match latest {
             Some(key) => self.show(key, window, cx),
-            None => self.new_in(p.clone(), window, cx),
+            None if !self.is_read_only_host(p.host) => self.new_in(p.clone(), window, cx),
+            None => {}
         }
     }
 
@@ -302,6 +314,7 @@ impl Desk {
                 let mut rows: Vec<Row> = self
                     .projects()
                     .into_iter()
+                    .filter(|p| !self.is_read_only_host(p.host))
                     .enumerate()
                     .map(|(n, p)| Row {
                         lead: Lead::Project(self.icon_of(&p)),
@@ -321,10 +334,10 @@ impl Desk {
                 return narrowed(rows, typed);
             }
             Sub::Tag => {
-                let on = self
-                    .session()
-                    .map(|s| s.meta.tags.clone())
-                    .unwrap_or_default();
+                let Some(s) = self.session().filter(|s| !self.is_read_only_host(s.host)) else {
+                    return Some(vec![(String::new(), Vec::new())]);
+                };
+                let on = s.meta.tags.clone();
                 let mut all: Vec<String> = (self.sessions.all.iter())
                     .flat_map(|s| s.meta.tags.iter().cloned())
                     .collect();
@@ -356,10 +369,10 @@ impl Desk {
                 return narrowed(rows, typed);
             }
             Sub::Link => {
-                let linked = self
-                    .session()
-                    .map(|s| s.meta.links.clone())
-                    .unwrap_or_default();
+                let Some(s) = self.session().filter(|s| !self.is_read_only_host(s.host)) else {
+                    return Some(vec![(String::new(), Vec::new())]);
+                };
+                let linked = s.meta.links.clone();
                 let rows = self
                     .github_rows()
                     .into_iter()
@@ -403,8 +416,11 @@ impl Desk {
                 return narrowed(rows, typed);
             }
             Sub::Agent => {
-                let host = self.session().map_or(crate::hub::Host::HERE, |s| s.host);
-                let current_agent = self.session().map(|s| s.meta.agent.as_str());
+                let Some(s) = self.session().filter(|s| !self.is_read_only_host(s.host)) else {
+                    return Some(vec![(String::new(), Vec::new())]);
+                };
+                let host = s.host;
+                let current_agent = Some(s.meta.agent.as_str());
                 let rows = self
                     .slots
                     .iter()
@@ -650,11 +666,16 @@ impl Desk {
     /// Where a project is added, cloned or made: the server chosen, and a
     /// row for each other server the window holds, to choose it instead.
     fn servers_rows(&self) -> Vec<Row> {
-        if self.machines.len() < 2 {
+        let writable: Vec<&crate::hub::Machine> = self
+            .machines
+            .iter()
+            .filter(|m| m.up == crate::hub::Up::On && !self.is_read_only_host(m.host))
+            .collect();
+        if writable.len() < 2 {
             return Vec::new();
         }
-        (self.machines.iter())
-            .filter(|m| m.up == crate::hub::Up::On)
+        writable
+            .into_iter()
             .map(|m| {
                 let chosen = m.host == self.palette.on;
                 Row {

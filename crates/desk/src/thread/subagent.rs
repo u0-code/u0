@@ -158,7 +158,7 @@ impl Desk {
             }),
         };
 
-        let is_guest = self.is_read_only_host(s.host) || self.guest_machine().is_some();
+        let is_guest = self.is_read_only_host(s.host);
         let mut col = div().my(px(4.)).flex().flex_col().gap(px(4.)).child(bar);
         if open {
             for (child_opt, st) in entries {

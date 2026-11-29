@@ -354,8 +354,7 @@ impl Desk {
         }
         if let Some(guest_host) = self
             .machine(s.host)
-            .filter(|m| m.host != crate::hub::Host::HERE && m.scope == crate::access::Scope::Read)
-            .or_else(|| self.guest_machine())
+            .filter(|_| self.is_read_only_host(s.host))
             .map(|m| m.name.clone())
         {
             let primary_ix = u0ui::t3::timeline::default_option(&options);

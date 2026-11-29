@@ -1001,7 +1001,7 @@ impl Desk {
     /// worktree being set up (`WorktreeSetupCard`), and the agent it was
     /// handed off from (`TimelineDivider`).
     fn turn_header(&self, faces: &Faces, s: &Session, cx: &mut Context<Self>) -> Div {
-        let is_guest = self.is_read_only_host(s.host) || self.guest_machine().is_some();
+        let is_guest = self.is_read_only_host(s.host);
         let name = self.short_name_of(&s.meta.agent);
         let origin = self.origin_of(s).and_then(|k| self.sessions.at(k));
         let handoff = s.handoff_agent().map(|from| {
@@ -1169,7 +1169,7 @@ impl Desk {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let key = format!("{}-{i}", s.key);
-        let is_guest = self.is_read_only_host(s.host) || self.guest_machine().is_some();
+        let is_guest = self.is_read_only_host(s.host);
         match item {
             Item::You(text) => {
                 let idle = matches!(
@@ -1439,7 +1439,7 @@ impl Desk {
     ) -> impl IntoElement {
         use u0ui::t3::timeline::{PlanStep, PlanTexts, ProposedPlanCard};
         use u0ui::u0::thread::PlanStatus;
-        let is_guest = self.is_read_only_host(s.host) || self.guest_machine().is_some();
+        let is_guest = self.is_read_only_host(s.host);
         let is_local = s.host == crate::hub::Host::HERE;
         let steps = plan_steps(plan);
         let done = steps
@@ -1677,7 +1677,7 @@ impl Desk {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let toggle = fold::turn_key(s.key, w.from);
-        let is_guest = self.is_read_only_host(s.host) || self.guest_machine().is_some();
+        let is_guest = self.is_read_only_host(s.host);
         let is_revealed = self.expanded.contains(&toggle);
         let elapsed = if w.live {
             s.since.map_or(0, |t| t.elapsed().as_secs())
@@ -1897,7 +1897,7 @@ impl Desk {
             ToolCallStatus::Pending | ToolCallStatus::InProgress
         );
         let failed = call.status == ToolCallStatus::Failed;
-        let is_guest = self.is_read_only_host(s.host) || self.guest_machine().is_some();
+        let is_guest = self.is_read_only_host(s.host);
         let (added, gone) = call.content.iter().fold((0, 0), |(a, g), c| match c {
             ToolCallContent::Diff(d) => {
                 let file = git::edit_diff(d, None);
@@ -2199,7 +2199,9 @@ impl Desk {
                 _ => {}
             }
         }
-        if let Some(path) = diff_of.filter(|_| !running && !is_guest) {
+        if let Some(path) =
+            diff_of.filter(|_| !running && !is_guest && s.host == crate::hub::Host::HERE)
+        {
             body_items.push(
                 div()
                     .flex()

@@ -81,10 +81,15 @@ impl Desk {
             other_left: true,
         });
         self.bring(key, window, cx);
-        window.focus(
-            &gpui::Focusable::focus_handle(self.composer.input.read(cx), cx),
-            cx,
-        );
+        if !self
+            .session()
+            .is_some_and(|s| self.is_read_only_host(s.host))
+        {
+            window.focus(
+                &gpui::Focusable::focus_handle(self.composer.input.read(cx), cx),
+                cx,
+            );
+        }
     }
 
     /// Focus the unfocused split pane, swapping `current` and `split.other`.
@@ -95,10 +100,15 @@ impl Desk {
         self.split = None;
         self.bring(sp.other, window, cx);
         self.split = Some(sp.swapped(cur));
-        window.focus(
-            &gpui::Focusable::focus_handle(self.composer.input.read(cx), cx),
-            cx,
-        );
+        if !self
+            .session()
+            .is_some_and(|s| self.is_read_only_host(s.host))
+        {
+            window.focus(
+                &gpui::Focusable::focus_handle(self.composer.input.read(cx), cx),
+                cx,
+            );
+        }
         cx.notify();
     }
 
@@ -223,7 +233,7 @@ impl Desk {
                     )
                 }),
         )
-        .when(focused, |d| {
+        .when(focused && !self.is_read_only_host(s.host), |d| {
             d.child(
                 Button::new(
                     "split-toggle-drawer",
@@ -235,7 +245,9 @@ impl Desk {
                 .icon_only(true)
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_drawer(window, cx))),
             )
-            .child(
+        })
+        .when(focused, |d| {
+            d.child(
                 Button::new(
                     "split-toggle-aside",
                     crate::keys::hint(
@@ -275,6 +287,7 @@ impl Desk {
         pane_width: f32,
         cx: &mut Context<Self>,
     ) -> Div {
+        let is_guest = self.is_read_only_host(s.host);
         let col = self.settings.width.column(pane_width);
         let lines = self.session_lines(s);
         let mut items = div().flex().flex_col().w_full();
@@ -287,7 +300,11 @@ impl Desk {
                     .text_center()
                     .type_style(TypeStyle::Body01)
                     .text_color(theme::role(ColorRole::TextSecondary))
-                    .child(crate::tr("Click to write in this thread")),
+                    .child(crate::tr(if is_guest {
+                        "Read only"
+                    } else {
+                        "Click to write in this thread"
+                    })),
             );
         } else {
             for (ix, line) in lines.iter().enumerate() {
@@ -297,7 +314,9 @@ impl Desk {
             }
         }
         let agent_name = self.short_name_of(&s.meta.agent);
-        let draft = if s.meta.unsent.trim().is_empty() {
+        let draft = if is_guest {
+            crate::tr("Read-only · suggesting a message is coming later").to_string()
+        } else if s.meta.unsent.trim().is_empty() {
             crate::tr_with("Reply to %{name}…", &[("name", &agent_name)]).to_string()
         } else {
             s.meta.unsent.clone()
@@ -339,7 +358,8 @@ impl Desk {
                         .bg(theme::role(ColorRole::Field01))
                         .border_1()
                         .border_color(theme::role(ColorRole::BorderSubtle01))
-                        .cursor_text()
+                        .when(!is_guest, gpui::Styled::cursor_text)
+                        .when(is_guest, gpui::Styled::cursor_pointer)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.focus_split_other(window, cx);
                         }))
@@ -350,7 +370,9 @@ impl Desk {
                                 .min_w(px(0.))
                                 .truncate()
                                 .type_style(TypeStyle::BodyCompact01)
-                                .text_color(if s.meta.unsent.trim().is_empty() {
+                                .text_color(if is_guest {
+                                    theme::role(ColorRole::TextDisabled)
+                                } else if s.meta.unsent.trim().is_empty() {
                                     theme::role(ColorRole::TextPlaceholder)
                                 } else {
                                     theme::role(ColorRole::TextPrimary)
@@ -381,6 +403,7 @@ impl Desk {
     ) -> Option<Div> {
         let sp = self.split?;
         let cur = self.session()?;
+        let cur_guest = self.is_read_only_host(cur.host);
         let other = self.sessions.at(sp.other)?;
         let first_inset = if left_beside { 16. } else { lights };
         if right_shown {
@@ -397,6 +420,11 @@ impl Desk {
                     .border_r_1()
                     .border_color(theme::role(ColorRole::BorderSubtle01))
                     .child(self.split_pane_header(faces, cur, true, first_inset, cx))
+                    .children(
+                        cur_guest
+                            .then(|| self.guest_thread_header(faces, col))
+                            .flatten(),
+                    )
                     .child(self.thread(faces, col, window, cx))
                     .child(self.composer(faces, col, window, cx))
                     .children(self.drawer(faces, cell, window, cx)),
@@ -419,6 +447,11 @@ impl Desk {
                     .border_color(theme::role(ColorRole::BorderSubtle01))
             })
             .child(self.split_pane_header(faces, cur, true, focused_inset, cx))
+            .children(
+                cur_guest
+                    .then(|| self.guest_thread_header(faces, col))
+                    .flatten(),
+            )
             .child(self.thread(faces, col, window, cx))
             .child(self.composer(faces, col, window, cx))
             .children(self.drawer(faces, cell, window, cx));

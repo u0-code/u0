@@ -555,8 +555,17 @@ impl Desk {
 
     /// 40px multi-select toolbar (`sb-selbar`): count, Settle, Archive, Clear.
     fn sidebar_selection_bar(&self, faces: &Faces, cx: &mut Context<Self>) -> Div {
-        let keys: Vec<u64> = self.chosen.iter().copied().collect();
-        let archive_keys: Vec<u64> = keys
+        let settle_keys: Vec<u64> = self
+            .chosen
+            .iter()
+            .copied()
+            .filter(|&k| {
+                self.sessions
+                    .at(k)
+                    .is_some_and(|s| !self.is_read_only_host(s.host))
+            })
+            .collect();
+        let archive_keys: Vec<u64> = settle_keys
             .iter()
             .copied()
             .filter(|&k| {
@@ -568,9 +577,9 @@ impl Desk {
                 })
             })
             .collect();
+        let can_settle = !settle_keys.is_empty();
         let all_busy = archive_keys.is_empty();
         let (desk_settle, desk_archive, desk_clear) = (cx.entity(), cx.entity(), cx.entity());
-        let settle_keys = keys;
         div()
             .flex()
             .flex_none()
@@ -599,6 +608,7 @@ impl Desk {
                     .size(ButtonSize::Sm)
                     .icon(CarbonIcon::Checkmark)
                     .icon_only(true)
+                    .disabled(!can_settle)
                     .on_click(move |_, _, cx| {
                         desk_settle.update(cx, |d, cx| {
                             d.undoable(lists::Undone::Settle, &settle_keys, cx);

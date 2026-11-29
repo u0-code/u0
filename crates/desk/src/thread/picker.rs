@@ -165,7 +165,9 @@ impl Desk {
     /// Open the picker (⇧⌘M): on your favourites when one can be picked
     /// now, else on the session's agent, the only one once it has begun.
     pub fn open_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(s) = self.session() else { return };
+        let Some(s) = self.session().filter(|s| !self.is_read_only_host(s.host)) else {
+            return;
+        };
         let draft = s.is_draft();
         let any = self.settings.favourites.iter().any(|f| {
             self.slot(s.host, &f.agent)

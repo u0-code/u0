@@ -27,13 +27,14 @@ enum Plan {
     Session(Facts),
     Chosen {
         keys: Vec<u64>,
+        writable_keys: Vec<u64>,
         all_pinned: bool,
         all_busy: bool,
     },
-    /// A project: its display name, whether it is pinned, and how many
-    /// threads were found in it since.
-    Project(Place, String, bool, usize),
-    Server(Host),
+    /// A project: its display name, whether it is pinned, how many
+    /// threads were found in it since, and whether its server is read-only.
+    Project(Place, String, bool, usize, bool),
+    Server(Host, bool),
 }
 
 #[allow(
@@ -42,6 +43,7 @@ enum Plan {
 )]
 struct Facts {
     key: u64,
+    read_only: bool,
     pinned: bool,
     settled: bool,
     snoozed: bool,
@@ -66,18 +68,30 @@ impl Desk {
             match Row::of(id) {
                 Some(Row::Session(key)) if d.chosen.len() > 1 && d.chosen.contains(&key) => {
                     let keys: Vec<u64> = d.chosen.iter().copied().collect();
-                    let all_pinned = keys.iter().all(|&k| {
-                        d.sessions
-                            .at(k)
-                            .is_some_and(|s| s.meta.flags.pinned.is_some())
-                    });
-                    let all_busy = keys.iter().all(|&k| {
-                        d.sessions
-                            .at(k)
-                            .is_none_or(|s| matches!(s.state, State::Working | State::Opening))
-                    });
+                    let writable_keys: Vec<u64> = keys
+                        .iter()
+                        .copied()
+                        .filter(|&k| {
+                            d.sessions
+                                .at(k)
+                                .is_some_and(|s| !d.is_read_only_host(s.host))
+                        })
+                        .collect();
+                    let all_pinned = !writable_keys.is_empty()
+                        && writable_keys.iter().all(|&k| {
+                            d.sessions
+                                .at(k)
+                                .is_some_and(|s| s.meta.flags.pinned.is_some())
+                        });
+                    let all_busy = writable_keys.is_empty()
+                        || writable_keys.iter().all(|&k| {
+                            d.sessions
+                                .at(k)
+                                .is_none_or(|s| matches!(s.state, State::Working | State::Opening))
+                        });
                     Plan::Chosen {
                         keys,
+                        writable_keys,
                         all_pinned,
                         all_busy,
                     }
@@ -90,9 +104,10 @@ impl Desk {
                     let name = d.project_name(&folder);
                     let pinned = d.prefs(&folder).pinned;
                     let new = d.found_in(&folder, store::Found::New).len();
-                    Plan::Project(folder, name, pinned, new)
+                    let read_only = d.is_read_only_host(folder.host);
+                    Plan::Project(folder, name, pinned, new, read_only)
                 }
-                Some(Row::Server(host)) => Plan::Server(host),
+                Some(Row::Server(host)) => Plan::Server(host, d.is_read_only_host(host)),
                 _ => return menu,
             }
         };
@@ -100,13 +115,23 @@ impl Desk {
             Plan::Session(f) => thread_menu(menu, &f, false, desk, cx),
             Plan::Chosen {
                 keys,
+                writable_keys,
                 all_pinned,
                 all_busy,
-            } => chosen_menu(menu, &keys, all_pinned, all_busy, desk, window, cx),
-            Plan::Project(folder, name, pinned, new) => {
-                project_menu(menu, &folder, &name, pinned, new, desk)
+            } => chosen_menu(
+                menu,
+                keys.len(),
+                &writable_keys,
+                all_pinned,
+                all_busy,
+                desk,
+                window,
+                cx,
+            ),
+            Plan::Project(folder, name, pinned, new, read_only) => {
+                project_menu(menu, &folder, &name, pinned, new, read_only, desk)
             }
-            Plan::Server(host) => server_menu(menu, host, desk),
+            Plan::Server(host, read_only) => server_menu(menu, host, read_only, desk),
         }
     }
 
@@ -132,6 +157,7 @@ impl Desk {
         let busy = matches!(s.state, State::Working | State::Opening);
         Facts {
             key: s.key,
+            read_only: self.is_read_only_host(s.host),
             pinned: s.meta.flags.pinned.is_some(),
             settled: s.meta.flags.settled.is_some(),
             snoozed: s.meta.flags.snoozed.is_some_and(|t| t > now),
@@ -238,7 +264,7 @@ fn thread_menu(menu: PopupMenu, f: &Facts, here: bool, desk: &Entity<Desk>, cx: 
             crate::tr("Rename"),
             CarbonIcon::Edit,
             "F2".into(),
-            false,
+            f.read_only,
             move |window, cx| {
                 rename_desk.update(cx, |d, cx| {
                     d.begin_rename(Renaming::Session { key, here }, window, cx);
@@ -249,14 +275,14 @@ fn thread_menu(menu: PopupMenu, f: &Facts, here: bool, desk: &Entity<Desk>, cx: 
             crate::tr(if f.pinned { "Unpin" } else { "Pin" }),
             CarbonIcon::Pin,
             pin_keys,
-            false,
+            f.read_only,
             on(|d, key, _, cx| d.toggle_pin(key, cx)),
         ))
         .item(shortcut_item(
             crate::tr(if f.settled { "Un-settle" } else { "Settle" }),
             CarbonIcon::CheckmarkFilled,
             settle_keys,
-            false,
+            f.read_only,
             on(|d, key, _, cx| d.toggle_settled(key, cx)),
         ));
     menu = if f.snoozed {
@@ -264,7 +290,7 @@ fn thread_menu(menu: PopupMenu, f: &Facts, here: bool, desk: &Entity<Desk>, cx: 
             crate::tr("Wake"),
             CarbonIcon::Time,
             String::new(),
-            false,
+            f.read_only,
             on(|d, key, _, cx| d.wake(key, cx)),
         ))
     } else {
@@ -272,7 +298,7 @@ fn thread_menu(menu: PopupMenu, f: &Facts, here: bool, desk: &Entity<Desk>, cx: 
             crate::tr("Snooze…"),
             CarbonIcon::Time,
             String::new(),
-            false,
+            f.read_only,
             on(|d, key, window, cx| d.open_snooze_dialog(vec![key], window, cx)),
         ))
     };
@@ -333,7 +359,7 @@ fn thread_menu(menu: PopupMenu, f: &Facts, here: bool, desk: &Entity<Desk>, cx: 
             crate::tr("Share read only with a device…"),
             CarbonIcon::Share,
             String::new(),
-            false,
+            f.read_only,
             on(|d, _, window, cx| {
                 d.pages.grant.scope = crate::access::Scope::Read;
                 d.share(crate::share::Share::Serve(true));
@@ -345,14 +371,14 @@ fn thread_menu(menu: PopupMenu, f: &Facts, here: bool, desk: &Entity<Desk>, cx: 
             crate::tr("Link a pull request…"),
             CarbonIcon::Merge,
             String::new(),
-            !f.repo,
+            f.read_only || !f.repo,
             on(Desk::open_link_pr_dialog),
         ))
         .item(shortcut_item(
             crate::tr("Tags…"),
             CarbonIcon::Tag,
             String::new(),
-            false,
+            f.read_only,
             on(|d, _, window, cx| d.open_tag_page(window, cx)),
         ))
         .separator()
@@ -360,36 +386,43 @@ fn thread_menu(menu: PopupMenu, f: &Facts, here: bool, desk: &Entity<Desk>, cx: 
             crate::tr("Archive"),
             CarbonIcon::Archive,
             "⌃⌘A".into(),
-            f.busy,
+            f.read_only || f.busy,
             on(|d, key, _, cx| d.archive(key, cx)),
         ))
         .item({
             let del = on(|d, key, window, cx| d.ask_delete(vec![key], window, cx));
-            ui::danger_item(crate::tr("Delete…"), "trash", f.busy)
+            ui::danger_item(crate::tr("Delete…"), "trash", f.read_only || f.busy)
                 .on_click(move |_, window, cx| del(window, cx))
         })
 }
 
 fn chosen_menu(
     menu: PopupMenu,
-    keys: &[u64],
+    n: usize,
+    writable_keys: &[u64],
     all_pinned: bool,
     all_busy: bool,
     desk: &Entity<Desk>,
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
-    let n = keys.len();
-    let each = |label: &str, icon: &str, f: fn(&mut Desk, Vec<u64>, &mut Context<Desk>)| {
-        let (desk, keys) = (desk.clone(), keys.to_vec());
-        item(crate::tr_with(label, &[("n", &n)]), icon, move |_, cx| {
-            desk.update(cx, |d, cx| f(d, keys.clone(), cx));
-        })
+    let no_write = writable_keys.is_empty();
+    let each = |label: &str, glyph: CarbonIcon, f: fn(&mut Desk, Vec<u64>, &mut Context<Desk>)| {
+        let (desk, keys) = (desk.clone(), writable_keys.to_vec());
+        shortcut_item(
+            crate::tr_with(label, &[("n", &n)]),
+            glyph,
+            String::new(),
+            no_write,
+            move |_, cx| {
+                desk.update(cx, |d, cx| f(d, keys.clone(), cx));
+            },
+        )
     };
     let pin_item = if all_pinned {
-        each("Unpin (%{n})", "pin", Desk::unpin)
+        each("Unpin (%{n})", CarbonIcon::Pin, Desk::unpin)
     } else {
-        each("Pin (%{n})", "pin", |d, keys, cx| {
+        each("Pin (%{n})", CarbonIcon::Pin, |d, keys, cx| {
             for key in keys {
                 if d.sessions
                     .at(key)
@@ -401,32 +434,55 @@ fn chosen_menu(
             d.chosen.clear();
         })
     };
-    let (snooze, archive_desk, gone, keys) =
-        (desk.clone(), desk.clone(), desk.clone(), keys.to_vec());
+    let (snooze, archive_desk, gone, keys) = (
+        desk.clone(),
+        desk.clone(),
+        desk.clone(),
+        writable_keys.to_vec(),
+    );
     let archive_keys = keys.clone();
-    menu.item(pin_item)
-        .item(each("Settle (%{n})", "check", |d, keys, cx| {
-            d.undoable(lists::Undone::Settle, &keys, cx);
-        }))
-        .item(each("Mark unread (%{n})", "bell", |d, keys, cx| {
-            for key in keys {
-                d.mark_unread(key, cx);
-            }
-            d.chosen.clear();
-        }))
-        .submenu_with_icon(
+    let mut menu = menu
+        .item(pin_item)
+        .item(each(
+            "Settle (%{n})",
+            CarbonIcon::CheckmarkFilled,
+            |d, keys, cx| {
+                d.undoable(lists::Undone::Settle, &keys, cx);
+            },
+        ))
+        .item(each(
+            "Mark unread (%{n})",
+            CarbonIcon::Notification,
+            |d, keys, cx| {
+                for key in keys {
+                    d.mark_unread(key, cx);
+                }
+                d.chosen.clear();
+            },
+        ));
+    menu = if no_write {
+        menu.item(shortcut_item(
+            crate::tr_with("Snooze (%{n})", &[("n", &n)]),
+            CarbonIcon::Time,
+            String::new(),
+            true,
+            |_, _| {},
+        ))
+    } else {
+        menu.submenu_with_icon(
             Some(ui::menu_glyph("clock")),
             crate::tr_with("Snooze (%{n})", &[("n", &n)]),
             window,
             cx,
             move |menu, _, cx| snooze_items(menu, &snooze, &keys, cx),
         )
-        .separator()
+    };
+    menu.separator()
         .item(shortcut_item(
             crate::tr_with("Archive (%{n})", &[("n", &n)]),
             CarbonIcon::Archive,
             String::new(),
-            all_busy,
+            no_write || all_busy,
             move |_, cx| {
                 archive_desk.update(cx, |d, cx| {
                     let idle: Vec<u64> = archive_keys
@@ -434,7 +490,8 @@ fn chosen_menu(
                         .copied()
                         .filter(|&k| {
                             d.sessions.at(k).is_some_and(|s| {
-                                !matches!(s.state, State::Working | State::Opening)
+                                !d.is_read_only_host(s.host)
+                                    && !matches!(s.state, State::Working | State::Opening)
                             })
                         })
                         .collect();
@@ -448,7 +505,7 @@ fn chosen_menu(
             ui::danger_item(
                 crate::tr_with("Delete (%{n})", &[("n", &n)]),
                 "trash",
-                all_busy,
+                no_write || all_busy,
             )
             .on_click(move |_, window, cx| {
                 gone.update(cx, |d, cx| {
@@ -456,7 +513,8 @@ fn chosen_menu(
                         .into_iter()
                         .filter(|&k| {
                             d.sessions.at(k).is_some_and(|s| {
-                                !matches!(s.state, State::Working | State::Opening)
+                                !d.is_read_only_host(s.host)
+                                    && !matches!(s.state, State::Working | State::Opening)
                             })
                         })
                         .collect();
@@ -474,6 +532,7 @@ fn project_menu(
     name: &str,
     pinned: bool,
     new: usize,
+    read_only: bool,
     desk: &Entity<Desk>,
 ) -> PopupMenu {
     let on = |f: fn(&mut Desk, &Place, &mut Window, &mut Context<Desk>)| {
@@ -482,18 +541,28 @@ fn project_menu(
     };
     let bring_label = crate::tr("Bring in threads…");
     let bring_a11y = bring_label.clone();
-    let bring_badge = (new > 0).then(|| crate::tr_with("%{n} new", &[("n", &new)]));
+    let bring_badge = (!read_only && new > 0).then(|| crate::tr_with("%{n} new", &[("n", &new)]));
     let bring_click = on(Desk::bring_threads);
     let local = folder.host == Host::HERE;
     let reveal_path = folder.folder.clone();
     let remove_click = on(Desk::ask_remove_project);
+    let bring_fg = if read_only {
+        theme::role(ColorRole::TextDisabled)
+    } else {
+        theme::role(ColorRole::TextPrimary)
+    };
+    let bring_icon = if read_only {
+        theme::role(ColorRole::IconDisabled)
+    } else {
+        theme::muted()
+    };
 
     menu.min_w(px(272.))
         .item(shortcut_item(
             crate::tr_with("New thread in %{name}", &[("name", &name)]),
             CarbonIcon::Edit,
             String::new(),
-            false,
+            read_only,
             on(|d, f, window, cx| d.new_in(f.clone(), window, cx)),
         ))
         .item(
@@ -504,7 +573,7 @@ fn project_menu(
                     .justify_between()
                     .w_full()
                     .gap(px(12.))
-                    .text_color(theme::role(ColorRole::TextPrimary))
+                    .text_color(bring_fg)
                     .child(div().min_w(px(0.)).truncate().child(bring_label.clone()))
                     .when_some(bring_badge.clone(), |d, badge| {
                         d.child(
@@ -514,7 +583,8 @@ fn project_menu(
                         )
                     })
             })
-            .icon(carbon_menu_icon(CarbonIcon::Download).text_color(theme::muted()))
+            .icon(carbon_menu_icon(CarbonIcon::Download).text_color(bring_icon))
+            .disabled(read_only)
             .accessibility_label(bring_a11y)
             .on_click(move |_, window, cx| bring_click(window, cx)),
         )
@@ -523,7 +593,7 @@ fn project_menu(
             crate::tr("Rename"),
             CarbonIcon::Edit,
             String::new(),
-            false,
+            read_only,
             on(|d, f, window, cx| d.begin_rename(Renaming::Project(f.clone()), window, cx)),
         ))
         .item(shortcut_item(
@@ -534,7 +604,7 @@ fn project_menu(
             }),
             CarbonIcon::Pin,
             String::new(),
-            false,
+            read_only,
             on(|d, f, _, cx| d.toggle_project_pin(f, cx)),
         ))
         .item(shortcut_item(
@@ -553,7 +623,7 @@ fn project_menu(
             crate::tr("Project settings"),
             CarbonIcon::Settings,
             String::new(),
-            false,
+            read_only,
             on(Desk::project_settings),
         ))
         .separator()
@@ -561,27 +631,31 @@ fn project_menu(
             crate::tr("Archive project"),
             CarbonIcon::Archive,
             String::new(),
-            false,
+            read_only,
             on(|d, f, _, cx| d.archive_project(f, cx)),
         ))
         .item(
-            ui::danger_item(crate::tr("Remove from u0"), "trash", false)
+            ui::danger_item(crate::tr("Remove from u0"), "trash", read_only)
                 .on_click(move |_, window, cx| remove_click(window, cx)),
         )
 }
 
-fn server_menu(menu: PopupMenu, host: Host, desk: &Entity<Desk>) -> PopupMenu {
+fn server_menu(menu: PopupMenu, host: Host, read_only: bool, desk: &Entity<Desk>) -> PopupMenu {
     let (again, settings) = (desk.clone(), desk.clone());
-    menu.item(item(crate::tr("Reach it again"), "retry", move |_, cx| {
+    let menu = menu.item(item(crate::tr("Reach it again"), "retry", move |_, cx| {
         again.update(cx, |d, cx| d.reach_again(host, cx));
-    }))
-    .item(item(
-        crate::tr("Its settings"),
-        "settings",
-        move |window, cx| {
-            settings.update(cx, |d, cx| d.settings_of(host, window, cx));
-        },
-    ))
+    }));
+    if read_only {
+        menu
+    } else {
+        menu.item(item(
+            crate::tr("Its settings"),
+            "settings",
+            move |window, cx| {
+                settings.update(cx, |d, cx| d.settings_of(host, window, cx));
+            },
+        ))
+    }
 }
 
 pub(super) fn snooze_items(

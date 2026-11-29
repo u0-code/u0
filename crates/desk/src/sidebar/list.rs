@@ -1445,6 +1445,7 @@ impl Desk {
         desk: &Entity<Self>,
     ) -> Option<gpui::Stateful<Div>> {
         let (words, act) = self.bring_note(folder, shown)?;
+        let act = act.filter(|_| !self.is_read_only_host(folder.host));
         let has_act = act.is_some();
         let note_id = SharedString::from(format!(
             "pnote-{}-{}",
@@ -1715,13 +1716,16 @@ impl Desk {
             .counts(counts)
             .pinned(self.prefs(folder).pinned)
             .expanded(open)
-            .new_thread_label(new_tip)
             .on_toggle(move |_, cx| {
                 toggle_desk.update(cx, |d, cx| d.toggle_project_open(&toggle_folder, cx));
-            })
-            .on_new_thread(move |window, cx| {
-                add_desk.update(cx, |d, cx| d.new_in(add_folder.clone(), window, cx));
             });
+        if !self.is_read_only_host(folder.host) {
+            header = header
+                .new_thread_label(new_tip)
+                .on_new_thread(move |window, cx| {
+                    add_desk.update(cx, |d, cx| d.new_in(add_folder.clone(), window, cx));
+                });
+        }
         if let Some(ProjectIcon::Picture(path)) = self.icon_of(folder) {
             header = header.favicon(path);
         }
@@ -1898,6 +1902,7 @@ impl Desk {
             tip.push_str(&said);
         }
 
+        let read_only = self.is_read_only_host(s.host);
         let group = SharedString::from(format!("srow-{key}"));
         let dragged = Dragged {
             key,
@@ -2008,33 +2013,35 @@ impl Desk {
                 .on_click(move |e, window, cx| {
                     click.update(cx, |this, cx| this.side_click(key, e, window, cx));
                 })
-                .on_mouse_move(move |e: &gpui::MouseMoveEvent, _, cx| {
-                    if e.pressed_button == Some(gpui::MouseButton::Left) {
-                        over.update(cx, |d, cx| d.sweep_over(key, cx));
-                    }
-                })
-                .on_mouse_up(gpui::MouseButton::Left, move |_, _, cx| {
-                    up.update(cx, Desk::sweep_end);
-                })
-                .on_mouse_up_out(gpui::MouseButton::Left, move |_, _, cx| {
-                    up_out.update(cx, Desk::sweep_end);
-                })
-                .on_drag(dragged, |d, _, _, cx| cx.new(|_| d.clone()))
-                .drag_over::<Dragged>(|st, _, _, _| {
-                    st.bg(theme::role(ColorRole::LayerHover01))
-                        .shadow(drop_frame())
-                })
-                .on_drop(move |d: &Dragged, _, cx| {
-                    drop.update(cx, |this, cx| this.dropped(d.key, &Row::Session(key), cx));
-                })
-                .drag_over::<gpui::ExternalPaths>(|st, _, _, _| {
-                    st.bg(theme::role(ColorRole::LayerHover01))
-                })
-                .on_drop(move |p: &gpui::ExternalPaths, window, cx| {
-                    files.update(cx, |this, cx| {
-                        this.show(key, window, cx);
-                        this.drop_files(p.paths(), window, cx);
-                    });
+                .when(!read_only, move |row| {
+                    row.on_mouse_move(move |e: &gpui::MouseMoveEvent, _, cx| {
+                        if e.pressed_button == Some(gpui::MouseButton::Left) {
+                            over.update(cx, |d, cx| d.sweep_over(key, cx));
+                        }
+                    })
+                    .on_mouse_up(gpui::MouseButton::Left, move |_, _, cx| {
+                        up.update(cx, Desk::sweep_end);
+                    })
+                    .on_mouse_up_out(gpui::MouseButton::Left, move |_, _, cx| {
+                        up_out.update(cx, Desk::sweep_end);
+                    })
+                    .on_drag(dragged, |d, _, _, cx| cx.new(|_| d.clone()))
+                    .drag_over::<Dragged>(|st, _, _, _| {
+                        st.bg(theme::role(ColorRole::LayerHover01))
+                            .shadow(drop_frame())
+                    })
+                    .on_drop(move |d: &Dragged, _, cx| {
+                        drop.update(cx, |this, cx| this.dropped(d.key, &Row::Session(key), cx));
+                    })
+                    .drag_over::<gpui::ExternalPaths>(|st, _, _, _| {
+                        st.bg(theme::role(ColorRole::LayerHover01))
+                    })
+                    .on_drop(move |p: &gpui::ExternalPaths, window, cx| {
+                        files.update(cx, |this, cx| {
+                            this.show(key, window, cx);
+                            this.drop_files(p.paths(), window, cx);
+                        });
+                    })
                 })
                 .context_menu(move |menu, window, cx| {
                     Desk::side_menu(&menu_desk, &row_id, menu, window, cx)
@@ -2085,6 +2092,23 @@ impl Desk {
     }
 
     pub(crate) fn dropped(&mut self, moved: u64, on: &Row, cx: &mut Context<Self>) {
+        if self
+            .sessions
+            .at(moved)
+            .is_some_and(|s| self.is_read_only_host(s.host))
+        {
+            return;
+        }
+        if match on {
+            Row::Session(key) => self
+                .sessions
+                .at(*key)
+                .is_some_and(|s| self.is_read_only_host(s.host)),
+            Row::Project(place) => self.is_read_only_host(place.host),
+            _ => false,
+        } {
+            return;
+        }
         let flags = |key: u64| self.sessions.at(key).map(|s| s.meta.flags.clone());
         match on {
             Row::Session(key) if flags(*key).is_some_and(|f| f.pinned.is_some()) => {
@@ -2185,6 +2209,9 @@ impl Desk {
                 Some(Row::Session(key)) => self.show(key, window, cx),
                 Some(Row::ReachAgain(host)) => self.reach_again(host, cx),
                 Some(Row::ProjectNote(folder)) => {
+                    if self.is_read_only_host(folder.host) {
+                        return false;
+                    }
                     let shown = self
                         .sidebar_projection(store::secs(SystemTime::now()))
                         .machines
@@ -2216,9 +2243,19 @@ impl Desk {
             },
             "f2" => match row {
                 Some(Row::Session(key)) => {
+                    if self
+                        .sessions
+                        .at(key)
+                        .is_some_and(|s| self.is_read_only_host(s.host))
+                    {
+                        return false;
+                    }
                     self.begin_rename(Renaming::Session { key, here: false }, window, cx);
                 }
                 Some(Row::Project(folder)) => {
+                    if self.is_read_only_host(folder.host) {
+                        return false;
+                    }
                     self.begin_rename(Renaming::Project(folder), window, cx);
                 }
                 _ => return false,
