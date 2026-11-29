@@ -267,11 +267,19 @@ impl Desk {
             no_spacing,
         };
         self.call(s.host, call);
-        if let Some((scope, _)) = &s.git.scoped {
+        let wanted_scope = s.git.scoped.as_ref().map(|(sc, _)| sc.clone()).or_else(|| {
+            (self.current == Some(key)
+                && matches!(
+                    self.review.scope,
+                    Scope::Branch | Scope::Commit(_) | Scope::Uncommitted
+                ))
+            .then(|| self.review.scope.clone())
+        });
+        if let Some(scope) = wanted_scope {
             let call = Call::ScopeDiff {
                 dir,
                 key,
-                scope: scope.clone(),
+                scope,
                 base: s.git.compare_to.clone(),
                 no_spacing,
             };

@@ -38,7 +38,9 @@ impl Desk {
     /// in the same project, to write the next thing in (⌘Return).
     pub(crate) fn send_aside(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.send(text, cx);
-        if let Some(project) = self.project() {
+        if self.pending_follow_up.is_none()
+            && let Some(project) = self.project()
+        {
             self.new_in(project, window, cx);
         }
     }
@@ -289,13 +291,25 @@ impl Desk {
     /// turn, and is said as the one going on ends, with what goes with
     /// it; or (`steer`) it goes in now, the turn stopped for it.
     pub(crate) fn follow_up(&mut self, key: u64, text: &str, steer: bool, cx: &mut Context<Self>) {
+        self.follow_up_with(key, text, steer, self.current == Some(key), cx);
+    }
+
+    pub(crate) fn follow_up_with(
+        &mut self,
+        key: u64,
+        text: &str,
+        steer: bool,
+        with_draft: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(last) = self.sessions.at(key).map(|s| s.meta.queued.len()) else {
             return;
         };
-        let with_composer = self.current == Some(key);
-        self.queue(key, text, last, with_composer);
+        self.queue(key, text, last, with_draft);
         if steer {
-            self.steer(last, cx);
+            self.steer_in(key, last, cx);
+        } else {
+            self.say_queued(key, cx);
         }
         cx.notify();
     }
@@ -423,11 +437,20 @@ impl Desk {
 
     /// Stop the turn going on in the session on screen.
     pub fn stop(&mut self, cx: &mut Context<Self>) {
-        let Some(s) = self.session() else { return };
+        if let Some(key) = self.current {
+            self.stop_in(key, cx);
+        }
+    }
+
+    /// Stop the turn going on in the session `key`.
+    pub(crate) fn stop_in(&mut self, key: u64, cx: &mut Context<Self>) {
+        let Some(s) = self.sessions.at(key) else {
+            return;
+        };
         if self.is_read_only_host(s.host) {
             return;
         }
-        if let (Some((host, agent)), Some(id)) = (self.running(s.key), s.meta.id.clone()) {
+        if let (Some((host, agent)), Some(id)) = (self.running(key), s.meta.id.clone()) {
             // Questions still open are answered as cancelled, as ACP asks.
             let open: Vec<_> = s
                 .items
@@ -438,7 +461,6 @@ impl Desk {
                     _ => None,
                 })
                 .collect();
-            let key = s.key;
             for (request, form) in open {
                 let call = Call::Answer {
                     agent: agent.clone(),
@@ -664,7 +686,12 @@ impl Desk {
     /// With no turn going on (the session closed, as after a restart),
     /// it is said at once.
     pub fn steer(&mut self, n: usize, cx: &mut Context<Self>) {
-        let Some(key) = self.current else { return };
+        if let Some(key) = self.current {
+            self.steer_in(key, n, cx);
+        }
+    }
+
+    pub(crate) fn steer_in(&mut self, key: u64, n: usize, cx: &mut Context<Self>) {
         let Some(s) = self.sessions.at_mut(key) else {
             return;
         };
@@ -678,7 +705,7 @@ impl Desk {
                 text: crate::tr("You stopped the turn to say what follows.").into(),
                 trouble: false,
             });
-            self.stop(cx);
+            self.stop_in(key, cx);
         } else {
             self.send_in(key, &text, cx);
         }

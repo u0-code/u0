@@ -560,12 +560,16 @@ impl Desk {
                 }
             }))
             .capture_action(cx.listener(|this, _: &Escape, window, cx| {
-                if this.dictation.is_some() {
+                if this.current_dictation().is_some() {
                     this.cancel_dictation(window, cx);
                     cx.stop_propagation();
-                } else if this.composer.editing_queued.is_some() {
+                } else if this
+                    .composer
+                    .editing_queued
+                    .as_ref()
+                    .is_some_and(|(k, _)| Some(*k) == this.current)
+                {
                     this.drop_queue_edit(cx);
-                    this.put_line("", window, cx);
                     cx.notify();
                     cx.stop_propagation();
                 } else if this.composer.noting.take().is_some()
@@ -846,6 +850,7 @@ impl Desk {
                 )
                 .into_any_element();
         }
+        let disabled = empty || over || has_offers || self.current_dictation().is_some();
         // A new thread run on several agents: one button says how many.
         let special = if s.is_draft() && !self.composer.draft.also_run.is_empty() && !empty && !over
         {
@@ -862,6 +867,7 @@ impl Desk {
             return CarbonButton::new(id, label)
                 .variant(ButtonVariant::Primary)
                 .size(ButtonSize::Sm)
+                .disabled(disabled)
                 .on_click(move |_, window, cx| {
                     desk.update(cx, |this, cx| this.send_typed(false, window, cx));
                 })
@@ -890,7 +896,6 @@ impl Desk {
             answer: crate::tr("Send"),
             submitting: crate::tr("Sending…"),
         };
-        let disabled = empty || over || has_offers || self.current_dictation().is_some();
         if working {
             let desk_send = cx.entity();
             let desk_stop = cx.entity();
@@ -1938,11 +1943,14 @@ impl Desk {
                 .on_save_edit(move |n, val, _, cx| {
                     if let Some(was) = snapshot.get(n).cloned() {
                         save_desk.update(cx, |this, cx| {
+                            this.composer.editing_queued = None;
                             let trimmed = val.trim();
-                            if !trimmed.is_empty() {
+                            if trimmed.is_empty() {
+                                this.say_queued(key, cx);
+                                cx.notify();
+                            } else {
                                 this.save_queued(key, &was, trimmed, cx);
                             }
-                            this.composer.editing_queued = None;
                         });
                     }
                 })

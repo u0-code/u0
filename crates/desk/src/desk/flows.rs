@@ -20,6 +20,8 @@ pub struct Flows {
     pub runs: Result<Vec<Run>, String>,
     /// What a run is begun with, as typed.
     pub input: Option<Entity<InputState>>,
+    /// Per-workflow `{{input}}` fields on `Settings › Workflows`.
+    pub row_inputs: std::collections::HashMap<String, Entity<InputState>>,
     /// Selected workflow name in the workspace tabs (`None` = first available).
     pub selected: Option<String>,
     /// Selected run id in the left `Runs` column (`None` = latest run of selected workflow).
@@ -35,6 +37,7 @@ impl Default for Flows {
             list: Vec::new(),
             runs: Ok(Vec::new()),
             input: None,
+            row_inputs: std::collections::HashMap::new(),
             selected: None,
             selected_run: None,
             full_log: None,
@@ -72,11 +75,56 @@ impl Desk {
             self.flows.host = Some(host);
             self.flows.list.clear();
             self.flows.runs = Ok(Vec::new());
+            self.flows.row_inputs.clear();
             self.flows.selected = None;
             self.flows.selected_run = None;
             self.flows.full_log = None;
         }
+        self.sync_flow_row_inputs(window, cx);
         self.call(host, Call::Workflows);
+    }
+
+    pub(crate) fn sync_flow_row_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let host = self.flows_host();
+        self.flows.row_inputs.retain(|name, _| {
+            self.flows
+                .list
+                .iter()
+                .any(|e| matches!(e, Ok(f) if &f.name == name))
+        });
+        for entry in &self.flows.list {
+            let Ok(flow) = entry else { continue };
+            let name = flow.name.clone();
+            let wf = name.clone();
+            self.flows.row_inputs.entry(name).or_insert_with(|| {
+                let state = cx.new(|cx| {
+                    InputState::new(window, cx).placeholder(crate::tr("Input (optional)"))
+                });
+                cx.subscribe_in(
+                    &state,
+                    window,
+                    move |this, input, e: &gpui::component::input::InputEvent, window, cx| {
+                        if matches!(e, gpui::component::input::InputEvent::PressEnter { .. }) {
+                            let enabled = this.settings_on(host).workflows_enabled;
+                            if enabled && !this.is_read_only_host(host) && !this.flows_offline() {
+                                let typed = input.read(cx).value().trim().to_owned();
+                                input.update(cx, |i, cx| i.set_value("", window, cx));
+                                this.call(
+                                    host,
+                                    Call::StartFlow {
+                                        workflow: wf.clone(),
+                                        input: typed,
+                                    },
+                                );
+                                cx.notify();
+                            }
+                        }
+                    },
+                )
+                .detach();
+                state
+            });
+        }
     }
 
     /// Begin a run of `workflow` with what is typed as its input.

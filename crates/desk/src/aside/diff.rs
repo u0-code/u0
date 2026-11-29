@@ -47,10 +47,20 @@ const LINES_SHOWN: usize = 24;
 /// The files `scope` changed in `s`: as git read them, or, for one call
 /// and where git reads nothing (no repository), as the agent's edits were.
 pub fn files_of<'a>(s: &'a Session, scope: &Scope) -> Option<Cow<'a, [FileDiff]>> {
+    let sub_prefix = s.subrepo_prefix();
+    let filter_sub = |files: Vec<FileDiff>| -> Vec<FileDiff> {
+        match &sub_prefix {
+            Some(pre) => files
+                .into_iter()
+                .filter(|f| f.path.starts_with(pre))
+                .collect(),
+            None => files,
+        }
+    };
     let from_git = match scope {
         Scope::All => s.total(),
         Scope::Turn(n) => s.turns.get(*n).and_then(|t| t.diff.as_ref()),
-        Scope::Call(item) => return Some(Cow::Owned(edits(s, Some(*item)))),
+        Scope::Call(item) => return Some(Cow::Owned(filter_sub(edits(s, Some(*item))))),
         scope => s
             .git
             .scoped
@@ -59,7 +69,16 @@ pub fn files_of<'a>(s: &'a Session, scope: &Scope) -> Option<Cow<'a, [FileDiff]>
             .map(|(_, files)| files),
     };
     match from_git {
-        Some(files) => Some(Cow::Borrowed(files)),
+        Some(files) => match &sub_prefix {
+            Some(pre) => Some(Cow::Owned(
+                files
+                    .iter()
+                    .filter(|f| f.path.starts_with(pre))
+                    .cloned()
+                    .collect(),
+            )),
+            None => Some(Cow::Borrowed(files)),
+        },
         None if s.git_dir().is_none() && *scope == Scope::All => Some(Cow::Owned(edits(s, None))),
         None => None,
     }

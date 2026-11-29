@@ -60,10 +60,7 @@ use u0ui::{
     },
 };
 
-use super::{
-    diff::{file_status_of, files_of},
-    fine,
-};
+use super::{diff::file_status_of, fine};
 use crate::{
     desk::{Desk, Surface},
     devices::{Act, Key, Toward},
@@ -828,11 +825,12 @@ impl Desk {
     pub(super) fn files_tab(&self, _faces: &Faces, s: &Session, cx: &mut Context<Self>) -> Div {
         let folder = crate::desk::Place::folder_of(s);
         let listed = self.files.get(&folder);
-        let loading = listed.is_none() && s.repo;
+        let has_git = s.checkpoints();
+        let loading = listed.is_none() && has_git;
 
         let mut statuses = BTreeMap::new();
-        if let Some(diffs) = files_of(s, &Scope::All) {
-            for f in diffs.iter() {
+        if let Some(diffs) = s.total() {
+            for f in diffs {
                 statuses.insert(f.path.clone(), file_status_of(f));
             }
         }
@@ -852,7 +850,7 @@ impl Desk {
             search: crate::tr("Search files"),
             refresh: crate::tr("Refresh files"),
             loading: crate::tr("Loading files…"),
-            empty: if s.repo {
+            empty: if has_git {
                 crate::tr("No matching files.")
             } else {
                 crate::tr("The project's files show here in a git repository.")

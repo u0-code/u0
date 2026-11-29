@@ -9,6 +9,7 @@ use gpui::base::SelectableText;
 use gpui::{AnyElement, Context, Div, SharedString, div, prelude::*, px};
 use u0ui::{
     components::{
+        FieldSize, Input as CarbonInput,
         alert::AlertVariant,
         badge::{Badge, BadgeSize, BadgeVariant},
         button::{Button as CarbonButton, ButtonSize, ButtonVariant},
@@ -21,10 +22,7 @@ use u0ui::{
     theme::LayerLevel,
     tokens::{ColorRole, TypeStyle},
     typography::TypeStyled as _,
-    u0::{
-        primitives::Stepper,
-        tasks::{WorkflowRow, WorkflowRowTexts},
-    },
+    u0::primitives::Stepper,
 };
 
 use super::Tab;
@@ -34,9 +32,7 @@ use crate::{
     fonts::{Faces, Weighted as _},
     proto::Call,
     settings::Settings,
-    store,
-    tasks::Schedule,
-    theme, ui, when,
+    store, theme, ui, when,
     workflows::{self, Run, State, Step, Workflow},
 };
 
@@ -368,83 +364,74 @@ impl Desk {
             .project
             .as_ref()
             .map(|p| self.project_name(&Place::new(host, p.clone())));
-        let desc = match (!flow.about.is_empty(), proj) {
-            (true, Some(p)) => format!("{} · {p}", flow.about),
-            (true, None) => flow.about.clone(),
-            (false, Some(p)) => format!("{step_summary} · {p}"),
-            (false, None) => step_summary.clone(),
-        };
-        let trigger = self
-            .tasks_on(host)
-            .and_then(|r| r.as_ref().ok())
-            .and_then(|tasks| {
-                tasks
-                    .iter()
-                    .find(|t| !t.paused && t.workflow.as_deref() == Some(flow.name.as_str()))
-            })
-            .map_or_else(
-                || crate::tr("Manual"),
-                |t| match &t.schedule {
-                    Schedule::Daily { .. } => crate::tr("Daily"),
-                    Schedule::Every(_) => crate::tr("Scheduled"),
-                    Schedule::Once(_) => crate::tr("Once"),
-                    Schedule::Hook(_) => crate::tr("On webhook"),
-                    Schedule::On { .. } => crate::tr("On an event"),
-                },
-            );
-        let now = SystemTime::now();
-        let last_run = self
-            .flows
-            .runs
-            .as_ref()
-            .ok()
-            .and_then(|runs| runs.iter().rev().find(|r| r.workflow == flow.name))
-            .map(|r| {
-                crate::tr_with(
-                    "%{ago} ago",
-                    &[("ago", &when::ago(store::time(r.began), now))],
-                )
-            });
+        let mut desc_parts: Vec<String> = Vec::new();
+        if !flow.about.is_empty() {
+            desc_parts.push(flow.about.clone());
+        }
+        if !step_summary.is_empty() {
+            desc_parts.push(step_summary);
+        }
+        if let Some(p) = proj {
+            desc_parts.push(p);
+        }
+        let desc = desc_parts.join(" · ");
         let fname = flow.name.clone();
         let enabled = self.edited().workflows_enabled;
-        let can_start = enabled && !self.edited_offline();
+        let can_start = enabled && !self.edited_offline() && !self.is_read_only_host(host);
+        let input_state = self.flows.row_inputs.get(&fname).cloned();
+        let input_for_start = input_state.clone();
         let desk_start = cx.entity();
         let flow_start = fname.clone();
-        let row = WorkflowRow::new(SharedString::from(format!("wf-def-{ix}")), fname.clone())
-            .when(!desc.is_empty(), |r| r.description(desc.clone()))
-            .steps(flow.steps.len())
-            .trigger(trigger)
-            .when_some(last_run, WorkflowRow::last_run)
-            .texts(WorkflowRowTexts {
-                steps: std::rc::Rc::new(|n| {
-                    if n == 1 {
-                        crate::tr_with("%{n} step", &[("n", &n)])
-                    } else {
-                        crate::tr_with("%{n} steps", &[("n", &n)])
-                    }
-                }),
-                start: crate::tr("Start"),
-            })
-            .when(can_start, |r| {
-                r.on_start(move |_, cx| {
-                    let wf = flow_start.clone();
-                    desk_start.update(cx, |this, cx| {
-                        this.call(
-                            host,
-                            Call::StartFlow {
-                                workflow: wf,
-                                input: String::new(),
-                            },
-                        );
-                        cx.notify();
-                    });
-                })
-            });
-        whole_row(
-            SharedString::from(format!("wf-def-wrap-{ix}")),
-            format!("{fname} {desc} {step_summary} workflow start run"),
-            row,
-        )
+        let row_id = SharedString::from(format!("wf-def-{ix}"));
+        let input_id = SharedString::from(format!("wf-def-input-{ix}"));
+        let start_id = SharedString::from(format!("wf-def-start-{ix}"));
+        SRow::new(row_id, fname)
+            .description(desc)
+            .control(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .when_some(input_state, |d, state| {
+                        d.child(
+                            div().w(px(200.)).child(
+                                CarbonInput::new(input_id, &state)
+                                    .layer(LayerLevel::Two)
+                                    .size(FieldSize::Sm)
+                                    .disabled(!can_start),
+                            ),
+                        )
+                    })
+                    .child(
+                        CarbonButton::new(start_id, crate::tr("Start"))
+                            .variant(ButtonVariant::Tertiary)
+                            .size(ButtonSize::Sm)
+                            .disabled(!can_start)
+                            .on_click(move |_, window, cx| {
+                                let wf = flow_start.clone();
+                                let state = input_for_start.clone();
+                                desk_start.update(cx, |this, cx| {
+                                    let typed = state
+                                        .as_ref()
+                                        .map(|i| i.read(cx).value().trim().to_owned())
+                                        .unwrap_or_default();
+                                    if let Some(i) = &state {
+                                        i.update(cx, |s, cx| s.set_value("", window, cx));
+                                    }
+                                    this.call(
+                                        host,
+                                        Call::StartFlow {
+                                            workflow: wf,
+                                            input: typed,
+                                        },
+                                    );
+                                    cx.notify();
+                                });
+                            }),
+                    )
+                    .into_any_element(),
+            )
+            .into_search_row()
     }
 
     fn workflows_runs_group(&self, faces: &Faces, cx: &mut Context<Self>) -> SGroup {
@@ -690,8 +677,34 @@ impl Desk {
                 .border_t_1()
                 .border_color(theme::role(ColorRole::BorderSubtle01));
 
+            let step_kind_note = |step_opt: Option<&Step>| -> Option<String> {
+                let step = step_opt?;
+                Some(match step {
+                    Step::Agent { agent, after, .. } => {
+                        let who = agent
+                            .as_deref()
+                            .or_else(|| flow.and_then(|f| f.agent.as_deref()))
+                            .map_or_else(|| crate::tr("Agent").to_string(), |a| self.name_of(a));
+                        match after {
+                            Some(prev) => format!(
+                                "{who}{}",
+                                crate::tr_with(", after %{prev}", &[("prev", prev)])
+                            ),
+                            None => who,
+                        }
+                    }
+                    Step::Run { command, .. } => {
+                        crate::tr_with("runs %{cmd}", &[("cmd", command)]).to_string()
+                    }
+                    Step::Ask { .. } => crate::tr("asks you").to_string(),
+                })
+            };
+
             let flow_host = self.flows_host();
+            let now_secs = store::secs(now);
             for (s_ix, done) in run.done.iter().enumerate() {
+                let step_def = flow.and_then(|f| f.steps.get(s_ix));
+                let non_zero = done.exit_code.filter(|&c| c != 0);
                 let sess_link = done.session.as_ref().and_then(|(agent, sid)| {
                     self.sessions
                         .all
@@ -710,6 +723,7 @@ impl Desk {
                     .unwrap_or_default()
                     .trim()
                     .to_owned();
+                let kind_note = step_kind_note(step_def);
                 let desk_open = cx.entity();
                 steps_box = steps_box.child(
                     div()
@@ -717,10 +731,18 @@ impl Desk {
                         .items_start()
                         .gap(px(8.))
                         .child(
-                            CarbonGlyph::carbon(CarbonIcon::CheckmarkFilled)
-                                .size_length(px(16.))
-                                .color(theme::role(ColorRole::SupportSuccess))
-                                .flex_none(),
+                            CarbonGlyph::carbon(if non_zero.is_some() {
+                                CarbonIcon::WarningFilled
+                            } else {
+                                CarbonIcon::CheckmarkFilled
+                            })
+                            .size_length(px(16.))
+                            .color(theme::role(if non_zero.is_some() {
+                                ColorRole::SupportWarning
+                            } else {
+                                ColorRole::SupportSuccess
+                            }))
+                            .flex_none(),
                         )
                         .child(
                             div()
@@ -738,6 +760,22 @@ impl Desk {
                                             ui::mono(faces, done.name.clone())
                                                 .weight(gpui::FontWeight::SEMIBOLD),
                                         )
+                                        .when_some(kind_note, |d, note| {
+                                            d.child(ui::fine(faces, note))
+                                        })
+                                        .when_some(non_zero, |d, code| {
+                                            d.child(
+                                                ui::fine(
+                                                    faces,
+                                                    crate::tr_with(
+                                                        "exit %{code}",
+                                                        &[("code", &code)],
+                                                    ),
+                                                )
+                                                .text_color(theme::role(ColorRole::TextError)),
+                                            )
+                                        })
+                                        .child(div().flex_1())
                                         .child(ui::fine(faces, fmt_elapsed(done.secs)))
                                         .when_some(sess_link, |d, key| {
                                             d.child(
@@ -764,14 +802,25 @@ impl Desk {
                 );
             }
 
+            let cur_ix = run.done.len();
+            let mut show_unreached_from: Option<usize> = None;
             if run.state == State::Asking
-                && let Some(Step::Ask {
-                    name,
-                    title,
-                    choices,
-                    ..
-                }) = flow.and_then(|f| f.steps.get(run.done.len()))
+                && let Some(
+                    step_def @ Step::Ask {
+                        name,
+                        title,
+                        choices,
+                        stop,
+                    },
+                ) = flow.and_then(|f| f.steps.get(cur_ix))
             {
+                show_unreached_from = Some(cur_ix + 1);
+                let done_secs: u64 = run.done.iter().map(|d| d.secs).sum();
+                let waiting_secs = now_secs.saturating_sub(run.began).saturating_sub(done_secs);
+                let wait_label = crate::tr_with(
+                    "waiting %{elapsed}",
+                    &[("elapsed", &fmt_elapsed(waiting_secs))],
+                );
                 let mut btns = div().flex().flex_wrap().items_center().gap(px(8.));
                 for (ci, choice) in choices.iter().enumerate() {
                     let c = choice.clone();
@@ -794,6 +843,9 @@ impl Desk {
                         }),
                     );
                 }
+                if !stop.is_empty() {
+                    btns = btns.child(ui::fine(faces, crate::tr("Hold stops the run.")));
+                }
                 steps_box = steps_box.child(
                     div()
                         .flex()
@@ -813,8 +865,19 @@ impl Desk {
                                 .flex_col()
                                 .gap(px(6.))
                                 .child(
-                                    ui::mono(faces, name.clone())
-                                        .weight(gpui::FontWeight::SEMIBOLD),
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .child(
+                                            ui::mono(faces, name.clone())
+                                                .weight(gpui::FontWeight::SEMIBOLD),
+                                        )
+                                        .when_some(step_kind_note(Some(step_def)), |d, note| {
+                                            d.child(ui::fine(faces, note))
+                                        })
+                                        .child(div().flex_1())
+                                        .child(ui::fine(faces, wait_label)),
                                 )
                                 .child(ui::text(faces, run.fill(title)))
                                 .child(btns),
@@ -822,6 +885,10 @@ impl Desk {
                 );
             } else if let State::Paused(why) = &run.state {
                 let d_res = cx.entity();
+                let failed_step = flow.and_then(|f| f.steps.get(cur_ix));
+                let failed_name =
+                    failed_step.map_or_else(|| format!("#{}", cur_ix + 1), |s| s.name().to_owned());
+                let failed_note = step_kind_note(failed_step);
                 steps_box = steps_box.child(
                     div()
                         .flex()
@@ -842,6 +909,19 @@ impl Desk {
                                 .gap(px(6.))
                                 .child(
                                     div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .child(
+                                            ui::mono(faces, failed_name.clone())
+                                                .weight(gpui::FontWeight::SEMIBOLD),
+                                        )
+                                        .when_some(failed_note, |d, note| {
+                                            d.child(ui::fine(faces, note))
+                                        }),
+                                )
+                                .child(
+                                    div()
                                         .p(px(10.))
                                         .bg(theme::bg())
                                         .border_l_2()
@@ -853,29 +933,40 @@ impl Desk {
                                         )),
                                 )
                                 .child(
-                                    div().flex().items_center().gap(px(8.)).child(
-                                        CarbonButton::new(
-                                            SharedString::from(format!("wf-set-res-{rid}")),
-                                            crate::tr("Resume"),
-                                        )
-                                        .variant(ButtonVariant::Tertiary)
-                                        .size(ButtonSize::Sm)
-                                        .disabled(offline)
-                                        .on_click(
-                                            move |_, _, cx| {
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .child(
+                                            CarbonButton::new(
+                                                SharedString::from(format!("wf-set-res-{rid}")),
+                                                crate::tr("Resume"),
+                                            )
+                                            .variant(ButtonVariant::Tertiary)
+                                            .size(ButtonSize::Sm)
+                                            .disabled(offline)
+                                            .on_click(move |_, _, cx| {
                                                 d_res.update(cx, |this, cx| {
                                                     this.call(this.pages.on, Call::ResumeFlow(rid));
                                                     cx.notify();
                                                 });
-                                            },
-                                        ),
-                                    ),
+                                            }),
+                                        )
+                                        .child(ui::fine(
+                                            faces,
+                                            crate::tr_with(
+                                                "Runs %{step} again; the steps before keep their results.",
+                                                &[("step", &failed_name)],
+                                            ),
+                                        )),
                                 ),
                         ),
                 );
             } else if run.state == State::Going
-                && let Some(step) = flow.and_then(|f| f.steps.get(run.done.len()))
+                && let Some(step) = flow.and_then(|f| f.steps.get(cur_ix))
             {
+                show_unreached_from = Some(cur_ix + 1);
                 steps_box = steps_box.child(
                     div()
                         .flex()
@@ -886,8 +977,38 @@ impl Desk {
                             ui::mono(faces, step.name().to_owned())
                                 .weight(gpui::FontWeight::SEMIBOLD),
                         )
+                        .when_some(step_kind_note(Some(step)), |d, note| {
+                            d.child(ui::fine(faces, note))
+                        })
+                        .child(div().flex_1())
                         .child(ui::fine(faces, crate::tr("Running…"))),
                 );
+            }
+
+            if let (Some(from_ix), Some(fl)) = (show_unreached_from, flow) {
+                for pend in fl.steps.iter().skip(from_ix) {
+                    steps_box = steps_box.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                CarbonGlyph::carbon(CarbonIcon::CircleDash)
+                                    .size_length(px(16.))
+                                    .color(theme::role(ColorRole::IconSecondary))
+                                    .flex_none(),
+                            )
+                            .child(
+                                ui::mono(faces, pend.name().to_owned())
+                                    .text_color(theme::role(ColorRole::TextSecondary)),
+                            )
+                            .when_some(step_kind_note(Some(pend)), |d, note| {
+                                d.child(ui::fine(faces, note))
+                            })
+                            .child(div().flex_1())
+                            .child(ui::fine(faces, crate::tr("not reached"))),
+                    );
+                }
             }
 
             card = card.child(steps_box);

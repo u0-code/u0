@@ -991,6 +991,33 @@ impl Desk {
 
     // What you do.
 
+    fn resolve_project_repo(&self, p: Place) -> (Place, Option<PathBuf>) {
+        if self.is_scratch(&p) {
+            return (p, None);
+        }
+        let project = self.listed_under(&p);
+        let sub_repo = (project != p).then_some(p.folder);
+        (project, sub_repo)
+    }
+
+    fn select_sub_repo(&mut self, key: u64, sub_repo: Option<PathBuf>) {
+        let Some(repo) = sub_repo else {
+            return;
+        };
+        let changed = self
+            .sessions
+            .at(key)
+            .is_some_and(|s| s.git.repo.as_ref() != Some(&repo));
+        if let Some(s) = self.sessions.at_mut(key) {
+            s.git.repo = Some(repo);
+        }
+        if changed {
+            self.refresh_diffs(key);
+            self.refresh_git(key);
+            self.want_offers_for(key);
+        }
+    }
+
     /// Begin a session with `agent` in the project `p`, on its server.
     /// Nothing is asked of the agent until you say something.
     pub fn new_session(
@@ -1003,6 +1030,7 @@ impl Desk {
         if self.is_read_only_host(p.host) {
             return;
         }
+        let (p, sub_repo) = self.resolve_project_repo(p);
         if !self.slot(p.host, agent).is_some_and(Slot::usable) {
             self.open_agent(p.host, agent, window, cx);
             return;
@@ -1022,9 +1050,11 @@ impl Desk {
             let s = self.begun_in(key, agent, p);
             self.sessions.all.push(s);
             self.show(key, window, cx);
+            self.select_sub_repo(key, sub_repo);
             return;
         };
         self.show(key, window, cx);
+        self.select_sub_repo(key, sub_repo);
         if self.sessions.at(key).is_some_and(|s| !s.of(p.host, agent)) {
             self.switch_agent(agent, cx);
         }
@@ -1305,8 +1335,10 @@ impl Desk {
         if self.is_read_only_host(p.host) {
             return;
         }
+        let (p, sub_repo) = self.resolve_project_repo(p);
         if let Some(key) = self.draft_in(&p) {
             self.show(key, window, cx);
+            self.select_sub_repo(key, sub_repo);
             return;
         }
         // Scratch, the sidebar's folder of scratch sessions: one more.
@@ -1316,6 +1348,9 @@ impl Desk {
         }
         if let Some(agent) = self.agent_for(&p) {
             self.new_session(&agent, p, window, cx);
+            if let Some(key) = self.current {
+                self.select_sub_repo(key, sub_repo);
+            }
         } else {
             self.set_settings_host(p.host);
             self.open_tab(crate::pages::Tab::Agents, window, cx);
@@ -1998,8 +2033,8 @@ impl Desk {
             || std::mem::take(&mut self.pages.telemetry_consent_open)
         {
             cx.notify();
-        } else if let Some((_, text)) = self.pending_follow_up.take() {
-            self.put_line(&text, window, cx);
+        } else if let Some((key, text)) = self.pending_follow_up.take() {
+            self.restore_follow_up(key, &text, window, cx);
             cx.notify();
         } else if escape_has_nested_dialog(contexts, self.pages.open) {
             return false;
@@ -2899,6 +2934,21 @@ impl Render for Desk {
 }
 
 impl Desk {
+    fn restore_follow_up(
+        &mut self,
+        key: u64,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.current == Some(key) {
+            self.put_line(text, window, cx);
+        } else if let Some(s) = self.sessions.at_mut(key) {
+            text.clone_into(&mut s.meta.unsent);
+            self.save_index();
+        }
+    }
+
     fn follow_up_dialog_overlay(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         use u0ui::components::{Dialog, DialogSize};
         let (key, text) = self.pending_follow_up.clone()?;
@@ -2918,8 +2968,8 @@ impl Desk {
                     if !open {
                         let restore = cancel_text.clone();
                         desk_open.update(cx, |this, cx| {
-                            if this.pending_follow_up.take().is_some() {
-                                this.put_line(&restore, window, cx);
+                            if let Some((k, _)) = this.pending_follow_up.take() {
+                                this.restore_follow_up(k, &restore, window, cx);
                             }
                             cx.notify();
                         });
@@ -2929,14 +2979,14 @@ impl Desk {
                     let msg = queue_text.clone();
                     desk_queue.update(cx, |this, cx| {
                         this.pending_follow_up = None;
-                        this.follow_up(key, &msg, false, cx);
+                        this.follow_up_with(key, &msg, false, true, cx);
                     });
                 })
                 .on_primary(move |_, cx| {
                     let msg = steer_text.clone();
                     desk_steer.update(cx, |this, cx| {
                         this.pending_follow_up = None;
-                        this.follow_up(key, &msg, true, cx);
+                        this.follow_up_with(key, &msg, true, true, cx);
                     });
                 })
                 .child(

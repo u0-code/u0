@@ -318,8 +318,11 @@ impl Desk {
     /// While a picture is still being read for it, it waits for that.
     pub(crate) fn send_typed(&mut self, other: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.begin_unbegun(window, cx);
+        if self.current_dictation().is_some() {
+            return;
+        }
         let text = self.typed(cx);
-        if text.is_empty() {
+        if text.is_empty() || self.offers(&text).is_some() {
             return;
         }
         if text.chars().count() > LIMIT {
@@ -331,18 +334,6 @@ impl Desk {
                 Some(crate::tr("Cut it, or send it in parts").into()),
                 None,
             );
-            return;
-        }
-        if let Some((key, was)) = self.composer.editing_queued.take() {
-            if self.save_queued(key, &was, &text, cx) {
-                self.put_line("", window, cx);
-            } else {
-                self.trouble(
-                    crate::tr("It left the queue before your edit was saved"),
-                    Some(crate::tr("What you wrote is still in the line").into()),
-                    None,
-                );
-            }
             return;
         }
         if self.composer.reading > 0 {
@@ -1251,7 +1242,18 @@ impl Desk {
             .sessions
             .at(key)
             .is_none_or(|s| s.host == hub::Host::HERE);
-        let mut blocks: Vec<ContentBlock> = (self.composer.draft.attached.drain(..).enumerate())
+        let raw_attached = if self.current == Some(key) {
+            std::mem::take(&mut self.composer.draft.attached)
+        } else {
+            self.composer
+                .drafts
+                .get_mut(&key)
+                .map(|d| std::mem::take(&mut d.attached))
+                .unwrap_or_default()
+        };
+        let mut blocks: Vec<ContentBlock> = raw_attached
+            .into_iter()
+            .enumerate()
             .filter_map(|(n, a)| match a {
                 Attached::Image { mime, bytes } => Some(ContentBlock::Image(ImageContent::new(
                     base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes),

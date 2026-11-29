@@ -237,6 +237,9 @@ impl Desk {
                 if let Some(chosen) = paths.get(ix).cloned() {
                     d_pick.update(cx, |this, cx| {
                         this.popup = Popup::Closed;
+                        if matches!(this.review.scope, Scope::Commit(_)) {
+                            this.review.scope = Scope::All;
+                        }
                         if let Some(s) = this.sessions.at_mut(key) {
                             s.git = crate::git::View {
                                 repos: std::mem::take(&mut s.git.repos),

@@ -903,6 +903,7 @@ impl Desk {
                 if host == self.flows_host() {
                     self.flows.host = Some(host);
                     (self.flows.list, self.flows.runs) = (flows, runs);
+                    self.sync_flow_row_inputs(window, cx);
                     cx.notify();
                 }
             }

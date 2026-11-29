@@ -1624,13 +1624,40 @@ pub fn clone(
 /// The files git sees in `dir`: tracked, and new ones not ignored; paths
 /// from `dir`. At most a few thousand, which is enough to name one.
 pub fn files(dir: &Path) -> Vec<String> {
-    let mut out: Vec<String> = git(
-        dir,
-        &["ls-files", "--cached", "--others", "--exclude-standard"],
-        None,
-    )
-    .map(|t| t.lines().take(20_000).map(str::to_owned).collect())
-    .unwrap_or_default();
+    let mut out: Vec<String> = if root(dir).is_none() {
+        let mut all = Vec::new();
+        for repo in repos(dir) {
+            let place = repo
+                .strip_prefix(dir)
+                .unwrap_or(&repo)
+                .to_string_lossy()
+                .into_owned();
+            if let Ok(t) = git(
+                &repo,
+                &["ls-files", "--cached", "--others", "--exclude-standard"],
+                None,
+            ) {
+                for line in t.lines() {
+                    if all.len() >= 20_000 {
+                        break;
+                    }
+                    all.push(format!("{place}/{line}"));
+                }
+            }
+            if all.len() >= 20_000 {
+                break;
+            }
+        }
+        all
+    } else {
+        git(
+            dir,
+            &["ls-files", "--cached", "--others", "--exclude-standard"],
+            None,
+        )
+        .map(|t| t.lines().take(20_000).map(str::to_owned).collect())
+        .unwrap_or_default()
+    };
     out.sort();
     out.dedup();
     out
@@ -1738,6 +1765,32 @@ pub fn grep(dir: &Path, words: &str, how: Match) -> Vec<(String, String)> {
         args.push("-w");
     }
     args.extend(["-e", words]);
+    if root(dir).is_none() {
+        let mut out = Vec::new();
+        for repo in repos(dir) {
+            let place = repo
+                .strip_prefix(dir)
+                .unwrap_or(&repo)
+                .to_string_lossy()
+                .into_owned();
+            if let Ok(found) = git(&repo, &args, None) {
+                for l in found.lines() {
+                    if out.len() >= 50 {
+                        break;
+                    }
+                    if let Some((path, rest)) = l.split_once(':')
+                        && let Some((n, text)) = rest.split_once(':')
+                    {
+                        out.push((format!("{place}/{path}:{n}"), text.to_owned()));
+                    }
+                }
+            }
+            if out.len() >= 50 {
+                break;
+            }
+        }
+        return out;
+    }
     git(dir, &args, None)
         .unwrap_or_default()
         .lines()

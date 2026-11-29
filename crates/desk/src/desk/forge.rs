@@ -237,14 +237,25 @@ pub fn repositories(
     projects: &[super::Place],
     held: &std::collections::HashMap<super::Place, crate::repo::Held>,
 ) -> Vec<super::Place> {
-    (projects.iter())
-        .flat_map(|p| match held.get(p) {
-            Some(h) if !h.repo && !h.repos.is_empty() => (h.repos.iter())
-                .map(|r| super::Place::new(p.host, r.clone()))
-                .collect(),
-            _ => vec![p.clone()],
-        })
-        .collect()
+    let mut out: Vec<super::Place> = Vec::new();
+    for p in projects {
+        match held.get(p) {
+            Some(h) if !h.repo && !h.repos.is_empty() => {
+                for r in &h.repos {
+                    let place = super::Place::new(p.host, r.clone());
+                    if !out.contains(&place) {
+                        out.push(place);
+                    }
+                }
+            }
+            _ => {
+                if !out.contains(p) {
+                    out.push(p.clone());
+                }
+            }
+        }
+    }
+    out
 }
 
 impl Forge {

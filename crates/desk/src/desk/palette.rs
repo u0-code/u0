@@ -1277,7 +1277,7 @@ impl Desk {
             };
             rows.push(Row::new("chat", label, Act::SendComments).sub(locs));
         }
-        if !shut && let Some(files) = s.total().filter(|f| !f.is_empty()) {
+        if !shut && let Some(files) = s.repo_total().filter(|f| !f.is_empty()) {
             let commit_label = if files.len() == 1 {
                 crate::tr("Commit 1 file…")
             } else {

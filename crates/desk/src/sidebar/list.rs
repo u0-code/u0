@@ -882,20 +882,34 @@ impl Desk {
 
         if let Some(g) = &proj.pinned {
             let d = desk.clone();
+            let drop_desk = desk.clone();
             let kbd_head = selected_id == Some(Row::Shelf(Shelf::Pinned).id().as_ref());
-            let mut grp = div().flex().flex_col().child(
-                div()
-                    .relative()
-                    .child(
-                        SidebarShelfHeader::new("sb-shelf-pinned", crate::tr("Pinned"))
-                            .count(g.total)
-                            .expanded(g.open)
-                            .on_toggle(move |_, cx| {
-                                d.update(cx, |this, cx| this.toggle_shelf(Shelf::Pinned, cx));
-                            }),
-                    )
-                    .children(kbd_ring(kbd_head)),
-            );
+            let mut grp = div()
+                .id("shelf-wrap-Pinned")
+                .flex()
+                .flex_col()
+                .drag_over::<Dragged>(|st, _, _, _| {
+                    st.bg(theme::role(ColorRole::LayerHover01))
+                        .shadow(drop_frame())
+                })
+                .on_drop(move |d: &Dragged, _, cx| {
+                    drop_desk.update(cx, |this, cx| {
+                        this.dropped(d.key, &Row::Shelf(Shelf::Pinned), cx);
+                    });
+                })
+                .child(
+                    div()
+                        .relative()
+                        .child(
+                            SidebarShelfHeader::new("sb-shelf-pinned", crate::tr("Pinned"))
+                                .count(g.total)
+                                .expanded(g.open)
+                                .on_toggle(move |_, cx| {
+                                    d.update(cx, |this, cx| this.toggle_shelf(Shelf::Pinned, cx));
+                                }),
+                        )
+                        .children(kbd_ring(kbd_head)),
+                );
             if g.open {
                 for s in &g.shown {
                     let kbd = selected_id == Some(Row::Session(s.key).id().as_ref());
@@ -913,7 +927,7 @@ impl Desk {
                     ));
                 }
             }
-            push_group(&mut groups, false, grp);
+            push_group(&mut groups, false, div().child(grp));
         }
 
         if let Some(g) = &proj.needs_you {
@@ -957,7 +971,7 @@ impl Desk {
                     ));
                 }
             }
-            push_group(&mut groups, false, grp);
+            push_group(&mut groups, false, div().child(grp));
         }
 
         let mut render_project =
@@ -973,17 +987,21 @@ impl Desk {
                 let onto = Row::Project(p.folder.clone());
                 let drop_desk = desk.clone();
                 let kbd_proj = selected_id == Some(onto.id().as_ref());
+                let can_drop_proj = !self.is_read_only_host(p.folder.host)
+                    && p.folder.folder != self.scratch_dir(p.folder.host);
                 let mut grp = div()
                     .id(drop_group.clone())
                     .group(drop_group.clone())
                     .flex()
                     .flex_col()
-                    .drag_over::<Dragged>(|st, _, _, _| {
-                        st.bg(theme::role(ColorRole::LayerHover01))
-                            .shadow(drop_frame())
-                    })
-                    .on_drop(move |d: &Dragged, _, cx| {
-                        drop_desk.update(cx, |this, cx| this.dropped(d.key, &onto, cx));
+                    .when(can_drop_proj, |g| {
+                        g.drag_over::<Dragged>(|st, _, _, _| {
+                            st.bg(theme::role(ColorRole::LayerHover01))
+                                .shadow(drop_frame())
+                        })
+                        .on_drop(move |d: &Dragged, _, cx| {
+                            drop_desk.update(cx, |this, cx| this.dropped(d.key, &onto, cx));
+                        })
                     })
                     .child(self.project_header(
                         faces,
@@ -998,7 +1016,7 @@ impl Desk {
                         window,
                         cx,
                     ))
-                    .when(dragging, |g| {
+                    .when(dragging && can_drop_proj, |g| {
                         g.child(
                             div()
                                 .flex()
@@ -1262,7 +1280,7 @@ impl Desk {
                             cx,
                         ));
                     }
-                    push_group(&mut groups, false, grp);
+                    push_group(&mut groups, false, div().child(grp));
                 }
                 if proj.multi_machine {
                     let remotes: Vec<&MachineGroup<'_>> = proj
@@ -1354,12 +1372,14 @@ impl Desk {
                 .id(SharedString::from(format!("shelf-wrap-{kind:?}")))
                 .flex()
                 .flex_col()
-                .drag_over::<Dragged>(|st, _, _, _| {
-                    st.bg(theme::role(ColorRole::LayerHover01))
-                        .shadow(drop_frame())
-                })
-                .on_drop(move |d: &Dragged, _, cx| {
-                    drop_desk.update(cx, |this, cx| this.dropped(d.key, &Row::Shelf(kind), cx));
+                .when(kind == Shelf::Settled, |g| {
+                    g.drag_over::<Dragged>(|st, _, _, _| {
+                        st.bg(theme::role(ColorRole::LayerHover01))
+                            .shadow(drop_frame())
+                    })
+                    .on_drop(move |d: &Dragged, _, cx| {
+                        drop_desk.update(cx, |this, cx| this.dropped(d.key, &Row::Shelf(kind), cx));
+                    })
                 })
                 .child(
                     div()
@@ -2139,19 +2159,25 @@ impl Desk {
                 self.undoable(lists::Undone::Settle, &[moved], cx);
             }
             Row::Project(place) => {
-                if let Some(s) = self.sessions.at_mut(moved)
-                    && s.host == place.host
-                {
-                    s.meta.project.clone_from(&place.folder);
-                    if s.meta.worktree.is_none() {
-                        s.meta.folder.clone_from(&place.folder);
+                let can_move = place.folder != self.scratch_dir(place.host)
+                    && !self.is_read_only_host(place.host)
+                    && self
+                        .sessions
+                        .at(moved)
+                        .is_some_and(|s| s.host == place.host && self.can_organize_session(s));
+                if can_move {
+                    if let Some(s) = self.sessions.at_mut(moved) {
+                        s.meta.project.clone_from(&place.folder);
+                        if s.meta.worktree.is_none() {
+                            s.meta.folder.clone_from(&place.folder);
+                        }
                     }
+                    self.mark(moved, cx, |f| {
+                        f.pinned = None;
+                        f.settled = None;
+                        f.snoozed = None;
+                    });
                 }
-                self.mark(moved, cx, |f| {
-                    f.pinned = None;
-                    f.settled = None;
-                    f.snoozed = None;
-                });
             }
             Row::Session(_) => self.mark(moved, cx, |f| {
                 f.pinned = None;
