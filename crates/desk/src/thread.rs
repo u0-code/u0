@@ -907,6 +907,7 @@ impl Desk {
         let where_block = div()
             .flex()
             .flex_col()
+            .w_full()
             .gap(px(8.))
             .child(
                 div()
@@ -933,6 +934,7 @@ impl Desk {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .w_full()
                     .gap(px(16.))
                     .min_h(px(20.))
                     .child(
@@ -964,11 +966,8 @@ impl Desk {
         let mut col = div()
             .flex()
             .flex_col()
-            .w_full()
-            .max_w(px(720.))
-            .pt(px(32.))
-            .px(px(24.))
-            .pb(px(16.))
+            .w(px(col_width))
+            .my_auto()
             .gap(px(16.))
             .children(prompt_link_alert)
             .child(hero)
@@ -983,15 +982,17 @@ impl Desk {
             );
         }
 
-        col = col.child(div().mt(px(16.)).child(self.start(cx)));
+        col = col.child(div().mt(px(16.)).w_full().child(self.start(cx)));
 
         div()
             .id("thread")
+            .w_full()
             .flex()
             .flex_col()
             .items_center()
             .flex_1()
             .min_h(px(0.))
+            .py(px(32.))
             .overflow_y_scrollbar()
             .child(col)
             .into_any_element()

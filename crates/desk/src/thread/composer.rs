@@ -147,7 +147,7 @@ impl Desk {
             faces,
             s,
             &short_name,
-            column,
+            docked.then_some(column),
             focused,
             has_offers,
             suggested,
@@ -164,7 +164,7 @@ impl Desk {
         faces: &Faces,
         s: &Session,
         agent_name: &str,
-        column: f32,
+        docked_width: Option<f32>,
         focused: bool,
         has_offers: bool,
         suggested: Option<SharedString>,
@@ -330,7 +330,10 @@ impl Desk {
         div()
             .flex()
             .flex_col()
-            .w(px(column))
+            .map(|d| match docked_width {
+                Some(w) => d.w(px(w)),
+                None => d.w_full(),
+            })
             .gap(px(8.))
             .children(working_indicator)
             .children(self.queued_list(s, agent_name, cx))
