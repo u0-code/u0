@@ -350,6 +350,9 @@ impl Desk {
             .map(|s| s.key)
             .collect();
         self.sessions.all.retain(|s| !gone.contains(&s.key));
+        for &k in &gone {
+            self.clean_split(k);
+        }
         if self.current.is_some_and(|k| gone.contains(&k)) {
             self.current = None;
         }

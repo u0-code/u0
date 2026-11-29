@@ -856,11 +856,13 @@ impl Desk {
                             ),
                     );
                 } else if let Some(d) = done {
+                    let flow_host = self.flows_host();
                     let sess_link = d.session.as_ref().and_then(|(agent, sid)| {
-                        let s =
-                            self.sessions.all.iter().find(|s| {
-                                &s.meta.agent == agent && s.meta.id.as_ref() == Some(sid)
-                            })?;
+                        let s = self.sessions.all.iter().find(|s| {
+                            s.host == flow_host
+                                && &s.meta.agent == agent
+                                && s.meta.id.as_ref() == Some(sid)
+                        })?;
                         Some(s.key)
                     });
                     let mode_label = match step_def {

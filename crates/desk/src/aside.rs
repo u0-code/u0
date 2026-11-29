@@ -295,11 +295,13 @@ impl Desk {
             Some(Surface::Output(id)) => self.output_tab(faces, s, &id, cx).into_any_element(),
         };
         let split_device = !self.is_read_only_host(s.host)
+            && self.settings_on(s.host).use_devices
             && self.viewer.beside_device
             && matches!(self.surface(), Some(Surface::File(_)));
         #[cfg(target_os = "macos")]
-        let serve_card = (self.surface() != Some(Surface::Preview)
-            || !self.web.pages.contains_key(&s.key))
+        let serve_card = (!self.is_read_only_host(s.host)
+            && !self.preview_policy_disabled()
+            && (self.surface() != Some(Surface::Preview) || !self.web.pages.contains_key(&s.key)))
         .then(|| self.other_thread_serve_card(faces, s.key, cx))
         .flatten();
         #[cfg(not(target_os = "macos"))]
@@ -756,9 +758,13 @@ impl Desk {
         for o in &self.sessions.all {
             let word = if o.parent == Some(s.key) {
                 crate::tr("Subagent")
-            } else if o.beside == Some(s.key) {
+            } else if o.beside.is_some_and(|(u, _)| u == s.key) {
                 crate::tr("Side chat")
-            } else if o.meta.agent == s.meta.agent && id.is_some() && o.meta.from == id {
+            } else if o.host == s.host
+                && o.meta.agent == s.meta.agent
+                && id.is_some()
+                && o.meta.from == id
+            {
                 crate::tr("Branch")
             } else {
                 continue;
@@ -773,7 +779,7 @@ impl Desk {
         let count = kin.len();
         let mut list = div().flex().flex_col();
         for (word, o) in kin {
-            let (key, side) = (o.key, o.beside == Some(s.key));
+            let (key, side) = (o.key, o.beside.is_some_and(|(u, _)| u == s.key));
             list = list.child(
                 frow()
                     .id(SharedString::from(format!("kin-{key}")))

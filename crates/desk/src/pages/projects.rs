@@ -46,7 +46,7 @@ impl Desk {
         let on = self.pages.on;
         let active_folders: Vec<Place> = (self.edited().folders.iter())
             .map(|f| Place::new(on, f.clone()))
-            .filter(|p| !self.prefs(p).archived)
+            .filter(|p| !self.prefs(p).archived && !self.is_scratch(p))
             .collect();
 
         let selected = self
@@ -91,6 +91,8 @@ impl Desk {
                                         desk_add.update(cx, |this, cx| {
                                             this.close_settings(window, cx);
                                             this.add_project_page(window, cx);
+                                            this.palette.on = on;
+                                            cx.notify();
                                         });
                                     }),
                             )
@@ -106,6 +108,9 @@ impl Desk {
                                     desk_clone.update(cx, |this, cx| {
                                         this.close_settings(window, cx);
                                         this.clone_page(window, cx);
+                                        this.palette.on = on;
+                                        this.ask_repos(on);
+                                        cx.notify();
                                     });
                                 }),
                             ),
@@ -187,7 +192,8 @@ impl Desk {
                     && s.beside.is_none()
                     && !s.is_draft()
                     && !s.meta.flags.archived
-                    && s.meta.project.as_os_str().is_empty()
+                    && (s.meta.project.as_os_str().is_empty()
+                        || self.is_scratch(&Place::project_of(s)))
             })
             .count();
 
@@ -207,7 +213,13 @@ impl Desk {
                 let open = folder.clone();
                 let icon = self.icon_of(&folder);
                 let threads = (self.sessions.all.iter())
-                    .filter(|s| s.parent.is_none() && Place::project_of(s) == folder)
+                    .filter(|s| {
+                        s.parent.is_none()
+                            && s.beside.is_none()
+                            && !s.is_draft()
+                            && !s.meta.flags.archived
+                            && Place::project_of(s) == folder
+                    })
                     .count();
                 let thread_word = crate::tr_with(
                     if threads == 1 {

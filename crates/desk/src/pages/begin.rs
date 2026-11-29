@@ -295,6 +295,9 @@ impl Desk {
                 continue;
             }
             let place = Place::new(on, folder.clone());
+            if self.is_scratch(&place) {
+                continue;
+            }
             let name = self.project_name(&place);
             let held = self.held.get(&place);
             let is_git = held.is_some_and(|h| h.repo || !h.repos.is_empty());

@@ -516,9 +516,9 @@ pub struct Session {
     /// agent's own command (Claude Code's, Codex's), which it keeps
     /// working on until it judges it met.
     pub goal: Option<Goal>,
-    /// The session this one asks a side question of: branched off it
-    /// whole, not listed, its answer taken back to it if you want.
-    pub beside: Option<u64>,
+    /// The session this one asks a side question of, and the item index it
+    /// branched off at: not listed, its answer taken back to it if you want.
+    pub beside: Option<(u64, usize)>,
     /// When each message (yours, the agent's) began, by its item; and the
     /// time read from the record for the next one.
     pub times: Vec<(usize, SystemTime)>,
@@ -881,9 +881,10 @@ impl Session {
     }
 
     /// What the desk keeps of it; `None` until its agent has it, and for
-    /// a subagent, which is kept with its parent.
+    /// a subagent or side chat, which are not standalone sidebar threads.
     pub fn kept(&self) -> Option<&store::Meta> {
-        (self.parent.is_none() && self.meta.id.is_some()).then_some(&self.meta)
+        (self.parent.is_none() && self.beside.is_none() && self.meta.id.is_some())
+            .then_some(&self.meta)
     }
 
     /// Build the thread again from its record.

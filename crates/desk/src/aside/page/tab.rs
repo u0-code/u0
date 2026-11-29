@@ -32,13 +32,6 @@ use crate::{
 };
 
 impl Desk {
-    /// Whether an administrator's policy disables in-app web views (`open_pages`
-    /// locked to `PagesIn::Browser`).
-    fn preview_policy_disabled(&self) -> bool {
-        crate::policy::locked("open_pages").is_some()
-            && self.settings.open_pages == crate::settings::PagesIn::Browser
-    }
-
     /// The Preview tab on macOS: the address bar, and under it the page
     /// with the strip naming its server, or the servers to open.
     pub(in crate::aside) fn page_tab(&self, tab: Div, key: u64, cx: &mut Context<Self>) -> Div {
@@ -775,6 +768,7 @@ impl Desk {
     /// An address typed in the bar: opened here when it is a page's.
     fn navigate(&mut self, key: u64, typed: &str, cx: &mut Context<Self>) {
         match openable(typed) {
+            Some(url) if self.preview_policy_disabled() => self.browse(url.as_str(), cx),
             Some(url) => self.show_page(key, url.as_str(), true, cx),
             None => self.trouble(
                 crate::tr_with(

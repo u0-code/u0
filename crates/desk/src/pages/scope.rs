@@ -20,7 +20,12 @@ impl Desk {
     /// Overrides summary on `Threads` and `Worktrees` for `ScopeHeader::aside`.
     fn scope_override_aside(&self) -> (SharedString, Option<PathBuf>) {
         let keys: &[&str] = match self.pages.tab {
-            Tab::Threads => &["settle_days", "resume_at_reset"],
+            Tab::Threads => &[
+                "ask_before_push",
+                "streaming",
+                "settle_days",
+                "resume_at_reset",
+            ],
             Tab::Worktrees => &[
                 "submodules",
                 "branch_prefix",
@@ -36,6 +41,10 @@ impl Desk {
         };
         let mut overriding: Vec<(PathBuf, String, usize)> = Vec::new();
         for folder in &self.edited().folders {
+            let place = Place::new(self.pages.on, folder.clone());
+            if self.is_scratch(&place) || self.prefs(&place).archived {
+                continue;
+            }
             let Some(prefs) = self.edited().prefs.get(folder) else {
                 continue;
             };
@@ -45,7 +54,7 @@ impl Desk {
                 .filter(|k| keys.contains(&k.as_str()))
                 .count();
             if count > 0 {
-                let name = self.project_name(&Place::new(self.pages.on, folder.clone()));
+                let name = self.project_name(&place);
                 overriding.push((folder.clone(), name, count));
             }
         }
@@ -79,9 +88,10 @@ impl Desk {
             .edited()
             .folders
             .iter()
-            .map(|f| {
+            .filter_map(|f| {
                 let p = Place::new(self.pages.on, f.clone());
-                (f.clone(), SharedString::from(self.project_name(&p)))
+                (!self.is_scratch(&p) && !self.prefs(&p).archived)
+                    .then(|| (f.clone(), SharedString::from(self.project_name(&p))))
             })
             .collect();
         let selected = self.pages.scope.as_ref().and_then(|path| {
@@ -109,7 +119,7 @@ impl Desk {
                     )
                 }),
             })
-            .on_scope_change(move |picked, _, cx| {
+            .on_scope_change(move |picked, window, cx| {
                 let target = picked.and_then(|label| {
                     projects
                         .iter()
@@ -118,14 +128,16 @@ impl Desk {
                 });
                 desk_pick.update(cx, |this, cx| {
                     this.pages.scope = target;
+                    this.sync_worktree_inputs(window, cx);
                     cx.notify();
                 });
             });
         if let Some(folder) = jump_folder {
-            header = header.on_aside(move |_, cx| {
+            header = header.on_aside(move |window, cx| {
                 let folder = folder.clone();
                 desk_jump.update(cx, |this, cx| {
                     this.pages.scope = Some(folder);
+                    this.sync_worktree_inputs(window, cx);
                     cx.notify();
                 });
             });
@@ -225,6 +237,64 @@ impl Desk {
         };
 
         row.select(translated, &now, apply)
+    }
+
+    /// Project-overridable boolean switch row (`Settings::PROJECT`).
+    pub(super) fn own_switch(
+        &self,
+        id: &'static str,
+        title: &'static str,
+        about: &'static str,
+        get: fn(&Settings) -> bool,
+        set: fn(&mut Settings, bool),
+        cx: &mut Context<Self>,
+    ) -> SRow {
+        let scope = self.pages.scope.clone();
+        let shown = (scope.as_ref()).map_or_else(|| self.edited().clone(), |p| self.edited().of(p));
+        let now = get(&shown);
+        let everywhere = get(self.edited());
+        let default_val = get(&Settings::default());
+        let over_by = scope
+            .as_ref()
+            .map(|p| SharedString::from(self.project_name(&Place::new(self.pages.on, p.clone()))));
+        let (d_over, d_mod, d_set) = (cx.entity(), cx.entity(), cx.entity());
+        let sc = scope.clone();
+
+        self.srow(id, crate::tr(title), crate::tr(about))
+            .project_override(
+                scope.is_some() && now != everywhere,
+                over_by,
+                crate::tr(if everywhere { "On" } else { "Off" }),
+                move |_, cx| {
+                    d_over.update(cx, |this, cx| {
+                        if let Some(p) = this.pages.scope.clone() {
+                            this.edited_mut().hold(&p, |s| set(s, everywhere));
+                            this.save_edited();
+                            this.settings_took(cx);
+                        }
+                        cx.notify();
+                    });
+                },
+            )
+            .modified(scope.is_none() && now != default_val, move |_, cx| {
+                d_mod.update(cx, |this, cx| {
+                    set(this.edited_mut(), default_val);
+                    this.save_edited();
+                    this.settings_took(cx);
+                    cx.notify();
+                });
+            })
+            .switch(now, move |on, _, cx| {
+                d_set.update(cx, |this, cx| {
+                    match &sc {
+                        Some(p) => this.edited_mut().hold(p, |s| set(s, on)),
+                        None => set(this.edited_mut(), on),
+                    }
+                    this.save_edited();
+                    this.settings_took(cx);
+                    cx.notify();
+                });
+            })
     }
 
     /// A setting of the server the page is of, set for the whole machine:

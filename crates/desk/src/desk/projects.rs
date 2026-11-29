@@ -438,7 +438,6 @@ impl Desk {
             }
         }
         self.page = super::Page::Thread;
-        self.current = None;
     }
 
     /// Fetch each project from its remote, as often as you said

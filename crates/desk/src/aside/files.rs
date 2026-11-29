@@ -604,6 +604,7 @@ impl Desk {
         cx: &mut Context<Self>,
     ) {
         let active_html = if drawn
+            && !self.preview_policy_disabled()
             && !self.viewer.html_source
             && let Some(Surface::File(p)) = self.surface()
             && let Some(s) = self.session()
@@ -1060,7 +1061,7 @@ impl Desk {
                 .disabled(!here)
                 .on_select(move |_, cx| cx.reveal_path(&reveal_p)),
         );
-        if !guest {
+        if !guest && self.settings_on(s.host).use_devices {
             more_items.push(MenuItem::divider());
             more_items.push(
                 MenuItem::item(if self.viewer.beside_device {
@@ -1123,6 +1124,7 @@ impl Desk {
             let to_rel = PathBuf::from(&file_name);
             let to_p = s.meta.folder.join(&to_rel);
             let host = s.host;
+            let place = crate::desk::Place::folder_of(s);
             let body_text = crate::tr_with(
                 "%{path} is read only here, and the agent can read it. To let the agent edit it, copy it into the project.",
                 &[("path", &rel_display)],
@@ -1140,10 +1142,15 @@ impl Desk {
                         &[("project", &project_name)],
                     ))
                     .on_click(move |_, cx| {
-                        let (from, to, rel) = (from_p.clone(), to_p.clone(), to_rel.clone());
+                        let (from, to, rel, place) =
+                            (from_p.clone(), to_p.clone(), to_rel.clone(), place.clone());
                         d_copy.update(cx, |this, cx| {
-                            this.call(host, Call::CopyFile { from, to });
+                            this.files.remove(&place);
+                            this.viewer.active_place = Some(place);
+                            this.viewer.path = Some(to.clone());
+                            this.viewer.shown = None;
                             this.open_surface(Surface::File(rel), cx);
+                            this.call(host, Call::CopyFile { from, to });
                         });
                     }),
                 );
@@ -1243,6 +1250,7 @@ impl Desk {
                 let picked = full.clone();
                 let agent_authored = agent_authored_html(s, &full, &rel_display);
                 let can_render = cfg!(target_os = "macos")
+                    && !self.preview_policy_disabled()
                     && !agent_authored
                     && s.host == crate::hub::Host::HERE;
                 let sub = if can_render && !self.viewer.html_source {

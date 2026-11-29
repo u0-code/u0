@@ -537,9 +537,15 @@ impl Desk {
         cx.notify();
     }
 
-    /// The folder the files are looked through in: the session's, else
-    /// the project a new session would begin in.
+    /// The folder the files are looked through in: the forge page's when on
+    /// `Page::Forge`, else the session's, else the project a new session
+    /// would begin in.
     fn palette_folder(&self) -> Option<super::Place> {
+        if matches!(self.page, super::Page::Forge(_))
+            && let Some(place) = &self.forge.folder
+        {
+            return Some(place.clone());
+        }
         self.session()
             .map(super::Place::folder_of)
             .or_else(|| self.chosen_project())
@@ -549,7 +555,32 @@ impl Desk {
     /// t3code opens it (and jump to `:line` when given); with no session, in
     /// your editor.
     pub(crate) fn open_file(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.page, super::Page::Forge(_))
+            && let Some(place) = self.forge.folder.clone()
+        {
+            if let Some(sk) = self
+                .sessions
+                .all
+                .iter()
+                .find(|s| {
+                    s.host == place.host
+                        && (s.meta.folder == place.folder || s.meta.project == place.folder)
+                })
+                .map(|s| s.key)
+            {
+                self.page = super::Page::Thread;
+                self.focus_session(sk, window, cx);
+            } else if place.host == crate::hub::Host::HERE {
+                self.open_named_in(None, name);
+                return;
+            } else {
+                self.new_in(place, window, cx);
+            }
+        } else if self.session().is_none() && self.unbegun().is_some() {
+            self.begin_unbegun(window, cx);
+        }
         if self.session().is_some() {
+            self.page = super::Page::Thread;
             let (path_str, line_suffix) = split_file_query(name);
             let pos = line_suffix.and_then(parse_jump_position);
             let full = self.full_path(path_str);
@@ -558,7 +589,10 @@ impl Desk {
             if self.viewer.path.as_ref() == Some(&full) && self.viewer.shown.is_some() {
                 self.apply_pending_jump(&full, window, cx);
             }
-        } else {
+        } else if self
+            .chosen_project()
+            .is_none_or(|p| p.host == crate::hub::Host::HERE)
+        {
             self.open_named(name);
         }
     }

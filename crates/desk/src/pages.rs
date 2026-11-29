@@ -298,12 +298,27 @@ impl Pages {
         });
         cx.subscribe(&copy_untracked, |this, input, e: &InputEvent, cx| {
             if let InputEvent::Change = e {
-                input
-                    .read(cx)
-                    .value()
-                    .trim()
-                    .clone_into(&mut this.edited_mut().copy_untracked);
-                this.save_edited();
+                if this.edited_offline()
+                    || this.edited_unreadable()
+                    || crate::policy::current().is_err()
+                    || crate::policy::locked("copy_untracked").is_some()
+                {
+                    return;
+                }
+                let next = input.read(cx).value().trim().to_owned();
+                let current = this.pages.scope.as_ref().map_or_else(
+                    || this.edited().copy_untracked.clone(),
+                    |p| this.edited().of(p).copy_untracked,
+                );
+                if next != current {
+                    match this.pages.scope.clone() {
+                        Some(p) => this.edited_mut().hold(&p, |s| s.copy_untracked = next),
+                        None => this.edited_mut().copy_untracked = next,
+                    }
+                    this.save_edited();
+                    this.settings_took(cx);
+                    cx.notify();
+                }
             }
         })
         .detach();
@@ -348,7 +363,7 @@ impl Pages {
         let wt_default = settings
             .worktrees
             .as_ref()
-            .map_or_else(|| "~/.u0/worktrees".into(), |p| p.display().to_string());
+            .map_or_else(|| "~/.u0/worktrees".into(), |p| Desk::shown(p));
         let worktree_dir_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("~/.u0/worktrees")
@@ -356,12 +371,22 @@ impl Pages {
         });
         cx.subscribe(&worktree_dir_input, |this, input, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                if this.edited_offline()
+                    || this.edited_unreadable()
+                    || crate::policy::current().is_err()
+                    || crate::policy::locked("worktrees").is_some()
+                {
+                    return;
+                }
+                let on = this.pages.on;
                 let raw = input.read(cx).value().trim().to_owned();
-                let next = if raw.is_empty() || raw == "~/.u0/worktrees" {
+                let default_wt = this.home_on(on).join("worktrees");
+                let expanded = if raw.is_empty() || raw == "~/.u0/worktrees" {
                     None
                 } else {
-                    Some(std::path::PathBuf::from(raw))
+                    Some(this.expand_on_host(on, &raw))
                 };
+                let next = expanded.filter(|p| *p != default_wt);
                 if this.edited().worktrees != next {
                     this.edited_mut().worktrees = next;
                     this.save_edited();
@@ -377,10 +402,26 @@ impl Pages {
         });
         cx.subscribe(&branch_template_input, |this, input, e: &InputEvent, cx| {
             if let InputEvent::Change = e {
+                if this.edited_offline()
+                    || this.edited_unreadable()
+                    || crate::policy::current().is_err()
+                    || crate::policy::locked("branch_template").is_some()
+                {
+                    return;
+                }
                 let next = input.read(cx).value().trim().to_owned();
-                if !next.is_empty() {
-                    this.edited_mut().branch_template = next;
+                let current = this.pages.scope.as_ref().map_or_else(
+                    || this.edited().branch_template.clone(),
+                    |p| this.edited().of(p).branch_template,
+                );
+                if !next.is_empty() && next != current {
+                    match this.pages.scope.clone() {
+                        Some(p) => this.edited_mut().hold(&p, |s| s.branch_template = next),
+                        None => this.edited_mut().branch_template = next,
+                    }
                     this.save_edited();
+                    this.settings_took(cx);
+                    cx.notify();
                 }
             }
         })

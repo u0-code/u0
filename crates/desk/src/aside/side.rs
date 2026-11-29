@@ -43,11 +43,8 @@ impl Desk {
             Some(m) => format!("{agent} {m}"),
             None => agent.clone(),
         };
-        let up = s.beside;
         // What it was branched with is the session's own: shown there.
-        let from = up
-            .and_then(|u| self.sessions.at(u))
-            .map_or(0, |u| u.items.len().min(s.items.len()));
+        let from = s.beside.map_or(0, |(_, at)| at.min(s.items.len()));
         // `SplitSideChat`: 16 in, 20 between each part.
         let mut said = div().flex().flex_col().gap(px(20.)).p(px(16.)).child(
             div()

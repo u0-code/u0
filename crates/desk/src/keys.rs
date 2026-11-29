@@ -685,10 +685,10 @@ pub fn handle(cx: &mut App, shown: &Shown) {
         d.open_forge(crate::github::Kind::Issue, window, cx);
     });
     on::<Workflows>(cx, shown, |d, window, cx| {
-        d.open_tab(Tab::Workflows, window, cx);
+        d.open_page(crate::desk::Page::Workflows, window, cx);
     });
     on::<Usage>(cx, shown, |d, window, cx| {
-        d.open_tab(Tab::Usage, window, cx);
+        d.open_page(crate::desk::Page::Usage, window, cx);
     });
     on::<LightOrDark>(cx, shown, |d, window, cx| {
         // From the look as drawn now, the other one.
@@ -701,7 +701,7 @@ pub fn handle(cx: &mut App, shown: &Shown) {
         d.save_settings();
         cx.notify();
     });
-    on::<Mode>(cx, shown, |d, _, cx| d.open_mode(cx));
+    on::<Mode>(cx, shown, Desk::open_mode);
     on::<Effort>(cx, shown, |d, window, cx| {
         d.open_model(window, cx);
     });

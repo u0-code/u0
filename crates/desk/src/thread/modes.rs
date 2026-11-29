@@ -80,6 +80,11 @@ impl Desk {
             } else {
                 CarbonIcon::Locked
             });
+        let anchor = if self.is_new_thread_page() {
+            Anchor::TopLeft
+        } else {
+            Anchor::BottomLeft
+        };
         Some(over_box(
             self.popover(
                 Popup::Mode,
@@ -88,7 +93,7 @@ impl Desk {
                 cx,
             )
             .p_0(),
-            Anchor::BottomLeft,
+            anchor,
         ))
     }
 
@@ -198,7 +203,13 @@ impl Desk {
     }
 
     /// Open the mode's menu (⇧⌘A).
-    pub fn open_mode(&mut self, cx: &mut Context<Self>) {
+    pub fn open_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page == crate::desk::Page::Thread
+            && self.current.is_none()
+            && self.unbegun().is_some()
+        {
+            self.begin_unbegun(window, cx);
+        }
         if self
             .session()
             .filter(|s| !self.is_read_only_host(s.host))

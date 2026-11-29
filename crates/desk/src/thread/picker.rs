@@ -165,6 +165,12 @@ impl Desk {
     /// Open the picker (⇧⌘M): on your favourites when one can be picked
     /// now, else on the session's agent, the only one once it has begun.
     pub fn open_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page == crate::desk::Page::Thread
+            && self.current.is_none()
+            && self.unbegun().is_some()
+        {
+            self.begin_unbegun(window, cx);
+        }
         let Some(s) = self.session().filter(|s| !self.is_read_only_host(s.host)) else {
             return;
         };

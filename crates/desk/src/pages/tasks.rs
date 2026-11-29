@@ -480,6 +480,11 @@ impl Desk {
                 .edited()
                 .folders
                 .iter()
+                .filter(|f| {
+                    let place = Place::new(host, (*f).clone());
+                    **f == task.project
+                        || (!self.is_scratch(&place) && !self.prefs(&place).archived)
+                })
                 .map(|f| {
                     ListItem::labeled(
                         f.display().to_string(),

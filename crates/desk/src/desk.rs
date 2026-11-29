@@ -2173,15 +2173,8 @@ impl Desk {
                 self.pages.hosts_editing = None;
                 self.call(on, Call::Forges);
             }
-            // Its fields hold what the machine shown has.
-            crate::pages::Tab::Worktrees => {
-                let s = self.settings_on(on);
-                let (copy, tpl) = (s.copy_untracked.clone(), s.branch_template.clone());
-                let wt_loc = self.worktree_folders(on)[0].display().to_string();
-                (self.pages.copy_untracked).update(cx, |i, cx| i.set_value(copy, window, cx));
-                (self.pages.branch_template_input).update(cx, |i, cx| i.set_value(tpl, window, cx));
-                (self.pages.worktree_dir_input).update(cx, |i, cx| i.set_value(wt_loc, window, cx));
-            }
+            // Its fields hold what the machine (and project scope) shown has.
+            crate::pages::Tab::Worktrees => self.sync_worktree_inputs(window, cx),
             crate::pages::Tab::Simulators => {
                 self.pages.device_tools.clear();
                 self.pages.device_list.clear();
@@ -2283,8 +2276,30 @@ impl Desk {
         self.pages.show_add_instance = false;
         self.pages.agent_show_add_account = false;
         self.pages.agent_signing_in = None;
+        self.pages.workflows_expanded.clear();
+        self.flows.host = None;
+        self.flows.list.clear();
+        self.flows.runs = Ok(Vec::new());
+        self.flows.selected = None;
+        self.flows.selected_run = None;
+        self.flows.full_log = None;
         self.tasks.draft = None;
         self.pages.confirm_delete_task = false;
+    }
+
+    /// Sync the text inputs on `Settings › Worktrees` for `self.pages.on`
+    /// and `self.pages.scope`.
+    pub(crate) fn sync_worktree_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let on = self.pages.on;
+        let shown = self.pages.scope.as_ref().map_or_else(
+            || self.settings_on(on).clone(),
+            |p| self.settings_on(on).of(p),
+        );
+        let (copy, tpl) = (shown.copy_untracked, shown.branch_template);
+        let wt_loc = Desk::shown(&self.worktree_folders(on)[0]);
+        (self.pages.copy_untracked).update(cx, |i, cx| i.set_value(copy, window, cx));
+        (self.pages.branch_template_input).update(cx, |i, cx| i.set_value(tpl, window, cx));
+        (self.pages.worktree_dir_input).update(cx, |i, cx| i.set_value(wt_loc, window, cx));
     }
 
     /// Open the settings on the server `host`'s own: its agents first.
@@ -2310,6 +2325,9 @@ impl Desk {
         self.pages.confirm_reset_keys = false;
         self.pages.confirm_clear_website_data = false;
         self.pages.confirm_delete_task = false;
+        if self.page == Page::Workflows && self.flows.host != Some(self.flows_host()) {
+            self.read_flows(window, cx);
+        }
         window.focus(&self.composer.input.focus_handle(cx), cx);
         cx.notify();
     }
@@ -2492,7 +2510,11 @@ impl Render for Desk {
         self.show_notices(window, cx);
         let faces = fonts::faces(cx).clone();
         let lights = lights_room(window);
-        if self.settings.needs_welcome() && self.settings_refused.is_none() {
+        if (self.settings.needs_welcome() || self.onboarding.reopened)
+            && self.settings_refused.is_none()
+        {
+            #[cfg(target_os = "macos")]
+            self.sync_web(false, window, cx);
             return fonts::with_fallbacks(div())
                 .relative()
                 .flex()
@@ -3001,7 +3023,10 @@ impl Desk {
         }
         match self.session() {
             Some(s) => s.meta.folder.join(path),
-            None => path.to_path_buf(),
+            None => self
+                .chosen_project()
+                .filter(|p| p.host == hub::Host::HERE)
+                .map_or_else(|| path.to_path_buf(), |p| p.folder.join(path)),
         }
     }
 

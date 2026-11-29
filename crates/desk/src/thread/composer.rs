@@ -1093,7 +1093,7 @@ impl Desk {
             );
         }
 
-        if let Some(up) = s.beside {
+        if let Some((up, _)) = s.beside {
             let title = self
                 .sessions
                 .at(up)

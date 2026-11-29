@@ -152,12 +152,12 @@ impl Desk {
                 .and_then(|m| m.version.clone())
                 .unwrap_or_default()
         };
-        let mut server_stat = StatBlock::new(crate::tr("Server"), uptime_text);
+        let mut server_stat = StatBlock::new(crate::tr("Server"), uptime_text.clone());
         if !offline {
             server_stat = server_stat.tone(StatTone::Success);
         }
         if !build_sub.is_empty() {
-            server_stat = server_stat.sub(build_sub);
+            server_stat = server_stat.sub(build_sub.clone());
         }
         let stats = StatsGrid::new("maint-stats")
             .child(server_stat)
@@ -253,14 +253,13 @@ impl Desk {
         }
 
         let (d_refresh, d_copy) = (cx.entity(), cx.entity());
+        let copy_head = if build_sub.is_empty() {
+            "u0".to_owned()
+        } else {
+            build_sub
+        };
         let copy_summary = format!(
-            "{}\nServer uptime: {} | CPU: {:.1}% | Memory: {} / {} | Troubles: {}",
-            crate::update::this_build(),
-            format_uptime(processes.uptime_secs),
-            cpu_total,
-            held,
-            memory_total,
-            trouble_count,
+            "{copy_head}\nServer: {uptime_text} | CPU: {cpu_total:.1}% | Memory: {held} / {memory_total} | Troubles: {trouble_count}",
         );
         diag_rows.push(whole_row(
             "maint-diag-actions",

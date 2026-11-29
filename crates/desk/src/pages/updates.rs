@@ -115,14 +115,10 @@ impl Desk {
                         ButtonVariant::Tertiary,
                         move |window, cx| {
                             desk_welcome.update(cx, |this, cx| {
-                                if this.settings.folders.is_empty() {
-                                    this.settings.welcomed = false;
-                                    this.save_settings();
-                                    this.pages.open = false;
-                                } else {
-                                    this.pick_settings_tab(super::Tab::NewThreads, window, cx);
-                                }
-                                cx.notify();
+                                this.settings.welcomed = false;
+                                this.onboarding.reopened = true;
+                                this.save_settings();
+                                this.close_settings(window, cx);
                             });
                         },
                     ),

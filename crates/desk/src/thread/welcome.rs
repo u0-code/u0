@@ -36,6 +36,10 @@ use crate::{
 };
 
 /// State for `Welcome` and `NoProjects`.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "publish, pair sheet, show-all toggle, and reopened welcome are independent UI flags"
+)]
 pub struct Onboarding {
     pub tab: SharedString,
     pub host: Host,
@@ -50,6 +54,7 @@ pub struct Onboarding {
     pub excluded_folders: HashSet<PathBuf>,
     pub show_all_agents: HashSet<String>,
     pub show_all_no_projects: bool,
+    pub reopened: bool,
 }
 
 impl Onboarding {
@@ -87,6 +92,7 @@ impl Onboarding {
             excluded_folders: HashSet::new(),
             show_all_agents: HashSet::new(),
             show_all_no_projects: false,
+            reopened: false,
         }
     }
 }
@@ -96,6 +102,7 @@ impl Desk {
     /// persist `settings.welcomed = true`, and ask telemetry consent if unset
     /// (`ask_telemetry` asks nothing where a level is set).
     pub fn finish_welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.onboarding.reopened = false;
         let excluded = std::mem::take(&mut self.onboarding.excluded_folders);
         if !excluded.is_empty() {
             self.settings.folders.retain(|f| !excluded.contains(f));
@@ -778,7 +785,21 @@ impl Desk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let host = self.onboarding.host;
+        let writable_machines: Vec<(Host, String)> = self
+            .machines
+            .iter()
+            .filter(|m| !self.is_read_only_host(m.host))
+            .map(|m| (m.host, m.name.clone()))
+            .collect();
+        let host = if writable_machines
+            .iter()
+            .any(|(h, _)| *h == self.onboarding.host)
+        {
+            self.onboarding.host
+        } else {
+            Host::HERE
+        };
+        let multi_machine = writable_machines.len() > 1;
         let folder_val = self.onboarding.folder.read(cx).value().trim().to_owned();
         let url_val = self.onboarding.repo_url.read(cx).value().trim().to_owned();
         let clone_dir_val = self
@@ -799,9 +820,10 @@ impl Desk {
 
         let machine_row = || {
             let desk = cx.entity();
-            let hosts: Vec<Host> = self.machines.iter().map(|m| m.host).collect();
-            let items: Vec<ListItem> = (self.machines.iter())
-                .map(|m| ListItem::labeled(m.host.0.to_string(), m.name.clone()))
+            let hosts: Vec<Host> = writable_machines.iter().map(|(h, _)| *h).collect();
+            let items: Vec<ListItem> = writable_machines
+                .iter()
+                .map(|(h, name)| ListItem::labeled(h.0.to_string(), name.clone()))
                 .collect();
             div().w(px(256.)).child(
                 Select::new("np-machine")
@@ -820,6 +842,9 @@ impl Desk {
                         if let Some(h) = picked {
                             desk.update(cx, |this, cx| {
                                 this.onboarding.host = h;
+                                if this.onboarding.tab.as_ref() == "clone" {
+                                    this.ask_repos(h);
+                                }
                                 cx.notify();
                             });
                         }
@@ -833,7 +858,7 @@ impl Desk {
                 .flex()
                 .flex_col()
                 .gap(px(24.))
-                .when(self.machines.len() > 1, |d| d.child(machine_row()))
+                .when(multi_machine, |d| d.child(machine_row()))
                 .child(
                     div()
                         .flex()
@@ -854,51 +879,57 @@ impl Desk {
                                     &self.onboarding.folder,
                                     false,
                                     fields::field_fill(true),
-                                    Some(crate::tr("Choose a folder, or drop one on this window")),
+                                    Some(if host == Host::HERE {
+                                        crate::tr("Choose a folder, or drop one on this window")
+                                    } else {
+                                        crate::tr("Enter project path (e.g. ~/projects/my-app)")
+                                    }),
                                     window,
                                     cx,
                                 )))
-                                .child(
-                                    Button::new("np-browse", crate::tr("Browse"))
-                                        .variant(ButtonVariant::Secondary)
-                                        .size(ButtonSize::Sm)
-                                        .icon(CarbonIcon::FolderOpen)
-                                        .on_click(move |_, window, cx| {
-                                            let answer = cx.prompt_for_paths(
-                                                gpui::PathPromptOptions {
-                                                    files: false,
-                                                    directories: true,
-                                                    multiple: false,
-                                                    prompt: Some(crate::tr("Choose")),
-                                                },
-                                            );
-                                            let desk = desk_browse.clone();
-                                            window
-                                                .spawn(cx, async move |cx| {
-                                                    if let Ok(Ok(Some(paths))) = answer.await
-                                                        && let Some(folder) =
-                                                            paths.into_iter().next()
-                                                    {
-                                                        let _ = cx.update(|window, cx| {
-                                                            desk.update(cx, |d, cx| {
-                                                                d.onboarding.folder.update(
-                                                                    cx,
-                                                                    |i, cx| {
-                                                                        i.set_value(
-                                                                            Desk::shown(&folder),
-                                                                            window,
-                                                                            cx,
-                                                                        );
-                                                                    },
-                                                                );
-                                                                cx.notify();
+                                .when(host == Host::HERE, |d| {
+                                    d.child(
+                                        Button::new("np-browse", crate::tr("Browse"))
+                                            .variant(ButtonVariant::Secondary)
+                                            .size(ButtonSize::Sm)
+                                            .icon(CarbonIcon::FolderOpen)
+                                            .on_click(move |_, window, cx| {
+                                                let answer = cx.prompt_for_paths(
+                                                    gpui::PathPromptOptions {
+                                                        files: false,
+                                                        directories: true,
+                                                        multiple: false,
+                                                        prompt: Some(crate::tr("Choose")),
+                                                    },
+                                                );
+                                                let desk = desk_browse.clone();
+                                                window
+                                                    .spawn(cx, async move |cx| {
+                                                        if let Ok(Ok(Some(paths))) = answer.await
+                                                            && let Some(folder) =
+                                                                paths.into_iter().next()
+                                                        {
+                                                            let _ = cx.update(|window, cx| {
+                                                                desk.update(cx, |d, cx| {
+                                                                    d.onboarding.folder.update(
+                                                                        cx,
+                                                                        |i, cx| {
+                                                                            i.set_value(
+                                                                                Desk::shown(&folder),
+                                                                                window,
+                                                                                cx,
+                                                                            );
+                                                                        },
+                                                                    );
+                                                                    cx.notify();
+                                                                });
                                                             });
-                                                        });
-                                                    }
-                                                })
-                                                .detach();
-                                        }),
-                                ),
+                                                        }
+                                                    })
+                                                    .detach();
+                                            }),
+                                    )
+                                }),
                         )
                         .child(
                             div()
@@ -934,7 +965,7 @@ impl Desk {
                 .flex()
                 .flex_col()
                 .gap(px(24.))
-                .when(self.machines.len() > 1, |d| d.child(machine_row()))
+                .when(multi_machine, |d| d.child(machine_row()))
                 .child(
                     div()
                         .flex()
@@ -995,62 +1026,67 @@ impl Desk {
                                     window,
                                     cx,
                                 )))
-                                .child(
-                                    Button::new("np-clone-browse", crate::tr("Browse"))
-                                        .variant(ButtonVariant::Secondary)
-                                        .size(ButtonSize::Sm)
-                                        .icon(CarbonIcon::FolderOpen)
-                                        .on_click(move |_, window, cx| {
-                                            let answer =
-                                                cx.prompt_for_paths(gpui::PathPromptOptions {
-                                                    files: false,
-                                                    directories: true,
-                                                    multiple: false,
-                                                    prompt: Some(crate::tr("Put them here")),
-                                                });
-                                            let desk = desk_parent.clone();
-                                            window
-                                                .spawn(cx, async move |cx| {
-                                                    if let Ok(Ok(Some(paths))) = answer.await
-                                                        && let Some(folder) =
-                                                            paths.into_iter().next()
-                                                    {
-                                                        let _ = cx.update(|window, cx| {
-                                                            desk.update(cx, |d, cx| {
-                                                                let current_url = d
-                                                                    .onboarding
-                                                                    .repo_url
-                                                                    .read(cx)
-                                                                    .value()
-                                                                    .trim()
-                                                                    .to_owned();
-                                                                let target =
-                                                                    Source::read(&current_url)
-                                                                        .map_or_else(
-                                                                            || folder.clone(),
-                                                                            |s| {
-                                                                                folder
-                                                                                    .join(s.name())
-                                                                            },
-                                                                        );
-                                                                d.onboarding.clone_into.update(
-                                                                    cx,
-                                                                    |i, cx| {
-                                                                        i.set_value(
-                                                                            Desk::shown(&target),
-                                                                            window,
-                                                                            cx,
-                                                                        );
-                                                                    },
-                                                                );
-                                                                cx.notify();
+                                .when(host == Host::HERE, |d| {
+                                    d.child(
+                                        Button::new("np-clone-browse", crate::tr("Browse"))
+                                            .variant(ButtonVariant::Secondary)
+                                            .size(ButtonSize::Sm)
+                                            .icon(CarbonIcon::FolderOpen)
+                                            .on_click(move |_, window, cx| {
+                                                let answer =
+                                                    cx.prompt_for_paths(gpui::PathPromptOptions {
+                                                        files: false,
+                                                        directories: true,
+                                                        multiple: false,
+                                                        prompt: Some(crate::tr("Put them here")),
+                                                    });
+                                                let desk = desk_parent.clone();
+                                                window
+                                                    .spawn(cx, async move |cx| {
+                                                        if let Ok(Ok(Some(paths))) = answer.await
+                                                            && let Some(folder) =
+                                                                paths.into_iter().next()
+                                                        {
+                                                            let _ = cx.update(|window, cx| {
+                                                                desk.update(cx, |d, cx| {
+                                                                    let current_url = d
+                                                                        .onboarding
+                                                                        .repo_url
+                                                                        .read(cx)
+                                                                        .value()
+                                                                        .trim()
+                                                                        .to_owned();
+                                                                    let target =
+                                                                        Source::read(&current_url)
+                                                                            .map_or_else(
+                                                                                || folder.clone(),
+                                                                                |s| {
+                                                                                    folder.join(
+                                                                                        s.name(),
+                                                                                    )
+                                                                                },
+                                                                            );
+                                                                    d.onboarding.clone_into.update(
+                                                                        cx,
+                                                                        |i, cx| {
+                                                                            i.set_value(
+                                                                                Desk::shown(
+                                                                                    &target,
+                                                                                ),
+                                                                                window,
+                                                                                cx,
+                                                                            );
+                                                                        },
+                                                                    );
+                                                                    cx.notify();
+                                                                });
                                                             });
-                                                        });
-                                                    }
-                                                })
-                                                .detach();
-                                        }),
-                                ),
+                                                        }
+                                                    })
+                                                    .detach();
+                                            }),
+                                    )
+                                }),
                         )
                         .child(
                             div()
@@ -1067,7 +1103,7 @@ impl Desk {
                 .flex()
                 .flex_col()
                 .gap(px(24.))
-                .when(self.machines.len() > 1, |d| d.child(machine_row()))
+                .when(multi_machine, |d| d.child(machine_row()))
                 .child(
                     div()
                         .flex()
@@ -1120,7 +1156,7 @@ impl Desk {
             .on_value_change(move |v, _, cx| {
                 desk_tabs.update(cx, |d, cx| {
                     if v.as_ref() == "clone" {
-                        d.ask_repos(d.onboarding.host);
+                        d.ask_repos(host);
                     }
                     d.onboarding.tab = v;
                     cx.notify();
@@ -1148,7 +1184,7 @@ impl Desk {
                                 .parent()
                                 .map_or_else(|| first.clone(), std::path::Path::to_path_buf)
                         };
-                        this.add_and_begin(&Place::new(this.onboarding.host, dir), window, cx);
+                        this.add_and_begin(&Place::new(Host::HERE, dir), window, cx);
                     }
                 }),
             )
@@ -1165,7 +1201,7 @@ impl Desk {
                             .variant(ButtonVariant::Ghost)
                             .size(ButtonSize::Sm)
                             .on_click(move |_, window, cx| {
-                                desk_scratch.update(cx, |d, cx| d.new_scratch(window, cx));
+                                desk_scratch.update(cx, |d, cx| d.new_scratch_on(host, window, cx));
                             }),
                     )
                     .child(
@@ -1193,17 +1229,25 @@ impl Desk {
                             .disabled(!can_submit)
                             .on_click(move |_, window, cx| {
                                 desk_add.update(cx, |d, cx| {
-                                    let h = d.onboarding.host;
+                                    let h = if d
+                                        .machines
+                                        .iter()
+                                        .any(|m| m.host == host && !d.is_read_only_host(m.host))
+                                    {
+                                        host
+                                    } else {
+                                        Host::HERE
+                                    };
                                     match d.onboarding.tab.as_ref() {
                                         "open" => {
-                                            let path = expand_home(&folder_val);
+                                            let path = d.expand_on_host(h, &folder_val);
                                             d.add_and_begin(&Place::new(h, path), window, cx);
                                         }
                                         "clone" => {
                                             if !clone_dir_val.is_empty()
                                                 && let Some(src) = Source::read(&url_val)
                                             {
-                                                let raw = expand_home(&clone_dir_val);
+                                                let raw = d.expand_on_host(h, &clone_dir_val);
                                                 let dest = if h == Host::HERE
                                                     && raw.is_dir()
                                                     && raw.file_name().and_then(|n| n.to_str())
@@ -1234,6 +1278,14 @@ impl Desk {
             );
 
         let found = self.found_elsewhere(host);
+        let found_heading = if host == Host::HERE {
+            crate::tr("Found on This Mac")
+        } else {
+            let mname = self
+                .machine(host)
+                .map_or_else(|| crate::tr("This Mac").to_string(), |m| m.name.clone());
+            crate::tr_with("Found on %{name}", &[("name", &mname)])
+        };
         let found_section = (!found.is_empty()).then(|| {
             let shown_limit = if self.onboarding.show_all_no_projects {
                 found.len()
@@ -1249,7 +1301,7 @@ impl Desk {
                     .child(
                         div()
                             .type_style(TypeStyle::HeadingCompact01)
-                            .child(crate::tr("Found on This Mac")),
+                            .child(found_heading),
                     )
                     .child(
                         div()
@@ -1441,12 +1493,5 @@ impl Desk {
                 )
             }
         }
-    }
-}
-
-fn expand_home(typed: &str) -> PathBuf {
-    match (typed.strip_prefix('~'), Desk::home_path()) {
-        (Some(rest), Some(home)) => home.join(rest.trim_start_matches('/')),
-        _ => PathBuf::from(typed),
     }
 }

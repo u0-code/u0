@@ -425,7 +425,10 @@ impl Desk {
                     self.settings.of(&s.meta.project).dev_server
                 });
             match mode {
-                DevServerOpen::Show => self.open_address(host, printed, To::Preview(sess_key), cx),
+                DevServerOpen::Show => {
+                    let to = self.pages_to_in(Some(sess_key));
+                    self.open_address(host, printed, to, cx);
+                }
                 DevServerOpen::Open => self.open_address(host, printed, To::Browser, cx),
                 DevServerOpen::Ignore => {}
             }
@@ -438,9 +441,9 @@ impl Desk {
         self.web
             .dismissed_serve
             .retain(|key| self.web.pages.contains_key(key));
-        let shown = self
-            .current
-            .filter(|_| drawn && self.surface() == Some(Surface::Preview));
+        let shown = self.current.filter(|_| {
+            drawn && !self.preview_policy_disabled() && self.surface() == Some(Surface::Preview)
+        });
         let mut unmade = None;
         for (key, page) in &mut self.web.pages {
             if page.field.is_none() {

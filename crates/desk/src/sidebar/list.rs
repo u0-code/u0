@@ -720,8 +720,10 @@ impl Desk {
         let on_top = |s: &Session| self.on_top(s);
         let before = |a: &Session, b: &Session| self.before(a, b);
         let has_note_act = |p: &Place, shown: usize| {
-            self.bring_note(p, shown)
-                .is_some_and(|(_, act)| act.is_some())
+            !self.is_read_only_host(p.host)
+                && self
+                    .bring_note(p, shown)
+                    .is_some_and(|(_, act)| act.is_some())
         };
         project_sidebar(&SidebarSource {
             sessions: &self.sessions.all,

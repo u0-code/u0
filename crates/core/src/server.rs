@@ -741,7 +741,27 @@ impl Server {
             Call::ExtractArchive { archive, dest } => {
                 self.off(move || repo::extract_archive(&archive, &dest));
             }
-            Call::CopyFile { from, to } => self.off(move || repo::copy_file(&from, &to)),
+            Call::CopyFile { from, to } => {
+                let send = self.shared.send.clone();
+                self.off(move || {
+                    let event = repo::copy_file(&from, &to);
+                    match event {
+                        Event::Notice(Ok(_)) => {
+                            send(event);
+                            repo::read_file(to, false)
+                        }
+                        Event::Notice(Err((_, ref why))) => {
+                            let err = why.clone();
+                            send(event);
+                            Event::FileRead {
+                                path: to,
+                                body: Err(err),
+                            }
+                        }
+                        other => other,
+                    }
+                });
+            }
             Call::Forge {
                 folder,
                 kind,

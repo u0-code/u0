@@ -79,15 +79,29 @@ fn split_path(typed: &str, home: &Path) -> (PathBuf, String) {
 }
 
 impl Desk {
-    /// Your home on the server a project is added on: on another server,
-    /// the folder u0's home there is in, as the desk knows no other.
-    fn palette_home(&self) -> PathBuf {
-        match self.palette.on {
+    /// Your home on `host`: on another server, the folder u0's home there
+    /// is in, as the desk knows no other.
+    pub(crate) fn home_dir_on(&self, host: crate::hub::Host) -> PathBuf {
+        match host {
             crate::hub::Host::HERE => Desk::home_path().unwrap_or_default(),
             on => (self.home_on(on).parent())
                 .map(Path::to_path_buf)
                 .unwrap_or_default(),
         }
+    }
+
+    /// Expand a path typed (`~/a/b`) against `host`'s home folder.
+    pub(crate) fn expand_on_host(&self, host: crate::hub::Host, typed: &str) -> PathBuf {
+        let home = self.home_dir_on(host);
+        if home.as_os_str().is_empty() {
+            PathBuf::from(typed)
+        } else {
+            expand(typed, &home)
+        }
+    }
+
+    fn palette_home(&self) -> PathBuf {
+        self.home_dir_on(self.palette.on)
     }
 
     /// Open the page `sub` over what the palette shows, what was typed

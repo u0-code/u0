@@ -41,15 +41,15 @@ impl Desk {
     ) -> AnyElement {
         let scope = self.pages.scope.clone();
         let scoped = scope.is_some();
-        let effective = scope
-            .as_ref()
-            .map_or_else(|| self.edited().clone(), |p| self.edited().of(p));
         let global = self.edited();
-        let defaults = Settings::default();
 
         let setup_cmd = scope
             .as_ref()
-            .or_else(|| global.folders.first())
+            .or_else(|| {
+                global.folders.iter().find(|f| {
+                    !self.is_scratch(&crate::desk::Place::new(self.pages.on, (*f).clone()))
+                })
+            })
             .and_then(|dir| {
                 self.held
                     .get(&crate::desk::Place::new(self.pages.on, dir.clone()))?
@@ -128,61 +128,14 @@ impl Desk {
             "Where new worktrees go and what they begin with.",
         ));
 
-        let (d_keep1, d_keep2, d_keep3) = (cx.entity(), cx.entity(), cx.entity());
-        let scope_name = scope.as_ref().map(|p| {
-            SharedString::from(
-                self.project_name(&crate::desk::Place::new(self.pages.on, p.clone())),
-            )
-        });
-        let keep_dirty_row = self
-            .srow(
-                "keep_dirty_worktrees",
-                crate::tr("Keep worktrees with local changes"),
-                crate::tr("Never remove a worktree that still holds uncommitted edits."),
-            )
-            .project_override(
-                scoped && effective.keep_dirty_worktrees != global.keep_dirty_worktrees,
-                scope_name,
-                crate::tr(if global.keep_dirty_worktrees {
-                    "On"
-                } else {
-                    "Off"
-                }),
-                move |_, cx| {
-                    d_keep1.update(cx, |this, cx| {
-                        if let Some(p) = this.pages.scope.clone() {
-                            let g = this.edited().keep_dirty_worktrees;
-                            this.edited_mut().hold(&p, |s| s.keep_dirty_worktrees = g);
-                            this.save_edited();
-                            this.settings_took(cx);
-                        }
-                        cx.notify();
-                    });
-                },
-            )
-            .modified(
-                !scoped && global.keep_dirty_worktrees != defaults.keep_dirty_worktrees,
-                move |_, cx| {
-                    d_keep2.update(cx, |this, cx| {
-                        this.edited_mut().keep_dirty_worktrees = defaults.keep_dirty_worktrees;
-                        this.save_edited();
-                        this.settings_took(cx);
-                        cx.notify();
-                    });
-                },
-            )
-            .switch(effective.keep_dirty_worktrees, move |on, _, cx| {
-                let sc = scope.clone();
-                d_keep3.update(cx, |this, cx| {
-                    match &sc {
-                        Some(p) => this.edited_mut().hold(p, |s| s.keep_dirty_worktrees = on),
-                        None => this.edited_mut().keep_dirty_worktrees = on,
-                    }
-                    this.save_edited();
-                    this.settings_took(cx);
-                    cx.notify();
-                });
-            });
+        let keep_dirty_row = self.own_switch(
+            "keep_dirty_worktrees",
+            "Keep worktrees with local changes",
+            "Never remove a worktree that still holds uncommitted edits.",
+            |s| s.keep_dirty_worktrees,
+            |s, v| s.keep_dirty_worktrees = v,
+            cx,
+        );
 
         let cleanup = SGroup::new(
             crate::tr("Cleanup"),
@@ -240,22 +193,61 @@ impl Desk {
         faces: &Faces,
         cx: &mut Context<Self>,
     ) -> SRow {
+        let scope = self.pages.scope.clone();
         let default = of(&mut Settings::default()).clone();
-        let changed = field(&self.pages).read(cx).value().trim() != default;
-        let desk = cx.entity();
+        let mut global_copy = self.edited().clone();
+        let global_val = of(&mut global_copy).clone();
+        let mut shown = scope
+            .as_ref()
+            .map_or_else(|| self.edited().clone(), |p| self.edited().of(p));
+        let shown_val = of(&mut shown).clone();
+        let over_by = scope.as_ref().map(|p| {
+            SharedString::from(
+                self.project_name(&crate::desk::Place::new(self.pages.on, p.clone())),
+            )
+        });
+        let inherited = if global_val.is_empty() {
+            crate::tr("None")
+        } else {
+            SharedString::from(global_val.clone())
+        };
+        let (desk_over, desk_mod) = (cx.entity(), cx.entity());
         self.srow(id, crate::tr(title), crate::tr(about))
-            .disabled(self.pages.scope.is_some())
-            .modified(changed, move |window, cx| {
-                let default = default.clone();
-                desk.update(cx, |this, cx| {
-                    default.clone_into(of(this.edited_mut()));
-                    field(&this.pages)
-                        .clone()
-                        .update(cx, |i, cx| i.set_value(default, window, cx));
-                    this.save_edited();
-                    cx.notify();
-                });
-            })
+            .project_override(
+                scope.is_some() && shown_val != global_val,
+                over_by,
+                inherited,
+                move |window, cx| {
+                    let g = global_val.clone();
+                    desk_over.update(cx, |this, cx| {
+                        if let Some(p) = this.pages.scope.clone() {
+                            let val = g.clone();
+                            this.edited_mut().hold(&p, |s| val.clone_into(of(s)));
+                            field(&this.pages)
+                                .clone()
+                                .update(cx, |i, cx| i.set_value(g, window, cx));
+                            this.save_edited();
+                            this.settings_took(cx);
+                        }
+                        cx.notify();
+                    });
+                },
+            )
+            .modified(
+                scope.is_none() && shown_val != default,
+                move |window, cx| {
+                    let default = default.clone();
+                    desk_mod.update(cx, |this, cx| {
+                        default.clone_into(of(this.edited_mut()));
+                        field(&this.pages)
+                            .clone()
+                            .update(cx, |i, cx| i.set_value(default, window, cx));
+                        this.save_edited();
+                        this.settings_took(cx);
+                        cx.notify();
+                    });
+                },
+            )
             .text_input(field(&self.pages), faces, true)
     }
 

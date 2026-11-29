@@ -66,16 +66,14 @@ impl Desk {
                             });
                         },
                     ),
-                self.machine_switch(
+                self.own_switch(
                     "ask_before_push",
                     "Ask before git push",
                     "Pause and ask before an agent pushes commits to a remote.",
                     |s| s.ask_before_push,
                     |s, v| s.ask_before_push = v,
                     cx,
-                )
-                .policy_key("ask_before_push")
-                .disabled(scoped),
+                ),
             ],
         );
 
@@ -95,15 +93,14 @@ impl Desk {
         let replies = SGroup::new(
             crate::tr("Replies and titles"),
             vec![
-                self.machine_switch(
+                self.own_switch(
                     "streaming",
                     "Response streaming",
                     "Stream agent replies as they arrive instead of waiting for completion.",
                     |s| s.streaming,
                     |s, v| s.streaming = v,
                     cx,
-                )
-                .disabled(scoped),
+                ),
                 SRow::new("threads-writer", crate::tr("Writer"))
                     .description(writer_name)
                     .button(
@@ -158,7 +155,7 @@ impl Desk {
             .policy_key("settle_days")
             .project_override(
                 settle_overridden,
-                scope_name.clone(),
+                scope_name,
                 global_settle_label.clone(),
                 move |_, cx| {
                     d1.update(cx, |this, cx| {
@@ -308,7 +305,12 @@ impl Desk {
 
         let settle_hook_cmd = scope
             .as_ref()
-            .or_else(|| global.folders.first())
+            .or_else(|| {
+                global
+                    .folders
+                    .iter()
+                    .find(|f| !self.is_scratch(&Place::new(self.pages.on, (*f).clone())))
+            })
             .and_then(|dir| {
                 self.held
                     .get(&crate::desk::Place::new(self.pages.on, dir.clone()))?
@@ -432,55 +434,14 @@ impl Desk {
         };
         snooze_row = snooze_row.control(snooze_control);
 
-        let resume_overridden = scoped && effective.resume_at_reset != global.resume_at_reset;
-        let (r1, r2, r3) = (cx.entity(), cx.entity(), cx.entity());
-        let sc_resume = scope.clone();
-        let resume_row = self
-            .srow(
-                "resume_at_reset",
-                crate::tr("Resume when limits reset"),
-                crate::tr(
-                    "Automatically continue a turn stopped by a usage limit once the limit resets.",
-                ),
-            )
-            .project_override(
-                resume_overridden,
-                scope_name,
-                crate::tr(if global.resume_at_reset { "On" } else { "Off" }),
-                move |_, cx| {
-                    r1.update(cx, |this, cx| {
-                        if let Some(p) = this.pages.scope.clone() {
-                            let global_v = this.edited().resume_at_reset;
-                            this.edited_mut().hold(&p, |s| s.resume_at_reset = global_v);
-                            this.save_edited();
-                            this.settings_took(cx);
-                        }
-                        cx.notify();
-                    });
-                },
-            )
-            .modified(
-                !scoped && global.resume_at_reset != defaults.resume_at_reset,
-                move |_, cx| {
-                    r2.update(cx, |this, cx| {
-                        this.edited_mut().resume_at_reset = defaults.resume_at_reset;
-                        this.save_edited();
-                        this.settings_took(cx);
-                        cx.notify();
-                    });
-                },
-            )
-            .switch(effective.resume_at_reset, move |on, _, cx| {
-                r3.update(cx, |this, cx| {
-                    match &sc_resume {
-                        Some(p) => this.edited_mut().hold(p, |s| s.resume_at_reset = on),
-                        None => this.edited_mut().resume_at_reset = on,
-                    }
-                    this.save_edited();
-                    this.settings_took(cx);
-                    cx.notify();
-                });
-            });
+        let resume_row = self.own_switch(
+            "resume_at_reset",
+            "Resume when limits reset",
+            "Automatically continue a turn stopped by a usage limit once the limit resets.",
+            |s| s.resume_at_reset,
+            |s, v| s.resume_at_reset = v,
+            cx,
+        );
 
         let limits = SGroup::new(
             crate::tr("Pausing and limits"),
@@ -518,9 +479,18 @@ impl Desk {
     }
 
     fn thread_override_rows(&self, cx: &mut Context<Self>) -> Vec<(SharedString, AnyElement)> {
-        let keys = ["settle_days", "resume_at_reset"];
+        let keys = [
+            "ask_before_push",
+            "streaming",
+            "settle_days",
+            "resume_at_reset",
+        ];
         let mut out: Vec<(SharedString, AnyElement)> = Vec::new();
         for (ix, folder) in self.edited().folders.iter().enumerate() {
+            let place = Place::new(self.pages.on, folder.clone());
+            if self.is_scratch(&place) || self.prefs(&place).archived {
+                continue;
+            }
             let Some(prefs) = self.edited().prefs.get(folder) else {
                 continue;
             };

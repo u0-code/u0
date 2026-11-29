@@ -9,6 +9,13 @@ use u0ui::t3::workspace::{LocalServer, PreviewEmptyState, PreviewEmptyTexts};
 use crate::desk::Desk;
 
 impl Desk {
+    /// Whether an administrator's policy disables in-app web views (`open_pages`
+    /// locked to `PagesIn::Browser`).
+    pub(crate) fn preview_policy_disabled(&self) -> bool {
+        crate::policy::locked("open_pages").is_some()
+            && self.settings.open_pages == crate::settings::PagesIn::Browser
+    }
+
     /// The Preview tab: the page opened in it, or the dev servers to open.
     pub(super) fn preview_tab(&self, cx: &mut Context<Self>) -> Div {
         let tab = div().flex().flex_col().flex_1().min_h(gpui::px(0.));

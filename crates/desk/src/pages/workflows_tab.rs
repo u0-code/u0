@@ -690,12 +690,17 @@ impl Desk {
                 .border_t_1()
                 .border_color(theme::role(ColorRole::BorderSubtle01));
 
+            let flow_host = self.flows_host();
             for (s_ix, done) in run.done.iter().enumerate() {
                 let sess_link = done.session.as_ref().and_then(|(agent, sid)| {
                     self.sessions
                         .all
                         .iter()
-                        .find(|s| &s.meta.agent == agent && s.meta.id.as_ref() == Some(sid))
+                        .find(|s| {
+                            s.host == flow_host
+                                && &s.meta.agent == agent
+                                && s.meta.id.as_ref() == Some(sid)
+                        })
                         .map(|s| s.key)
                 });
                 let summary = done

@@ -1573,8 +1573,8 @@ impl Desk {
                         ("mode", &out.name()),
                     ],
                 ))
-                .on_implement(move |_, cx| {
-                    implement.update(cx, |this, cx| this.run_plan(key, cx));
+                .on_implement(move |window, cx| {
+                    implement.update(cx, |this, cx| this.run_plan(key, window, cx));
                 })
                 .on_keep_planning(move |window, cx| {
                     plan_on.update(cx, |this, cx| {

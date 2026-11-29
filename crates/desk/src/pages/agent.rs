@@ -287,11 +287,11 @@ impl Desk {
             .map_or(Auth::Unknown, |s| s.auth.clone());
         let installed = (self.here_on(host, id)).and_then(|h| h.installed.clone());
         let update = installed.as_ref().filter(|v| **v != entry.version);
-        let busy = self
-            .sessions
-            .all
-            .iter()
-            .any(|s| s.meta.agent == id && matches!(s.state, State::Working | State::Opening));
+        let busy = self.sessions.all.iter().any(|s| {
+            s.host == host
+                && s.meta.agent == id
+                && matches!(s.state, State::Working | State::Opening)
+        });
 
         let (word, tone) = match &stage {
             Stage::Missing(_) => ("Not installed", BadgeVariant::WarmGray),

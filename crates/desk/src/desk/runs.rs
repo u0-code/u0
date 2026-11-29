@@ -343,7 +343,11 @@ impl Desk {
     /// tab, where u0 shows pages and Settings › Browser has them open
     /// there (`open_pages`); else your browser.
     pub(crate) fn pages_to(&self) -> To {
-        pages_in(self.settings.open_pages, self.current)
+        self.pages_to_in(self.current)
+    }
+
+    pub(crate) fn pages_to_in(&self, session: Option<u64>) -> To {
+        pages_in(self.settings.open_pages, session)
     }
 
     /// A port brought here, to open `address` on; or why not.

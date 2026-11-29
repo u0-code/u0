@@ -422,7 +422,7 @@ mod tests {
         let elsewhere = sessions.take_key();
         sessions.all.push(Session::new(elsewhere, "a", "/q".into()));
         let mut side = Session::new(sessions.take_key(), "a", "/p".into());
-        side.beside = Some(1);
+        side.beside = Some((1, 0));
         sessions.all.push(side);
         assert_eq!(sessions.draft(here), Some(key));
         sessions

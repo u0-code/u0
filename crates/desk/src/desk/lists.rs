@@ -156,8 +156,11 @@ impl Desk {
         s.meta.flags.archive(meta.flags.archived);
         (s.meta.title, s.meta.renamed) = (meta.title.clone(), meta.renamed);
         s.meta.tags.clone_from(&meta.tags);
-        if meta.flags.archived && self.current == Some(key) {
-            self.current = None;
+        if meta.flags.archived {
+            self.clean_split(key);
+            if self.current == Some(key) {
+                self.current = None;
+            }
         }
         self.save_index();
         cx.notify();
@@ -849,7 +852,7 @@ impl Desk {
         let Some(s) = self.sessions.at(key) else {
             return;
         };
-        let Some(to) = s.beside else { return };
+        let Some((to, _)) = s.beside else { return };
         let answer = s.items.iter().enumerate().rev().find_map(|(n, i)| match i {
             Item::Agent(t) => Some((n, t.clone())),
             _ => None,
@@ -1019,15 +1022,15 @@ impl Desk {
             .to_string();
             s.meta.renamed = true;
             s.meta.from = origin.meta.id.as_ref().map(|id| id.0.to_string());
-            s.beside = side.then_some(from);
+            s.beside = side.then_some((from, end));
         }
         s.meta.id = Some(r.session_id.clone());
         s.modes = r.modes;
         s.options = r.config_options.unwrap_or_default();
         s.state = State::Idle;
         // Its record: the origin's, with what is not yet written, up to
-        // where it was branched off.
-        if let Some(id) = origin.meta.id {
+        // where it was branched off (side chats are ephemeral, not recorded).
+        if !side && let Some(id) = origin.meta.id {
             self.flush(from);
             let call = Call::CopyRecord {
                 agent: origin.meta.agent,
@@ -1042,6 +1045,7 @@ impl Desk {
         self.save_index();
         // A side chat opens as a tab beside the session it was asked of.
         if side {
+            self.focus_session(from, window, cx);
             self.columns
                 .entry(from)
                 .or_default()
@@ -1055,12 +1059,12 @@ impl Desk {
 
     /// Carry out the plan the session `key` made: out of the mode that only
     /// plans (`out_of_planning`), then on.
-    pub fn run_plan(&mut self, key: u64, cx: &mut Context<Self>) {
+    pub fn run_plan(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(s) = self.sessions.at(key) else {
             return;
         };
         let out = out_of_planning(s);
-        self.current = Some(key);
+        self.focus_session(key, window, cx);
         match out {
             Some(Out::Mode(m, _)) => self.set_mode(m, cx),
             Some(Out::Option(config, value, _)) => self.set_option(config, value, cx),

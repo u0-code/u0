@@ -35221,3 +35221,13 @@ _version: 2
   pt-BR: "ativo há %{uptime}"
   ru: "работает %{uptime}"
   sv: "igång %{uptime}"
+"Found on %{name}":
+  zh-CN: "在 %{name} 上发现"
+  de: "Gefunden auf %{name}"
+  es: "Encontrado en %{name}"
+  fr: "Trouvé sur %{name}"
+  ja: "%{name} で検出"
+  ko: "%{name}에서 발견됨"
+  pt-BR: "Encontrado em %{name}"
+  ru: "Найдено на %{name}"
+  sv: "Hittades på %{name}"

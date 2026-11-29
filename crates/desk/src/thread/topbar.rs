@@ -48,7 +48,7 @@ impl Desk {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let no_projects = self.settings.folders.is_empty() && self.session().is_none();
+        let no_projects = self.projects().is_empty() && self.session().is_none();
         let narrow =
             bar_width < NARROW_BAR_WIDTH || (self.settings.scale >= 200 && bar_width < 740.);
         let mut bar = ui::title_bar(!left_shown);

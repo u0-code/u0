@@ -65,13 +65,10 @@ impl Desk {
 
         let mut archived_projects: Vec<(Host, Place, crate::settings::Prefs)> = Vec::new();
         for m in &self.machines {
-            for (folder, prefs) in &m.settings.prefs {
-                if prefs.archived {
-                    archived_projects.push((
-                        m.host,
-                        Place::new(m.host, folder.clone()),
-                        prefs.clone(),
-                    ));
+            for (folder, prefs) in &self.settings_on(m.host).prefs {
+                let place = Place::new(m.host, folder.clone());
+                if prefs.archived && !self.is_scratch(&place) {
+                    archived_projects.push((m.host, place, prefs.clone()));
                 }
             }
         }
@@ -166,11 +163,12 @@ impl Desk {
                     .iter()
                     .map(|s| {
                         let place = Place::project_of(s);
-                        let proj_label = if s.meta.project.as_os_str().is_empty() {
-                            crate::tr("No project").to_string()
-                        } else {
-                            self.project_name(&place)
-                        };
+                        let proj_label =
+                            if s.meta.project.as_os_str().is_empty() || self.is_scratch(&place) {
+                                crate::tr("No project").to_string()
+                            } else {
+                                self.project_name(&place)
+                            };
                         let machine_label = self
                             .machine(s.host)
                             .map_or_else(|| crate::tr("This Mac").to_string(), |m| m.name.clone());

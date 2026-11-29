@@ -110,6 +110,11 @@ impl Desk {
             new.meta.flags.pinned = o.meta.flags.pinned.take();
             o.meta.flags.archived = true;
         }
+        if let Some(sp) = &mut self.split
+            && sp.other == old
+        {
+            sp.other = new.key;
+        }
     }
 
     /// Send each server each of its sessions' meta that is not as it has

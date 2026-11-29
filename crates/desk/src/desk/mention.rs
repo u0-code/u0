@@ -799,7 +799,7 @@ impl Desk {
             match name {
                 "clear" => self.new_default(window, cx),
                 "model" => self.open_model(window, cx),
-                "usage-limits" => self.open_tab(crate::pages::Tab::Usage, window, cx),
+                "usage-limits" => self.open_page(super::Page::Usage, window, cx),
                 "branch" => {
                     if let Some(key) = key {
                         self.fork(key, cx);
