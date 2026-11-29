@@ -1735,7 +1735,7 @@ impl Desk {
                 .py(px(40.))
                 .w_full()
                 .text_center()
-                .text_size(px(crate::style::BODY))
+                .type_style(TypeStyle::BodyCompact01)
                 .text_color(color(ColorRole::TextSecondary))
                 .child(empty)
                 .into_any_element()
@@ -2048,20 +2048,18 @@ fn row_view(faces: &Faces, row: &Row, _selected: bool) -> gpui::Div {
                 .min_w(px(0.))
                 .child(
                     div()
-                        .text_size(px(crate::style::BODY))
-                        .line_height(px(crate::style::prose_line()))
-                        .font_weight(FontWeight::NORMAL)
+                        .type_style(TypeStyle::BodyCompact01)
                         .text_color(title_color)
                         .truncate()
                         .child(StyledText::new(title).with_highlights(bold)),
                 )
                 .children(row.sub.clone().map(|sub| {
                     div()
-                        .when(matches!(row.act, Act::Approve(..) | Act::Reveal(_)), |d| {
-                            d.font_family(faces.mono.clone())
+                        .type_style(if matches!(row.act, Act::Approve(..) | Act::Reveal(_)) {
+                            TypeStyle::Code01
+                        } else {
+                            TypeStyle::Label01
                         })
-                        .text_size(px(crate::style::CAPTION))
-                        .line_height(px(crate::style::caption_line()))
                         .text_color(color(ColorRole::TextSecondary))
                         .truncate()
                         .child(sub)
