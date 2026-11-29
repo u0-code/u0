@@ -247,6 +247,7 @@ impl Desk {
                                 repo: Some(chosen),
                                 ..crate::git::View::default()
                             };
+                            s.sync_branch();
                         }
                         this.refresh_diffs(key);
                         this.refresh_git(key);

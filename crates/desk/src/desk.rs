@@ -1010,6 +1010,7 @@ impl Desk {
             .is_some_and(|s| s.git.repo.as_ref() != Some(&repo));
         if let Some(s) = self.sessions.at_mut(key) {
             s.git.repo = Some(repo);
+            s.sync_branch();
         }
         if changed {
             self.refresh_diffs(key);
@@ -2118,14 +2119,18 @@ impl Desk {
         if k.modifiers.modified() || !self.composer.input.focus_handle(cx).is_focused(window) {
             return false;
         }
-        let text = self.typed(cx);
-        let Some(count) = self.offers(&text).map(|(_, o)| o.len()).filter(|n| *n > 0) else {
+        let Some(count) = self
+            .active_offers(cx)
+            .map(|(_, o)| o.len())
+            .filter(|n| *n > 0)
+        else {
             return false;
         };
         match k.key.as_str() {
             "up" => self.composer.offer = (self.composer.offer + count - 1) % count,
             "down" => self.composer.offer = (self.composer.offer + 1) % count,
             "enter" | "tab" => self.take_offer(self.composer.offer.min(count - 1), window, cx),
+            "escape" => self.composer.dismissed_offers = Some(self.offer_line(cx)),
             _ => return false,
         }
         cx.notify();
@@ -2388,6 +2393,7 @@ impl Desk {
         self.flows.host = None;
         self.flows.list.clear();
         self.flows.runs = Ok(Vec::new());
+        self.flows.row_inputs.clear();
         self.flows.selected = None;
         self.flows.selected_run = None;
         self.flows.full_log = None;

@@ -807,12 +807,12 @@ impl Desk {
         let token = mention::token_of(&title);
         s.meta.unsent = format!("Go on with the work in {token} ");
         self.sessions.all.push(s);
-        self.composer.mentions.push(mention::Mention {
+        self.show(new, window, cx);
+        self.composer.draft.mentions.push(mention::Mention {
             token,
             what: mention::Offer::Session { key, title },
             text: None,
         });
-        self.show(new, window, cx);
     }
 
     /// Bring what was done in the branch `key` back to the session it was
@@ -837,7 +837,7 @@ impl Desk {
         let typed = self.typed(cx);
         let line = format!("{typed}What was done in a branch of this thread, {token}: ");
         self.put_line(line.trim_start(), window, cx);
-        self.composer.mentions.push(mention::Mention {
+        self.composer.draft.mentions.push(mention::Mention {
             token,
             what: mention::Offer::Session { key, title },
             text: None,

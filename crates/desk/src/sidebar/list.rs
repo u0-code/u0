@@ -918,6 +918,7 @@ impl Desk {
                         faces,
                         s,
                         meta,
+                        true,
                         kbd,
                         kbd_menu,
                         selected_origin,
@@ -962,6 +963,7 @@ impl Desk {
                         faces,
                         s,
                         Some(meta),
+                        false,
                         kbd,
                         kbd_menu,
                         selected_origin,
@@ -1087,6 +1089,7 @@ impl Desk {
                             faces,
                             s,
                             None,
+                            can_drop_proj,
                             kbd,
                             kbd_menu,
                             selected_origin,
@@ -1268,10 +1271,13 @@ impl Desk {
                     for s in &proj.flat_sessions {
                         let kbd = selected_id == Some(Row::Session(s.key).id().as_ref());
                         let meta = Some(self.pinned_meta_line(s));
+                        let can_drop_flat = !self.is_read_only_host(s.host)
+                            && s.meta.project != self.scratch_dir(s.host);
                         grp = grp.child(self.thread_item(
                             faces,
                             s,
                             meta,
+                            can_drop_flat,
                             kbd,
                             kbd_menu,
                             selected_origin,
@@ -1412,6 +1418,7 @@ impl Desk {
                         faces,
                         s,
                         meta,
+                        kind == Shelf::Settled,
                         kbd,
                         kbd_menu,
                         selected_origin,
@@ -1824,6 +1831,7 @@ impl Desk {
         faces: &Faces,
         s: &Session,
         meta_override: Option<String>,
+        accept_drop: bool,
         kbd_selected: bool,
         kbd_menu: Option<&KbdMenu>,
         selected_origin: &Rc<Cell<Point<gpui::Pixels>>>,
@@ -1927,6 +1935,8 @@ impl Desk {
         }
 
         let read_only = self.is_read_only_host(s.host);
+        let can_drag = !read_only && self.can_organize_session(s);
+        let can_drop = !read_only && accept_drop;
         let shut = self.session_shut(s);
         let group = SharedString::from(format!("srow-{key}"));
         let dragged = Dragged {
@@ -2050,13 +2060,17 @@ impl Desk {
                     .on_mouse_up_out(gpui::MouseButton::Left, move |_, _, cx| {
                         up_out.update(cx, Desk::sweep_end);
                     })
-                    .on_drag(dragged, |d, _, _, cx| cx.new(|_| d.clone()))
-                    .drag_over::<Dragged>(|st, _, _, _| {
-                        st.bg(theme::role(ColorRole::LayerHover01))
-                            .shadow(drop_frame())
+                    .when(can_drag, move |r| {
+                        r.on_drag(dragged, |d, _, _, cx| cx.new(|_| d.clone()))
                     })
-                    .on_drop(move |d: &Dragged, _, cx| {
-                        drop.update(cx, |this, cx| this.dropped(d.key, &Row::Session(key), cx));
+                    .when(can_drop, move |r| {
+                        r.drag_over::<Dragged>(|st, _, _, _| {
+                            st.bg(theme::role(ColorRole::LayerHover01))
+                                .shadow(drop_frame())
+                        })
+                        .on_drop(move |d: &Dragged, _, cx| {
+                            drop.update(cx, |this, cx| this.dropped(d.key, &Row::Session(key), cx));
+                        })
                     })
                 })
                 .when(!shut, move |row| {
@@ -2119,11 +2133,14 @@ impl Desk {
     }
 
     pub(crate) fn dropped(&mut self, moved: u64, on: &Row, cx: &mut Context<Self>) {
-        if self
+        if !self
             .sessions
             .at(moved)
-            .is_some_and(|s| self.is_read_only_host(s.host))
+            .is_some_and(|s| !self.is_read_only_host(s.host) && self.can_organize_session(s))
         {
+            return;
+        }
+        if matches!(on, Row::Session(k) if *k == moved) {
             return;
         }
         if match on {
@@ -2179,11 +2196,33 @@ impl Desk {
                     });
                 }
             }
-            Row::Session(_) => self.mark(moved, cx, |f| {
-                f.pinned = None;
-                f.settled = None;
-                f.snoozed = None;
-            }),
+            Row::Session(key) => {
+                let target = self
+                    .sessions
+                    .at(*key)
+                    .map(|t| (t.host, t.meta.project.clone(), t.meta.flags.snoozed));
+                let Some((thost, tproj, tsnoozed)) = target else {
+                    return;
+                };
+                if tsnoozed.is_some()
+                    || tproj == self.scratch_dir(thost)
+                    || self.is_read_only_host(thost)
+                    || self.sessions.at(moved).is_none_or(|s| s.host != thost)
+                {
+                    return;
+                }
+                if let Some(s) = self.sessions.at_mut(moved) {
+                    if s.meta.project != tproj {
+                        s.meta.project.clone_from(&tproj);
+                        if s.meta.worktree.is_none() {
+                            s.meta.folder.clone_from(&tproj);
+                        }
+                    }
+                    s.meta.flags.settled = None;
+                    s.meta.flags.snoozed = None;
+                }
+                self.move_session(moved, *key, cx);
+            }
             Row::Server(_)
             | Row::ReachAgain(_)
             | Row::ProjectNote(_)

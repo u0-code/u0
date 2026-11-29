@@ -182,6 +182,7 @@ impl Desk {
         s.scripts = scripts;
         s.holds(repo, repos);
         s.git.summaries = summaries;
+        s.sync_branch();
         if missing
             && (s.meta.worktree.is_some() || s.meta.folder != s.meta.project)
             && !matches!(
@@ -196,8 +197,11 @@ impl Desk {
         }
         let git = s.git_dir().is_some();
         if s.state == State::Draft {
-            if repo {
+            if git {
                 self.refresh_diffs(key);
+                if self.current == Some(key) {
+                    self.refresh_git(key);
+                }
             }
             return;
         }
@@ -366,7 +370,7 @@ impl Desk {
         let Some(dir) = s.git_dir() else { return };
         let busy = self.sessions.all.iter().any(|o| {
             o.host == host
-                && o.meta.folder == dir
+                && (o.meta.folder == dir || dir.starts_with(&o.meta.folder))
                 && matches!(o.state, State::Working | State::Opening)
         });
         if busy {

@@ -1231,7 +1231,8 @@ impl Desk {
                 ..row.sub(asks)
             });
         }
-        if let Some(files) = s.total().filter(|f| !f.is_empty()) {
+        let review_files = crate::aside::diff::files_of(s, &crate::git::Scope::All);
+        if let Some(files) = review_files.filter(|f| !f.is_empty()) {
             let added: usize = files.iter().map(|f| f.added).sum();
             let gone: usize = files.iter().map(|f| f.gone).sum();
             let stat = if files.len() == 1 {

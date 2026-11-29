@@ -85,7 +85,6 @@ impl Desk {
     }
 
     pub(crate) fn sync_flow_row_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let host = self.flows_host();
         self.flows.row_inputs.retain(|name, _| {
             self.flows
                 .list
@@ -105,6 +104,7 @@ impl Desk {
                     window,
                     move |this, input, e: &gpui::component::input::InputEvent, window, cx| {
                         if matches!(e, gpui::component::input::InputEvent::PressEnter { .. }) {
+                            let host = this.flows_host();
                             let enabled = this.settings_on(host).workflows_enabled;
                             if enabled && !this.is_read_only_host(host) && !this.flows_offline() {
                                 let typed = input.read(cx).value().trim().to_owned();

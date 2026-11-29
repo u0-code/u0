@@ -844,7 +844,11 @@ impl Desk {
                     );
                 }
                 if !stop.is_empty() {
-                    btns = btns.child(ui::fine(faces, crate::tr("Hold stops the run.")));
+                    let stop_label = stop.join(" / ");
+                    btns = btns.child(ui::fine(
+                        faces,
+                        crate::tr_with("%{choice} stops the run.", &[("choice", &stop_label)]),
+                    ));
                 }
                 steps_box = steps_box.child(
                     div()

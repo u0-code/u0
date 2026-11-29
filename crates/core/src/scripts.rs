@@ -65,7 +65,10 @@ pub struct Script {
 /// Put `script` at `at` in `u0.json` of the repository at `dir` (a new
 /// one at the end), or take the one at `at` away when `script` is none.
 pub fn write_script(dir: &Path, at: Option<usize>, script: Option<Script>) -> Result<(), String> {
-    let root = crate::git::root(dir).ok_or("the folder is not in a git repository")?;
+    let root = crate::git::root(dir).unwrap_or_else(|| dir.to_path_buf());
+    if !root.is_dir() {
+        return Err("the folder does not exist".into());
+    }
     let path = root.join("u0.json");
     let mut config: Config = crate::whole::read_json(&path)?;
     match (at, script) {

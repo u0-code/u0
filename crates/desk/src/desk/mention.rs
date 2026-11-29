@@ -88,7 +88,7 @@ pub(crate) fn window_excluded(w: &crate::macos::WindowInfo, never: &[String]) ->
 pub struct Composer {
     pub input: Entity<TextareaState>,
     pub offer: usize,
-    pub mentions: Vec<Mention>,
+    pub dismissed_offers: Option<String>,
     pub draft: Draft,
     pub reading: usize,
     pub held: Option<bool>,
@@ -110,13 +110,14 @@ pub struct Composer {
 }
 
 /// What goes with a session's draft besides its text, kept with that
-/// session alone: what is attached; the other `(agent, model)` it also
-/// starts on once sent ("Also run on"); whether it starts in the
+/// session alone: what is attached; `@` mentions; the other `(agent, model)`
+/// it also starts on once sent ("Also run on"); whether it starts in the
 /// background, the draft page staying; and whether its text came from a
 /// `u0://` link.
 #[derive(Default)]
 pub struct Draft {
     pub attached: Vec<Attached>,
+    pub mentions: Vec<Mention>,
     pub also_run: Vec<(String, Option<String>)>,
     pub in_background: bool,
     pub from_link: bool,
@@ -138,6 +139,7 @@ impl Draft {
 
     fn is_empty(&self) -> bool {
         self.attached.is_empty()
+            && self.mentions.is_empty()
             && self.also_run.is_empty()
             && !self.in_background
             && !self.from_link
@@ -217,6 +219,14 @@ impl Composer {
                         input.read(cx).value().trim().clone_into(&mut s.meta.unsent);
                     }
                     this.composer.offer = 0;
+                    let cur_line = input
+                        .read(cx)
+                        .value()
+                        .trim_end_matches(['\r', '\n'])
+                        .to_owned();
+                    if this.composer.dismissed_offers.as_deref() != Some(cur_line.as_str()) {
+                        this.composer.dismissed_offers = None;
+                    }
                     this.composer.recalled = None;
                     // Editing what waits to go keeps it back.
                     this.composer.held = None;
@@ -253,7 +263,7 @@ impl Composer {
         Self {
             input,
             offer: 0,
-            mentions: Vec::new(),
+            dismissed_offers: None,
             draft: Draft::default(),
             reading: 0,
             held: None,
@@ -311,6 +321,30 @@ impl Desk {
             .update(cx, |i, cx| i.set_submit_on_enter(sends, cx));
     }
 
+    /// What is typed in the composer, keeping trailing horizontal whitespace
+    /// so a completed `/command ` or `@mention ` does not re-open offers.
+    pub(crate) fn offer_line(&self, cx: &gpui::App) -> String {
+        if let Some(pending) = &self.composer.pending_line {
+            return pending.trim_end_matches(['\r', '\n']).to_owned();
+        }
+        self.composer
+            .input
+            .read(cx)
+            .value()
+            .trim_end_matches(['\r', '\n'])
+            .to_owned()
+    }
+
+    /// Active autocomplete offers for the composer, or `None` if dismissed
+    /// with `Escape` or empty.
+    pub(crate) fn active_offers(&self, cx: &gpui::App) -> Option<(usize, Vec<Offer>)> {
+        let line = self.offer_line(cx);
+        if self.composer.dismissed_offers.as_deref() == Some(line.as_str()) {
+            return None;
+        }
+        self.offers(&line)
+    }
+
     /// Hand over what is typed, if anything, and clear the line: said in
     /// the session, or (`other`) the other way: while a turn goes on,
     /// steering it where it would wait and waiting where it would steer;
@@ -322,7 +356,7 @@ impl Desk {
             return;
         }
         let text = self.typed(cx);
-        if text.is_empty() || self.offers(&text).is_some() {
+        if text.is_empty() || self.active_offers(cx).is_some() {
             return;
         }
         if text.chars().count() > LIMIT {
@@ -749,7 +783,7 @@ impl Desk {
                 }
             }
         }
-        Some((start, offers))
+        (!offers.is_empty()).then_some((start, offers))
     }
 
     /// Read what `@` can name in the session on screen, once.
@@ -787,8 +821,8 @@ impl Desk {
 
     /// Take the offer `n` for what is typed: it replaces the word.
     pub fn take_offer(&mut self, n: usize, window: &mut gpui::Window, cx: &mut Context<Self>) {
-        let text = self.composer.input.read(cx).value().trim_end().to_owned();
-        let Some((start, offers)) = self.offers(&text) else {
+        let text = self.offer_line(cx);
+        let Some((start, offers)) = self.active_offers(cx) else {
             return;
         };
         let Some(offer) = offers.get(n).cloned() else {
@@ -846,7 +880,7 @@ impl Desk {
                 };
                 self.call(place.host, call);
             }
-            self.composer.mentions.push(Mention {
+            self.composer.draft.mentions.push(Mention {
                 token,
                 what: offer,
                 text: None,
@@ -1081,6 +1115,7 @@ impl Desk {
     pub(crate) fn swap_drafts(&mut self, from: Option<u64>, to: u64) {
         let c = &mut self.composer;
         swap_draft(&mut c.draft, &mut c.drafts, from, to);
+        c.dismissed_offers = None;
         c.noting = None;
         c.previewing_chip = None;
         c.viewing_attached = None;
@@ -1225,7 +1260,7 @@ impl Desk {
             format!("{typed} {token} ")
         };
         self.put_line(&line, window, cx);
-        self.composer.mentions.push(Mention {
+        self.composer.draft.mentions.push(Mention {
             token,
             what,
             text: None,
@@ -1284,8 +1319,23 @@ impl Desk {
                 listed.is_some_and(|l| l.iter().any(|x| x == f))
             }
         };
-        let mentions = std::mem::take(&mut self.composer.mentions);
-        for m in mentions.iter().filter(|m| text.contains(&m.token)) {
+        let mut mentions = Vec::new();
+        let mut take_matching = |pool: &mut Vec<Mention>| {
+            pool.retain(|m| {
+                if text.contains(&m.token) {
+                    mentions.push(m.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+        };
+        if self.current == Some(key) {
+            take_matching(&mut self.composer.draft.mentions);
+        } else if let Some(d) = self.composer.drafts.get_mut(&key) {
+            take_matching(&mut d.mentions);
+        }
+        for m in &mentions {
             match &m.what {
                 Offer::File(f) => blocks.extend(link(&folder, f)),
                 Offer::Session { key, title } => {

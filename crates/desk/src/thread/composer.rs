@@ -448,7 +448,7 @@ impl Desk {
         if self.settings.rich_composer
             && self.settings.composer_context == crate::settings::ComposerContext::Chips
         {
-            for (n, m) in self.composer.mentions.iter().enumerate() {
+            for (n, m) in self.composer.draft.mentions.iter().enumerate() {
                 if !typed.contains(&m.token) {
                     continue;
                 }
@@ -489,8 +489,8 @@ impl Desk {
                                     .trim_start()
                                     .to_owned();
                                 this.put_line(&cleaned, window, cx);
-                                if n < this.composer.mentions.len() {
-                                    this.composer.mentions.remove(n);
+                                if n < this.composer.draft.mentions.len() {
+                                    this.composer.draft.mentions.remove(n);
                                 }
                                 cx.notify();
                             });
@@ -562,6 +562,10 @@ impl Desk {
             .capture_action(cx.listener(|this, _: &Escape, window, cx| {
                 if this.current_dictation().is_some() {
                     this.cancel_dictation(window, cx);
+                    cx.stop_propagation();
+                } else if this.active_offers(cx).is_some() {
+                    this.composer.dismissed_offers = Some(this.offer_line(cx));
+                    cx.notify();
                     cx.stop_propagation();
                 } else if this
                     .composer
@@ -1366,8 +1370,8 @@ impl Desk {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         use crate::desk::mention::Offer;
-        let typed = self.composer.input.read(cx).value().trim_end().to_owned();
-        let (_, list) = self.offers(&typed).filter(|(_, o)| !o.is_empty())?;
+        let typed = self.offer_line(cx);
+        let (_, list) = self.active_offers(cx)?;
         let chosen = self.composer.offer.min(list.len() - 1);
 
         if typed.starts_with('/') {
@@ -1908,8 +1912,10 @@ impl Desk {
             .map(|(n, text)| QueuedRun::new(text.clone()).editing(edited == Some(n)))
             .collect();
         let snapshot = s.meta.queued.clone();
+        let edit_snapshot = snapshot.clone();
         let key = s.key;
-        let (earlier, now, save_desk, cancel_desk, remove) = (
+        let (earlier, now, edit_desk, save_desk, cancel_desk, remove) = (
+            cx.entity(),
             cx.entity(),
             cx.entity(),
             cx.entity(),
@@ -1917,7 +1923,7 @@ impl Desk {
             cx.entity(),
         );
         Some(
-            QueuedRunsControl::new("composer-later", items)
+            QueuedRunsControl::new(SharedString::from(format!("composer-later-{key}")), items)
                 .icon(CarbonIcon::Time)
                 .title(head)
                 .collapsible(false)
@@ -1940,6 +1946,14 @@ impl Desk {
                     earlier.update(cx, |this, cx| this.queue_earlier(n, cx));
                 })
                 .on_send_now(move |n, _, cx| now.update(cx, |this, cx| this.steer(n, cx)))
+                .on_edit(move |n, _, cx| {
+                    if let Some(was) = edit_snapshot.get(n).cloned() {
+                        edit_desk.update(cx, |this, cx| {
+                            this.composer.editing_queued = Some((key, was));
+                            cx.notify();
+                        });
+                    }
+                })
                 .on_save_edit(move |n, val, _, cx| {
                     if let Some(was) = snapshot.get(n).cloned() {
                         save_desk.update(cx, |this, cx| {

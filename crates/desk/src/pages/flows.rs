@@ -1101,8 +1101,54 @@ impl Desk {
             }
 
             // Waiting `Ask` step choices.
-            if is_asking && let Some(Step::Ask { title, choices, .. }) = step_def {
+            if is_asking
+                && let Some(Step::Ask {
+                    title,
+                    choices,
+                    stop,
+                    ..
+                }) = step_def
+            {
                 let rid = run.id;
+                let mut btns = div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.))
+                    .children(choices.iter().enumerate().map(|(ci, choice)| {
+                        let c = choice.clone();
+                        let desk_ans = cx.entity();
+                        Button::new(
+                            SharedString::from(format!("wf-ans-{rid}-{ci}")),
+                            choice.clone(),
+                        )
+                        .variant(if ci == 0 {
+                            ButtonVariant::Default
+                        } else {
+                            ButtonVariant::Tertiary
+                        })
+                        .size(ButtonSize::Sm)
+                        .disabled(offline)
+                        .on_click(move |_, _, cx| {
+                            let chosen_ans = c.clone();
+                            desk_ans.update(cx, |this, _| {
+                                this.answer_flow(rid, chosen_ans);
+                            });
+                        })
+                    }));
+                if !stop.is_empty() {
+                    let stop_label = stop.join(" / ");
+                    btns = btns.child(
+                        div()
+                            .ml(px(4.))
+                            .type_style(TypeStyle::Label01)
+                            .text_color(theme::role(ColorRole::TextHelper))
+                            .child(crate::tr_with(
+                                "%{choice} stops the run.",
+                                &[("choice", &stop_label)],
+                            )),
+                    );
+                }
                 body = body
                     .child(
                         div()
@@ -1110,41 +1156,7 @@ impl Desk {
                             .text_color(theme::role(ColorRole::TextPrimary))
                             .child(run.fill(title)),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(8.))
-                            .children(choices.iter().enumerate().map(|(ci, choice)| {
-                                let c = choice.clone();
-                                let desk_ans = cx.entity();
-                                Button::new(
-                                    SharedString::from(format!("wf-ans-{rid}-{ci}")),
-                                    choice.clone(),
-                                )
-                                .variant(if ci == 0 {
-                                    ButtonVariant::Default
-                                } else {
-                                    ButtonVariant::Tertiary
-                                })
-                                .size(ButtonSize::Sm)
-                                .disabled(offline)
-                                .on_click(move |_, _, cx| {
-                                    let chosen_ans = c.clone();
-                                    desk_ans.update(cx, |this, _| {
-                                        this.answer_flow(rid, chosen_ans);
-                                    });
-                                })
-                            }))
-                            .child(
-                                div()
-                                    .ml(px(4.))
-                                    .type_style(TypeStyle::Label01)
-                                    .text_color(theme::role(ColorRole::TextHelper))
-                                    .child(crate::tr("Hold stops the run.")),
-                            ),
-                    );
+                    .child(btns);
             }
 
             items.push(

@@ -439,6 +439,7 @@ impl Desk {
                 .filter(yours)
                 .filter(self.forge_label_filter(cx)),
             Kind::Issue => toolbar
+                .filter(self.forge_repository_filter(cx))
                 .filter(yours)
                 .when(can_bind_linear, |t| t.filter(self.forge_tracker_filter(cx))),
         };
@@ -848,10 +849,24 @@ impl Desk {
         Self::row_menu(r, item, place, row, desk)
     }
 
+    /// Whether `s` belongs to the forge repository `place`.
+    pub(crate) fn session_matches_forge(&self, s: &crate::session::Session, place: &Place) -> bool {
+        if s.host != place.host {
+            return false;
+        }
+        if let Some(sp) = self.session_forge_place(s) {
+            return &sp == place;
+        }
+        !s.meta.project.as_os_str().is_empty()
+            && s.git.repo.is_none()
+            && s.git.repos.is_empty()
+            && (s.meta.folder == place.folder || s.meta.project == place.folder)
+    }
+
     /// The sessions about the issue `n` of `place`, the latest first.
     pub(crate) fn issue_threads(&self, place: &Place, n: u64) -> Vec<&crate::session::Session> {
         let mut found: Vec<_> = (self.sessions.all.iter())
-            .filter(|s| s.host == place.host && place.folder.starts_with(&s.meta.project))
+            .filter(|s| self.session_matches_forge(s, place))
             .filter(|s| (s.meta.links.iter()).any(|l| l.kind == Kind::Issue && l.number == n))
             .collect();
         found.sort_by_key(|s| std::cmp::Reverse(s.meta.updated));

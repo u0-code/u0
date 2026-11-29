@@ -265,7 +265,7 @@ impl Shared {
                                 if !m.flags.archived {
                                     return None;
                                 }
-                                let days = own.tidy_after?;
+                                let days = own.tidy_after.unwrap_or(0);
                                 let left = now.duration_since(m.updated).unwrap_or_default();
                                 (left.as_secs() >= u64::from(days) * 86_400).then_some((
                                     wt,

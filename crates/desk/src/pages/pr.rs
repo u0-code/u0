@@ -552,11 +552,10 @@ impl Desk {
                     cx,
                 );
             };
-        if self.session().is_some_and(|s| {
-            !self.session_shut(s)
-                && s.host == place.host
-                && (s.meta.folder == place.folder || s.meta.project == place.folder)
-        }) {
+        if self
+            .session()
+            .is_some_and(|s| !self.session_shut(s) && self.session_matches_forge(s, &place))
+        {
             self.page = crate::desk::Page::Thread;
             append_quote(self, &said, window, cx);
             cx.notify();
@@ -567,12 +566,14 @@ impl Desk {
             .all
             .iter()
             .filter(|s| {
-                s.host == place.host
-                    && self.listed_now(s)
-                    && !self.session_shut(s)
-                    && (s.meta.folder == place.folder || s.meta.project == place.folder)
+                self.listed_now(s) && !self.session_shut(s) && self.session_matches_forge(s, &place)
             })
-            .max_by_key(|s| (s.meta.folder == place.folder, crate::desk::lists::used(s)))
+            .max_by_key(|s| {
+                (
+                    s.git_dir().as_ref() == Some(&place.folder) || s.meta.folder == place.folder,
+                    crate::desk::lists::used(s),
+                )
+            })
             .map(|s| s.key)
         {
             self.page = crate::desk::Page::Thread;

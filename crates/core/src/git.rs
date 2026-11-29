@@ -402,9 +402,10 @@ pub fn worktree(
     prefix: &str,
     from: &str,
     sparse: Option<&str>,
+    excluded: &[PathBuf],
 ) -> Result<Worktree, String> {
     let Some(repo) = root(dir) else {
-        return spanning(dir, about, under, prefix);
+        return spanning(dir, about, under, prefix, excluded);
     };
     let name = repo
         .file_name()
@@ -476,10 +477,27 @@ fn has_branch(repo: &Path, branch: &str) -> bool {
 /// about `about`, as t3code makes one: in one folder `under/<folder>/<slug>`
 /// laid out as `dir` is, each on the new branch `<prefix><slug>` from its
 /// remote's default branch; the rest of `dir` linked there, not copied.
-fn spanning(dir: &Path, about: &str, under: &Path, prefix: &str) -> Result<Worktree, String> {
-    let held = repos(dir);
-    if held.is_empty() {
+fn spanning(
+    dir: &Path,
+    about: &str,
+    under: &Path,
+    prefix: &str,
+    excluded: &[PathBuf],
+) -> Result<Worktree, String> {
+    let all = repos(dir);
+    if all.is_empty() {
         return Err("the folder is not in a git repository, nor holds one".into());
+    }
+    let held: Vec<PathBuf> = all
+        .into_iter()
+        .filter(|r| {
+            !excluded
+                .iter()
+                .any(|x| x == r || r.strip_prefix(dir).is_ok_and(|rel| rel == x))
+        })
+        .collect();
+    if held.is_empty() {
+        return Err("every repository in this folder is excluded from worktrees".into());
     }
     let name = dir
         .file_name()
@@ -523,24 +541,29 @@ fn lay_out(wt: &Worktree, new: bool) -> Result<(), String> {
             git(&each.repo, &["worktree", "add", &at, &each.branch], None)?;
         }
     }
-    link(&wt.repo, &wt.path, &wt.repos)
+    let all_repos = repos(&wt.repo);
+    link(&wt.repo, &wt.path, &all_repos)
 }
 
 /// Link each thing in `from` from the same place in `to`, but the
-/// repositories of `repos` (checked out there) and the folders holding
-/// them, whose things are linked in turn.
-fn link(from: &Path, to: &Path, repos: &[Worktree]) -> Result<(), String> {
+/// repositories of `all_repos` (included ones checked out via `wt.repos`,
+/// excluded ones omitted) and the folders holding them, whose things are
+/// linked in turn.
+fn link(from: &Path, to: &Path, all_repos: &[PathBuf]) -> Result<(), String> {
     std::fs::create_dir_all(to).map_err(|e| e.to_string())?;
     for entry in std::fs::read_dir(from)
         .map_err(|e| e.to_string())?
         .flatten()
     {
         let (theirs, ours) = (entry.path(), to.join(entry.file_name()));
-        if repos.iter().any(|r| r.repo == theirs) {
+        if all_repos.iter().any(|r| r == &theirs) {
             continue;
         }
-        if repos.iter().any(|r| r.repo.starts_with(&theirs)) {
-            link(&theirs, &ours, repos)?;
+        if all_repos.iter().any(|r| r.starts_with(&theirs)) {
+            link(&theirs, &ours, all_repos)?;
+            if std::fs::read_dir(&ours).is_ok_and(|mut d| d.next().is_none()) {
+                let _ = std::fs::remove_dir(&ours);
+            }
         } else if ours.symlink_metadata().is_err() {
             std::os::unix::fs::symlink(&theirs, &ours).map_err(|e| e.to_string())?;
         }
@@ -568,19 +591,53 @@ pub fn show(dir: &Path, rev: &str, path: &str) -> Result<String, String> {
 /// Check out the submodules of the worktree `wt` (of each, for a folder of
 /// repositories) as `how` says. What cannot be fetched is said, the
 /// worktree kept.
-pub fn submodules(wt: &Worktree, how: crate::settings::Submodules) {
+pub fn submodules(wt: &Worktree, how: crate::settings::Submodules, excluded: &[PathBuf]) {
     use crate::settings::Submodules;
     if !wt.repos.is_empty() {
-        return wt.repos.iter().for_each(|w| submodules(w, how));
+        return wt.repos.iter().for_each(|w| submodules(w, how, excluded));
     }
     let dir = &wt.path;
-    let args: &[&str] = match how {
+    let mut args: Vec<&str> = match how {
         _ if !dir.join(".gitmodules").is_file() => return,
         Submodules::Skip => return,
-        Submodules::Top => &["submodule", "update", "--init"],
-        Submodules::Recursive => &["submodule", "update", "--init", "--recursive"],
+        Submodules::Top => vec!["submodule", "update", "--init"],
+        Submodules::Recursive => vec!["submodule", "update", "--init", "--recursive"],
     };
-    if let Err(e) = git(dir, args, None) {
+    let included: Vec<String>;
+    if !excluded.is_empty()
+        && let Ok(out) = git(
+            dir,
+            &[
+                "config",
+                "-f",
+                ".gitmodules",
+                "--get-regexp",
+                r"^submodule\..*\.path$",
+            ],
+            None,
+        )
+    {
+        let paths: Vec<String> = out
+            .lines()
+            .filter_map(|l| l.split_once(' ').map(|(_, p)| p.trim().to_owned()))
+            .collect();
+        if !paths.is_empty() {
+            included = paths
+                .into_iter()
+                .filter(|p| {
+                    let rel = Path::new(p);
+                    let abs = wt.repo.join(rel);
+                    !excluded.iter().any(|x| x == rel || x == &abs)
+                })
+                .collect();
+            if included.is_empty() {
+                return;
+            }
+            args.push("--");
+            args.extend(included.iter().map(String::as_str));
+        }
+    }
+    if let Err(e) = git(dir, &args, None) {
         tracing::warn!(
             "the submodules of {} were not checked out: {e}",
             dir.display()
@@ -2027,7 +2084,7 @@ mod tests {
             std::fs::rename(made, shop.join(place)).unwrap();
         }
         std::fs::write(shop.join("README.md"), "the shop\n").unwrap();
-        let wt = worktree(&shop, "Fix checkout", &under, "u0/", "HEAD", None).unwrap();
+        let wt = worktree(&shop, "Fix checkout", &under, "u0/", "HEAD", None, &[]).unwrap();
         assert_eq!(
             (wt.path.clone(), wt.branch.as_str()),
             (under.join("shop/fix-checkout"), "u0/fix-checkout")
@@ -2354,8 +2411,8 @@ mod tests {
     fn a_worktree_gets_a_branch_of_its_own_and_a_second_one_a_number() {
         let dir = repo("worktree");
         let home = dir.join(".home");
-        let a = worktree(&dir, "Retry S3 uploads!", &home, "u0/", "HEAD", None).unwrap();
-        let b = worktree(&dir, "Retry S3 uploads!", &home, "u0/", "HEAD", None).unwrap();
+        let a = worktree(&dir, "Retry S3 uploads!", &home, "u0/", "HEAD", None, &[]).unwrap();
+        let b = worktree(&dir, "Retry S3 uploads!", &home, "u0/", "HEAD", None, &[]).unwrap();
         assert_eq!(a.branch, "u0/retry-s3-uploads");
         assert_eq!(b.branch, "u0/retry-s3-uploads-2");
         assert!(a.path.join("a.txt").is_file());
@@ -2391,7 +2448,7 @@ mod tests {
         assert_eq!(base(&dir, WorktreeBase::OriginDefault), "origin/main");
         std::fs::write(dir.join(".env"), "KEY=1\n").unwrap();
         let home = dir.join(".home");
-        let wt = worktree(&dir, "From main", &home, "u0/", "main", None).unwrap();
+        let wt = worktree(&dir, "From main", &home, "u0/", "main", None, &[]).unwrap();
         assert!(!wt.path.join("b.txt").exists());
         let outside = dir.with_extension("outside");
         std::fs::write(&outside, "SECRET=1\n").unwrap();
@@ -2424,6 +2481,7 @@ mod tests {
             "g/",
             "HEAD",
             Some("/*\n# not docs\n!/docs/\n"),
+            &[],
         )
         .unwrap();
         assert!(wt.path.join("a.txt").is_file());

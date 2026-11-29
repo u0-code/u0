@@ -130,9 +130,11 @@ pub fn look(key: u64, folder: PathBuf) -> Event {
         repo: root.is_some(),
         repos,
         summaries,
-        scripts: root
-            .map(|r| scripts::config(&r).scripts)
-            .unwrap_or_default(),
+        scripts: if missing {
+            Vec::new()
+        } else {
+            scripts::config(root.as_deref().unwrap_or(&folder)).scripts
+        },
         folder,
     }
 }
@@ -176,9 +178,11 @@ pub fn read_project(folder: PathBuf) -> Event {
                 git::repos(&folder)
             },
             icon: (!missing).then(|| icon_of(&folder)).flatten(),
-            scripts: root
-                .map(|r| scripts::config(&r).scripts)
-                .unwrap_or_default(),
+            scripts: if missing {
+                Vec::new()
+            } else {
+                scripts::config(root.as_deref().unwrap_or(&folder)).scripts
+            },
         },
         folder,
     }
@@ -246,6 +250,10 @@ pub fn new_worktree(
     let settings = Settings::load(home).0;
     let under = settings.worktree_folders(home).remove(0);
     let own = settings.of(dir);
+    let excluded: &[PathBuf] = settings
+        .prefs
+        .get(dir)
+        .map_or(&[], |p| p.excluded_submodules.as_slice());
     let wt = match from {
         Some(Begin::Pr(number, _)) => git::pr_worktree(dir, number, &under),
         from => {
@@ -267,11 +275,12 @@ pub fn new_worktree(
                     &effective_prefix,
                     &from,
                     patterns.as_deref(),
+                    excluded,
                 )
             })
         }
     }?;
-    git::submodules(&wt, own.submodules);
+    git::submodules(&wt, own.submodules, excluded);
     git::copy_untracked_with(&wt, &own.copy_untracked, own.fast_worktree);
     Ok(wt)
 }

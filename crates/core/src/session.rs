@@ -849,6 +849,24 @@ impl Session {
         self.git.repos = repos;
     }
 
+    /// Keep `self.branch` aligned with `self.git_dir()` in a folder of
+    /// repositories (`!self.repo`), falling back to `self.meta.worktree`'s
+    /// branch until `summaries` arrive.
+    pub fn sync_branch(&mut self) {
+        if self.repo {
+            return;
+        }
+        if let Some(dir) = self.git_dir()
+            && let Some(found) = self.git.summaries.iter().find(|r| r.path == dir)
+        {
+            self.branch.clone_from(&found.branch);
+        } else if self.branch.is_none()
+            && let Some(wt) = &self.meta.worktree
+        {
+            self.branch = Some(wt.branch.clone());
+        }
+    }
+
     /// Where git is asked about it: its folder, in a repository; else the
     /// repository chosen of those its folder holds.
     pub fn git_dir(&self) -> Option<std::path::PathBuf> {
@@ -934,11 +952,30 @@ impl Session {
             return;
         }
         let refs_dir = self.checkpoint_refs_dir();
-        let read_ref = |name: &str| -> Option<String> {
-            let path = refs_dir.as_ref()?.join(name);
+        let sub_refs = if refs_dir.is_none() {
+            self.subrepo_checkpoint_refs_dirs()
+        } else {
+            Vec::new()
+        };
+        let read_sha = |path: &std::path::Path| -> Option<String> {
             let sha = std::fs::read_to_string(path).ok()?;
             let sha = sha.trim();
             (!sha.is_empty() && sha.bytes().all(|b| b.is_ascii_hexdigit())).then(|| sha.to_owned())
+        };
+        let read_ref = |name: &str| -> Option<String> {
+            if let Some(dir) = &refs_dir {
+                return read_sha(&dir.join(name));
+            }
+            if sub_refs.is_empty() {
+                return None;
+            }
+            let lines: Vec<String> = sub_refs
+                .iter()
+                .filter_map(|(place, dir)| {
+                    read_sha(&dir.join(name)).map(|sha| format!("{sha} {place}"))
+                })
+                .collect();
+            (!lines.is_empty()).then(|| lines.join("\n"))
         };
         let folder = self.meta.folder.clone();
         for (turn_idx, &start) in you_indices.iter().enumerate() {
@@ -1004,6 +1041,46 @@ impl Session {
             .worktree
             .as_ref()
             .map_or_else(|| self.meta.folder.join(".git"), |w| w.repo.join(".git"));
+        self.checkpoint_refs_dir_in(&common_git)
+    }
+
+    fn subrepo_checkpoint_refs_dirs(&self) -> Vec<(String, PathBuf)> {
+        if self.host != crate::servers::Host::HERE || self.meta.folder.as_os_str().is_empty() {
+            return Vec::new();
+        }
+        if let Some(w) = &self.meta.worktree
+            && !w.repos.is_empty()
+        {
+            return w
+                .repos
+                .iter()
+                .filter_map(|sub| {
+                    let place = sub
+                        .path
+                        .strip_prefix(&w.path)
+                        .unwrap_or(&sub.path)
+                        .display()
+                        .to_string();
+                    self.checkpoint_refs_dir_in(&sub.repo.join(".git"))
+                        .map(|d| (place, d))
+                })
+                .collect();
+        }
+        git::repos(&self.meta.folder)
+            .into_iter()
+            .filter_map(|r| {
+                let place = r
+                    .strip_prefix(&self.meta.folder)
+                    .unwrap_or(&r)
+                    .display()
+                    .to_string();
+                self.checkpoint_refs_dir_in(&r.join(".git"))
+                    .map(|d| (place, d))
+            })
+            .collect()
+    }
+
+    fn checkpoint_refs_dir_in(&self, common_git: &std::path::Path) -> Option<PathBuf> {
         let refs_root = common_git.join("refs/u0/checkpoints");
         let exact = refs_root.join(self.uid());
         if exact.is_dir() {

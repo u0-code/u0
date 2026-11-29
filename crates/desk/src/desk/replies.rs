@@ -478,7 +478,12 @@ impl Desk {
                 self.menu_changed += 1;
             }
             Event::PrText { number, text } => {
-                for m in &mut self.composer.mentions {
+                for m in self.composer.draft.mentions.iter_mut().chain(
+                    self.composer
+                        .drafts
+                        .values_mut()
+                        .flat_map(|d| &mut d.mentions),
+                ) {
                     if matches!(m.what, crate::desk::mention::Offer::Pr { number: n, .. } if n == number)
                     {
                         m.text.clone_from(&text);
