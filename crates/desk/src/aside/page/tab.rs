@@ -297,7 +297,7 @@ impl Desk {
             // The page as WebKit draws it, beside what you write: only
             // while one is shown.
             MenuItem::item(crate::tr("Add a screenshot to the chat"))
-                .disabled(unshown)
+                .disabled(unshown || self.sessions.at(key).is_none_or(|s| self.session_shut(s)))
                 .on_select({
                     let desk = desk.clone();
                     move |_, cx| desk.update(cx, |d, cx| d.shoot_page(key, cx))

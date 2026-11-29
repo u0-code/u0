@@ -239,10 +239,11 @@ impl Desk {
         session.meta.flags.settled = None;
         session.meta.flags.snoozed = None;
         session.said(&text);
-        let (host, agent, folder, id) = (
+        let (host, agent, folder, project, id) = (
             session.host,
             session.meta.agent.clone(),
             session.meta.folder.clone(),
+            session.meta.project.clone(),
             session.meta.id.clone(),
         );
         if id.is_some() {
@@ -255,7 +256,7 @@ impl Desk {
             session.pending = Some(text.clone());
             let worktree = session.needs_worktree();
             if !self.setting_locked_on(host, &["folders"]) {
-                self.settings_on_mut(host).used(&folder);
+                self.settings_on_mut(host).used(&project);
                 self.save_settings_on(host);
             }
             if worktree {
@@ -399,7 +400,7 @@ impl Desk {
                 if let Some(slot) = self.slot_mut(host, agent) {
                     slot.stage = Stage::Ready;
                 }
-                self.start_for(host, agent);
+                let _ = self.start_for(host, agent);
             }
         }
     }

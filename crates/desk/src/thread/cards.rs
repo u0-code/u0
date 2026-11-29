@@ -108,7 +108,7 @@ impl Desk {
                     this.reveal_in_diff(std::path::Path::new(path.as_ref()), cx);
                 });
             });
-        if idle && !self.is_read_only_host(s.host) {
+        if idle && !self.session_shut(s) {
             let desk = cx.entity();
             card = card.on_undo(move |window, cx| {
                 desk.update(cx, |this, cx| this.ask_undo_in(key, turn, window, cx));
@@ -176,7 +176,7 @@ impl Desk {
             head = head.on_copy(move |_, cx| {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone()));
             });
-            if !self.is_read_only_host(s.host) {
+            if !self.session_shut(s) {
                 let quoted = text;
                 let desk_reply = cx.entity();
                 head = head.on_reply(move |window, cx| {
@@ -251,16 +251,21 @@ impl Desk {
             || s.parent.is_some()
     }
 
-    /// Whether the window currently mounts an editable composer (`Page::Thread`,
-    /// not `whole`, with a non-shut session or unbegun start screen).
-    pub(crate) fn has_writable_composer(&self) -> bool {
+    /// Whether `Page::Thread` is open on a non-shut session or unbegun start
+    /// screen (even when a right-column pane is temporarily widened `whole`).
+    pub(crate) fn can_write_in_thread(&self) -> bool {
         self.page == crate::desk::Page::Thread
-            && !(self.panes.whole && self.session().is_some())
             && self
                 .session()
                 .cloned()
                 .or_else(|| self.unbegun())
                 .is_some_and(|s| !self.session_shut(&s))
+    }
+
+    /// Whether the window currently mounts an editable composer (`Page::Thread`,
+    /// not `whole`, with a non-shut session or unbegun start screen).
+    pub(crate) fn has_writable_composer(&self) -> bool {
+        !(self.panes.whole && self.session().is_some()) && self.can_write_in_thread()
     }
 
     pub(super) fn ended(

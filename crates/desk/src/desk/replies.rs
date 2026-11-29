@@ -141,7 +141,9 @@ impl Desk {
                 self.composer.reading = self.composer.reading.saturating_sub(1);
                 let snap_text = self.pending_snapshot_text.take();
                 let snap_flash = std::mem::take(&mut self.pending_snapshot_flash);
-                if let Some(attached) = attached {
+                if self.can_write_in_thread()
+                    && let Some(attached) = attached
+                {
                     self.add_attached(attached, cx);
                     if let Some(text) = snap_text {
                         self.add_attached(
@@ -367,7 +369,36 @@ impl Desk {
             m.tasks = None;
         }
         self.kept.retain(|(h, ..), _| *h != host);
-        self.waiting.retain(|(h, ..)| *h != host);
+        let (dropped_wait, keep_wait): (Vec<_>, Vec<_>) = std::mem::take(&mut self.waiting)
+            .into_iter()
+            .partition(|(h, ..)| *h == host);
+        self.waiting = keep_wait;
+        for (_, agent, w) in dropped_wait {
+            match w {
+                super::lists::Waiting::Write(key, ask) => self.abort_writer(key, ask, None),
+                super::lists::Waiting::Delete(key) => {
+                    if let Some(id) = self
+                        .sessions
+                        .at(key)
+                        .and_then(|s| s.meta.id.as_ref())
+                        .map(|i| i.0.to_string())
+                        && let Some(m) = self.machine_mut(host)
+                    {
+                        m.gone.push((agent, id));
+                    }
+                    self.sessions.all.retain(|s| s.key != key);
+                    self.clean_split(key);
+                }
+                super::lists::Waiting::Branch(key, _) => {
+                    if self.rewinding == Some(key) {
+                        self.rewinding = None;
+                    }
+                    if self.asking_beside == Some(key) {
+                        self.asking_beside = None;
+                    }
+                }
+            }
+        }
         self.held.retain(|p, _| p.host != host);
         self.files.retain(|p, _| p.host != host);
         if self
@@ -1052,22 +1083,31 @@ impl Desk {
     ) {
         match result {
             Ok((pid, init)) => {
-                if let Some(slot) = self.slot_mut(host, agent) {
+                let still_enabled = if let Some(slot) = self.slot_mut(host, agent) {
                     slot.known = Some(init);
                     slot.stage = Stage::Running { pid };
                     slot.used = std::time::Instant::now();
-                } else if !self.is_read_only_host(host) {
-                    // Switched off while it started.
-                    self.call(
-                        host,
-                        Call::Stop {
-                            agent: agent.to_owned(),
-                        },
-                    );
-                }
+                    true
+                } else {
+                    if !self.is_read_only_host(host) {
+                        // Switched off while it started.
+                        self.call(
+                            host,
+                            Call::Stop {
+                                agent: agent.to_owned(),
+                            },
+                        );
+                    }
+                    false
+                };
                 if !self.is_read_only_host(host) {
-                    for key in self.sessions.started(host, agent, None) {
-                        self.open_when_running(host, agent, key);
+                    if still_enabled {
+                        for key in self.sessions.started(host, agent, None) {
+                            self.open_when_running(host, agent, key);
+                        }
+                    } else {
+                        let off = crate::tr("No agent is on to write it");
+                        self.sessions.started(host, agent, Some(&off));
                     }
                     // What waited for it to start, now.
                     let (now, wait): (Vec<_>, Vec<_>) = std::mem::take(&mut self.waiting)
@@ -1075,7 +1115,54 @@ impl Desk {
                         .partition(|(h, a, _)| *h == host && a == agent);
                     self.waiting = wait;
                     for (.., w) in now {
-                        self.do_waiting(w);
+                        if still_enabled {
+                            self.do_waiting(w);
+                        } else {
+                            match w {
+                                super::lists::Waiting::Write(key, ask) => {
+                                    self.written(
+                                        key,
+                                        ask,
+                                        Err(crate::tr("No agent is on to write it").into()),
+                                        window,
+                                        cx,
+                                    );
+                                }
+                                super::lists::Waiting::Delete(key) => {
+                                    if let Some(id) = self
+                                        .sessions
+                                        .at(key)
+                                        .and_then(|s| s.meta.id.as_ref())
+                                        .map(|i| i.0.to_string())
+                                        && let Some(m) = self.machine_mut(host)
+                                    {
+                                        m.gone.push((agent.to_owned(), id));
+                                    }
+                                    self.forget_session(key, true, cx);
+                                }
+                                super::lists::Waiting::Branch(key, _) => {
+                                    if self.rewinding == Some(key) {
+                                        self.rewinding = None;
+                                    }
+                                    if self.asking_beside == Some(key) {
+                                        self.asking_beside = None;
+                                    }
+                                    let title = self
+                                        .sessions
+                                        .at(key)
+                                        .map(|s| crate::ui::fit(&s.meta.title, 40))
+                                        .unwrap_or_default();
+                                    self.trouble(
+                                        crate::tr_with(
+                                            "Couldn't branch off “%{title}”",
+                                            &[("title", &title)],
+                                        ),
+                                        None,
+                                        None,
+                                    );
+                                }
+                            }
+                        }
                     }
                 }
                 if !self.list_sessions(host, agent) {
@@ -1113,6 +1200,9 @@ impl Desk {
                         super::lists::Waiting::Branch(key, _) => {
                             if self.rewinding == Some(key) {
                                 self.rewinding = None;
+                            }
+                            if self.asking_beside == Some(key) {
+                                self.asking_beside = None;
                             }
                             let title = self
                                 .sessions

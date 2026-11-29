@@ -709,7 +709,7 @@ impl Desk {
     /// Open the find bar over the thread, or close it (⌘F).
     pub fn toggle_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.find.open = !self.find.open;
-        if !self.find.open {
+        if !self.find.open && self.has_writable_composer() {
             window.focus(
                 &gpui::Focusable::focus_handle(self.composer.input.read(cx), cx),
                 cx,

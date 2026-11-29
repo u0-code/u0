@@ -548,8 +548,7 @@ impl Desk {
                 );
             };
         if self.session().is_some_and(|s| {
-            !s.meta.flags.archived
-                && !self.worktree_removed(s)
+            !self.session_shut(s)
                 && s.host == place.host
                 && (s.meta.folder == place.folder || s.meta.project == place.folder)
         }) {
@@ -565,7 +564,7 @@ impl Desk {
             .filter(|s| {
                 s.host == place.host
                     && self.listed_now(s)
-                    && !self.worktree_removed(s)
+                    && !self.session_shut(s)
                     && (s.meta.folder == place.folder || s.meta.project == place.folder)
             })
             .max_by_key(|s| (s.meta.folder == place.folder, crate::desk::lists::used(s)))

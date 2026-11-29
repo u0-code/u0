@@ -477,6 +477,7 @@ impl Desk {
             [key] => self
                 .sessions
                 .at(*key)
+                .filter(|s| !self.worktree_removed(s))
                 .and_then(|s| s.meta.worktree.as_ref())
                 .is_some_and(|wt| {
                     self.sessions
@@ -587,10 +588,13 @@ impl Desk {
                 session: id,
             };
             self.call(host, call);
+        } else if self.start_for(host, &agent) {
+            self.waiting.push((host, agent, Waiting::Delete(key)));
         } else {
-            self.waiting
-                .push((host, agent.clone(), Waiting::Delete(key)));
-            self.start_for(host, &agent);
+            if let Some(m) = self.machine_mut(host) {
+                m.gone.push((agent, id.0.to_string()));
+            }
+            self.forget_session(key, true, cx);
         }
     }
 
@@ -803,6 +807,13 @@ impl Desk {
         let Some(origin) = self.origin_of(s) else {
             return;
         };
+        if self
+            .sessions
+            .at(origin)
+            .is_none_or(|o| self.session_shut(o))
+        {
+            return;
+        }
         let title = s.meta.title.clone();
         let token = mention::token_of(&title);
         self.show(origin, window, cx);
@@ -853,6 +864,9 @@ impl Desk {
             return;
         };
         let Some((to, at)) = s.beside else { return };
+        if self.sessions.at(to).is_none_or(|o| self.session_shut(o)) {
+            return;
+        }
         let answer = s
             .items
             .iter()
@@ -951,10 +965,25 @@ impl Desk {
         };
         if self.slot(host, &agent).is_some_and(hub::Slot::running) {
             self.do_waiting(Waiting::Branch(key, upto));
+        } else if self.start_for(host, &agent) {
+            self.waiting.push((host, agent, Waiting::Branch(key, upto)));
         } else {
-            self.waiting
-                .push((host, agent.clone(), Waiting::Branch(key, upto)));
-            self.start_for(host, &agent);
+            if self.rewinding == Some(key) {
+                self.rewinding = None;
+            }
+            if self.asking_beside == Some(key) {
+                self.asking_beside = None;
+            }
+            let title = self
+                .sessions
+                .at(key)
+                .map(|s| crate::ui::fit(&s.meta.title, 40))
+                .unwrap_or_default();
+            self.trouble(
+                crate::tr_with("Couldn't branch off “%{title}”", &[("title", &title)]),
+                None,
+                None,
+            );
         }
         cx.notify();
     }

@@ -96,11 +96,12 @@ impl Desk {
             ));
         }
         let working = matches!(s.state, State::Working | State::Opening);
+        let shut = self.session_shut(s);
         let asks = cx.entity();
         let line = ComposerCompact::new(SharedString::from(format!("side-line-{key}")), agent)
             .stacked(true)
             .lead(ui::mark(faces, &self.mark_of(&s.meta.agent), 16.))
-            .disabled(working)
+            .disabled(working || shut)
             .texts(ComposerCompactTexts {
                 placeholder: crate::tr_with(
                     "Ask %{name} on the side…",

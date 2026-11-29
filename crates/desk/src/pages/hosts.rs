@@ -123,8 +123,7 @@ impl Desk {
                     .texts(texts)
                     .on_open(move |_, cx| {
                         let url = format!("https://{}", forge_domain(host));
-                        let _ = &d_open;
-                        cx.open_url(&url);
+                        d_open.update(cx, |this, cx| this.browse(&url, cx));
                     });
             if !offline {
                 row = row.on_replace(move |_, cx| {
@@ -217,7 +216,7 @@ impl Desk {
             .forges
             .iter()
             .any(|s| s.host == Host::GitHub && (s.token || s.cli.is_some()));
-        let (d_lin_replace, d_lin_forget) = (cx.entity(), cx.entity());
+        let (d_lin_replace, d_lin_forget, d_lin_open) = (cx.entity(), cx.entity(), cx.entity());
         let linear_texts = AccountRowTexts {
             state: Rc::new(|t| {
                 crate::tr(match t {
@@ -257,7 +256,10 @@ impl Desk {
                 "Replace token"
             } else {
                 "Add token"
-            }));
+            }))
+            .on_open(move |_, cx| {
+                d_lin_open.update(cx, |this, cx| this.browse("https://linear.app", cx));
+            });
         if !offline {
             linear_row = linear_row.on_replace(move |_, cx| {
                 d_lin_replace.update(cx, |this, cx| {

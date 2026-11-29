@@ -59,6 +59,7 @@ actions!(
         CopyId,
         Settle,
         Pin,
+        Archive,
         TakeBack,
         OpenFolder,
         Dictate,
@@ -106,7 +107,7 @@ actions!(
 /// Each action a binding of yours can name: its name, what it does, and
 /// the action. The keys page lists them in this order.
 type Make = fn() -> Box<dyn Action>;
-pub const ACTIONS: [(&str, &str, Make); 57] = [
+pub const ACTIONS: [(&str, &str, Make); 58] = [
     ("palette", "Go to anything", || Box::new(Palette)),
     ("new_session", "New thread", || Box::new(NewSession)),
     ("new_here", "New thread in this project", || {
@@ -152,6 +153,7 @@ pub const ACTIONS: [(&str, &str, Make); 57] = [
     ("copy_id", "Copy the thread's id", || Box::new(CopyId)),
     ("settle", "Done, or not done", || Box::new(Settle)),
     ("pin", "Pin, or unpin", || Box::new(Pin)),
+    ("archive", "Archive the thread", || Box::new(Archive)),
     (
         "take_back",
         "Take back what was deleted or archived",
@@ -543,6 +545,7 @@ pub fn bind(cx: &mut App, yours: &[Binding], snapshots: &crate::settings::Snapsh
         KeyBinding::new("cmd-shift-c", CopyId, None),
         KeyBinding::new("cmd-shift-s", Settle, None),
         KeyBinding::new("cmd-shift-p", Pin, None),
+        KeyBinding::new("ctrl-cmd-a", Archive, None),
         KeyBinding::new("cmd-z", TakeBack, None),
         KeyBinding::new("cmd-o", OpenFolder, None),
         KeyBinding::new("cmd-shift-d", Dictate, None),
@@ -752,10 +755,28 @@ pub fn handle(cx: &mut App, shown: &Shown) {
             d.toggle_pin(key, cx);
         }
     });
+    on_workspace::<Archive>(cx, shown, |d, _, cx| {
+        if let Some(s) = d.session()
+            && !d.is_read_only_host(s.host)
+            && !s.meta.flags.archived
+            && !matches!(
+                s.state,
+                crate::session::State::Working | crate::session::State::Opening
+            )
+        {
+            let key = s.key;
+            d.archive(key, cx);
+        }
+    });
     on_workspace::<TakeBack>(cx, shown, |d, _, cx| d.take_back(cx));
     on_workspace::<OpenFolder>(cx, shown, |d, _, _| {
         if let Some(s) = d.session().filter(|s| s.host == crate::hub::Host::HERE) {
-            d.edit(s.meta.folder.clone(), None);
+            let folder = if d.worktree_removed(s) {
+                s.meta.project.clone()
+            } else {
+                s.meta.folder.clone()
+            };
+            d.edit(folder, None);
         }
     });
     on_workspace::<StartSpeaking>(cx, shown, |d, _, cx| d.read_aloud(cx));

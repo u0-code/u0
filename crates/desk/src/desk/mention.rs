@@ -925,6 +925,10 @@ impl Desk {
     /// it last started, that it takes none; a file attached already is
     /// not attached twice.
     pub fn add_attached(&mut self, attached: Attached, cx: &mut Context<Self>) {
+        if !self.can_write_in_thread() {
+            return;
+        }
+        self.panes.whole = false;
         let refused = matches!(attached, Attached::Image { .. })
             && self
                 .session()
@@ -977,9 +981,10 @@ impl Desk {
 
     /// Put `chip` beside what you are writing, and go to the line.
     fn add_chip(&mut self, chip: Chip, window: &mut gpui::Window, cx: &mut Context<Self>) {
-        if !self.has_writable_composer() {
+        if !self.can_write_in_thread() {
             return;
         }
+        self.panes.whole = false;
         self.begin_unbegun(window, cx);
         self.add_attached(Attached::Text(chip), cx);
         window.focus(

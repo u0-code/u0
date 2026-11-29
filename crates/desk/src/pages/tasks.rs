@@ -1006,11 +1006,15 @@ impl Desk {
             .on_value_change(move |val, _, cx| {
                 if let Some(k) = val {
                     desk_kind.update(cx, |this, cx| {
+                        let task_id = this.tasks.draft.as_ref().map_or(0, |d| d.task.id);
+                        let saved_hook = this.saved_hook(task_id);
                         if let Some(d) = &mut this.tasks.draft {
                             d.task.schedule = match k.as_ref() {
                                 "every" => Schedule::Every(30),
                                 "once" => Schedule::Once(0),
-                                "hook" => Schedule::Hook(crate::tasks::Hook::new()),
+                                "hook" => Schedule::Hook(
+                                    saved_hook.unwrap_or_else(crate::tasks::Hook::new),
+                                ),
                                 "on" => Schedule::On {
                                     moment: Moment::TurnEnded,
                                     here: true,
@@ -1274,7 +1278,7 @@ impl Desk {
                                 if this.edited_offline() {
                                     return;
                                 }
-                                if task_id != 0 {
+                                if this.saved_hook(task_id).is_some() {
                                     this.call(
                                         this.pages.on,
                                         crate::proto::Call::RotateHook(task_id),
@@ -1330,9 +1334,12 @@ impl Desk {
 
         if signed {
             let desk_sec = cx.entity();
+            let has_saved_secret = self
+                .saved_hook(task_id)
+                .is_some_and(|old| old.signed && old.token == *token);
             let initial_sec = if !draft.secret.is_empty() {
                 draft.secret.clone()
-            } else if task_id != 0 {
+            } else if has_saved_secret {
                 "••••••••".into()
             } else {
                 String::new()
@@ -1341,7 +1348,7 @@ impl Desk {
                 SecretField::new(SharedString::from(format!("ed-hook-secret-{task_id}")))
                     .label(crate::tr("Secret, as the sender has it"))
                     .level(LayerLevel::Two)
-                    .source(if task_id != 0 && draft.secret.is_empty() {
+                    .source(if has_saved_secret && draft.secret.is_empty() {
                         SecretSource::Keychain
                     } else {
                         SecretSource::Plain

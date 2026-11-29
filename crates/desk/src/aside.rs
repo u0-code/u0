@@ -806,22 +806,28 @@ impl Desk {
     /// "Choose what shows here" (`RightColumnStates`' `.det-foot`).
     fn details_chooser(&self, cx: &mut Context<Self>) -> DropdownMenu {
         let desk = cx.entity();
+        let details_locked = self.setting_locked_on(crate::hub::Host::HERE, &["hidden_details"]);
         let mut items: Vec<MenuItem> = Vec::new();
         for d in Detail::ALL {
             let on = !self.settings.hidden_details.contains(&d);
             let desk = desk.clone();
-            let mut item = MenuItem::item(crate::tr(d.head())).on_select(move |_, cx| {
-                desk.update(cx, |this, cx| {
-                    let hidden = &mut this.settings.hidden_details;
-                    if on {
-                        hidden.push(d);
-                    } else {
-                        hidden.retain(|h| *h != d);
-                    }
-                    this.save_settings();
-                    cx.notify();
+            let mut item = MenuItem::item(crate::tr(d.head()))
+                .disabled(details_locked)
+                .on_select(move |_, cx| {
+                    desk.update(cx, |this, cx| {
+                        if this.setting_locked_on(crate::hub::Host::HERE, &["hidden_details"]) {
+                            return;
+                        }
+                        let hidden = &mut this.settings.hidden_details;
+                        if on {
+                            hidden.push(d);
+                        } else {
+                            hidden.retain(|h| *h != d);
+                        }
+                        this.save_settings();
+                        cx.notify();
+                    });
                 });
-            });
             if on {
                 item = item.icon(CarbonIcon::Checkmark);
             }
@@ -830,13 +836,18 @@ impl Desk {
         let d_all = desk.clone();
         items.push(MenuItem::divider());
         items.push(
-            MenuItem::item(crate::tr("Show them all")).on_select(move |_, cx| {
-                d_all.update(cx, |this, cx| {
-                    this.settings.hidden_details.clear();
-                    this.save_settings();
-                    cx.notify();
-                });
-            }),
+            MenuItem::item(crate::tr("Show them all"))
+                .disabled(details_locked)
+                .on_select(move |_, cx| {
+                    d_all.update(cx, |this, cx| {
+                        if this.setting_locked_on(crate::hub::Host::HERE, &["hidden_details"]) {
+                            return;
+                        }
+                        this.settings.hidden_details.clear();
+                        this.save_settings();
+                        cx.notify();
+                    });
+                }),
         );
         DropdownMenu::new("details-rows")
             .kind(DropdownMenuKind::Ghost)

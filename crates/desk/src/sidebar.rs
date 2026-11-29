@@ -51,9 +51,13 @@ impl Desk {
         cx: &mut Context<Self>,
     ) -> Div {
         let projects = self.projects();
+        let can_add_project = self.machines.iter().any(|m| {
+            !self.is_read_only_host(m.host) && !self.setting_locked_on(m.host, &["folders"])
+        });
         let head = self.sidebar_head(lights, cx);
         let nav = self.sidebar_nav(projects.is_empty(), window, cx);
-        let filter_bar = (!projects.is_empty()).then(|| self.sidebar_filter_bar(&projects, cx));
+        let filter_bar =
+            (!projects.is_empty()).then(|| self.sidebar_filter_bar(&projects, can_add_project, cx));
         let tag_bar = (!self.tag_filter.is_empty()).then(|| self.sidebar_tag_bar(cx));
         let store_banner = self.sidebar_banner(faces);
 
@@ -87,6 +91,7 @@ impl Desk {
                                     .variant(ButtonVariant::Secondary)
                                     .size(ButtonSize::Sm)
                                     .icon(CarbonIcon::FolderAdd)
+                                    .disabled(!can_add_project)
                                     .on_click(move |_, window, cx| {
                                         add_desk.update(cx, |d, cx| d.add_project_page(window, cx));
                                     }),
@@ -374,7 +379,12 @@ impl Desk {
 
     /// 36px `sb-filter` bar: `Projects` and `Tags` `FilterMenu`s (`u0ui`), plus
     /// `Sort and group` and `Add project`.
-    fn sidebar_filter_bar(&self, projects: &[Place], cx: &mut Context<Self>) -> Div {
+    fn sidebar_filter_bar(
+        &self,
+        projects: &[Place],
+        can_add_project: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let mut folders: Vec<Place> = Vec::new();
         for p in projects {
             let p = self.listed_under(p);
@@ -536,6 +546,7 @@ impl Desk {
                     .size(ButtonSize::Sm)
                     .icon(CarbonIcon::FolderAdd)
                     .icon_only(true)
+                    .disabled(!can_add_project)
                     .on_click(move |_, window, cx| {
                         desk_add.update(cx, |d, cx| d.add_project_page(window, cx));
                     }),

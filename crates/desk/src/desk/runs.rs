@@ -559,7 +559,7 @@ impl Desk {
             } else {
                 window.focus(&self.drawer.focus, cx);
             }
-        } else {
+        } else if self.has_writable_composer() {
             window.focus(&self.composer.input.focus_handle(cx), cx);
         }
         cx.notify();
@@ -598,7 +598,17 @@ impl Desk {
         }
         // ⌘T another terminal beside the session; ⌘W this one closed.
         if k.modifiers.platform && !k.modifiers.shift && k.key == "t" {
-            let dir = self.session().map(|s| (s.key, s.meta.folder.clone()));
+            let dir = self
+                .session()
+                .filter(|s| !self.is_read_only_host(s.host))
+                .map(|s| {
+                    let dir = if self.worktree_removed(s) {
+                        s.meta.project.clone()
+                    } else {
+                        s.meta.folder.clone()
+                    };
+                    (s.key, dir)
+                });
             if let Some((key, dir)) = dir {
                 self.open_terminal_in(key, &dir, None, cx);
             }
@@ -642,6 +652,9 @@ impl Desk {
     /// Hand what is chosen in the terminal `id` (or its screen when nothing
     /// is chosen) to the session's agent.
     pub fn ask_about_terminal(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_write_in_thread() {
+            return;
+        }
         let Some(t) = self.drawer.terminals.iter_mut().find(|t| t.id == id) else {
             return;
         };

@@ -574,12 +574,41 @@ impl Desk {
             .chain(views.iter().map(|v| v.name.clone().into()))
             .chain(removes.iter().cloned().map(SharedString::from))
             .collect();
-        let save = if views_locked {
-            SharedString::default()
-        } else {
-            crate::tr("Save this view")
-        };
         let desk = cx.entity();
+        if views_locked {
+            use u0ui::components::dropdown_menu::{
+                DropdownMenu, DropdownMenuKind, DropdownMenuSize,
+            };
+            let items = names.into_iter().map(|name| {
+                let desk = desk.clone();
+                let sorts = sorts.to_vec();
+                let views = views.clone();
+                MenuItem::item(name.clone()).on_select(move |window, cx| {
+                    desk.update(cx, |d, cx| {
+                        if let Some(s) = sorts.iter().find(|s| crate::tr(s.word()) == name) {
+                            d.forge.sort = *s;
+                            cx.notify();
+                        } else if let Some(v) = views.iter().find(|v| v.name == name.as_ref()) {
+                            d.show_view(v, window, cx);
+                        }
+                    });
+                })
+            });
+            return toolbar
+                .labels([
+                    crate::tr("Saved views"),
+                    SharedString::default(),
+                    crate::tr("Clear"),
+                ])
+                .action(
+                    DropdownMenu::new("forge-bar-views")
+                        .label(crate::tr(f.sort.word()))
+                        .kind(DropdownMenuKind::Ghost)
+                        .size(DropdownMenuSize::Md)
+                        .items(items),
+                );
+        }
+        let save = crate::tr("Save this view");
         toolbar
             .views(names)
             .view(crate::tr(f.sort.word()))

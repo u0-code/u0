@@ -716,13 +716,33 @@ impl Desk {
             }
             Ok(Body::Archive { bytes, entries }) => Shown::Archive { bytes, entries },
             Ok(Body::Image {
-                width,
-                height,
+                mut width,
+                mut height,
                 bytes,
                 mime,
                 data,
             }) => {
-                let fmt = ImageFormat::from_mime_type(&mime).unwrap_or(ImageFormat::Png);
+                use crate::session::Format;
+                let fmt = match Format::of(&mime) {
+                    Some(Format::Jpeg) => ImageFormat::Jpeg,
+                    Some(Format::Gif) => ImageFormat::Gif,
+                    Some(Format::Webp) => ImageFormat::Webp,
+                    Some(Format::Svg) => ImageFormat::Svg,
+                    Some(Format::Bmp) => ImageFormat::Bmp,
+                    Some(Format::Tiff) => ImageFormat::Tiff,
+                    Some(Format::Ico) => ImageFormat::Ico,
+                    Some(Format::Png) | None => {
+                        ImageFormat::from_mime_type(&mime).unwrap_or(ImageFormat::Png)
+                    }
+                };
+                if fmt == ImageFormat::Svg && (width == 0 || height == 0) {
+                    let (sw, sh) = std::str::from_utf8(&data)
+                        .ok()
+                        .and_then(crate::figures::size)
+                        .unwrap_or((512., 512.));
+                    width = (sw.round().max(1.)) as u32;
+                    height = (sh.round().max(1.)) as u32;
+                }
                 Shown::Image {
                     width,
                     height,
@@ -764,6 +784,9 @@ impl Desk {
             cx.notify();
             return;
         }
+        if !self.can_write_in_thread() {
+            return;
+        }
         let editor = self.viewer.editor.read(cx);
         let (text, range) = (editor.value(), editor.selected_range());
         self.viewer.lines = Some(selected_line_span(&text, range));
@@ -776,6 +799,11 @@ impl Desk {
 
     /// Attach the chosen line-range comment to the composer.
     fn comment_lines(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_write_in_thread() {
+            self.viewer.lines = None;
+            cx.notify();
+            return;
+        }
         let said = self.viewer.note.read(cx).value().trim().to_owned();
         let (Some((from, to)), Some(path)) = (self.viewer.lines.take(), self.viewer.path.clone())
         else {
@@ -1015,7 +1043,7 @@ impl Desk {
 
         let mut more_items = Vec::new();
         if showing_lines {
-            if !guest {
+            if !self.session_shut(s) {
                 more_items.push(
                     MenuItem::item(crate::tr("Comment on the lines chosen"))
                         .icon(CarbonIcon::Chat)
@@ -1962,7 +1990,7 @@ impl Desk {
                                 }
                             }),
                     );
-                if !guest {
+                if !self.session_shut(s) {
                     state = state.action(
                         Button::new(
                             "bin-ask",
@@ -1973,7 +2001,18 @@ impl Desk {
                         .on_click(move |_, window, cx| {
                             let m = mention.clone();
                             d_ask.update(cx, |this, cx| {
+                                if !this.can_write_in_thread() {
+                                    return;
+                                }
+                                this.panes.whole = false;
                                 this.put_line(&m, window, cx);
+                                window.focus(
+                                    &gpui::Focusable::focus_handle(
+                                        this.composer.input.read(cx),
+                                        cx,
+                                    ),
+                                    cx,
+                                );
                             });
                         }),
                     );

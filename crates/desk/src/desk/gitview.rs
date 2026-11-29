@@ -486,6 +486,9 @@ impl Desk {
     /// The comments, put in the line as a message to the agent, to be sent
     /// as you see fit.
     pub fn send_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_write_in_thread() {
+            return;
+        }
         let Some(folder) = self.session().map(|s| s.meta.folder.clone()) else {
             return;
         };

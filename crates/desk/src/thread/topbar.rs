@@ -180,18 +180,23 @@ impl Desk {
                                 // A device paired to read reads every project of this
                                 // Mac, so the button says so; a thread on another
                                 // server is not this Mac's to share.
-                                .when(s.host == crate::hub::Host::HERE, |r| {
-                                    r.child(
-                                        Button::new("share-mac", crate::tr("Share thread"))
-                                            .variant(ButtonVariant::Ghost)
-                                            .size(ButtonSize::Sm)
-                                            .icon(CarbonIcon::Share)
-                                            .icon_only(true)
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.open_pairing_dialog(true, window, cx);
-                                            })),
-                                    )
-                                });
+                                .when(
+                                    s.host == crate::hub::Host::HERE
+                                        && crate::policy::allows(crate::policy::Limit::Remote)
+                                            .is_ok(),
+                                    |r| {
+                                        r.child(
+                                            Button::new("share-mac", crate::tr("Share thread"))
+                                                .variant(ButtonVariant::Ghost)
+                                                .size(ButtonSize::Sm)
+                                                .icon(CarbonIcon::Share)
+                                                .icon_only(true)
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.open_pairing_dialog(true, window, cx);
+                                                })),
+                                        )
+                                    },
+                                );
                         }
                     }
                     right = right.child(self.layout_controls(cx));

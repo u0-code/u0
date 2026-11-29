@@ -197,6 +197,9 @@ impl Desk {
                 };
                 self.show(key, window, cx);
                 let Some(prompt) = prompt else { return };
+                if self.sessions.at(key).is_some_and(|s| self.session_shut(s)) {
+                    return;
+                }
                 if self.typed(cx).is_empty() {
                     self.write_prompt(Some(prompt), window, cx);
                 } else {

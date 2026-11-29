@@ -57,6 +57,7 @@ struct Facts {
     key: u64,
     local: bool,
     read_only: bool,
+    archived: bool,
     pinned: bool,
     settled: bool,
     snoozed: bool,
@@ -198,6 +199,7 @@ impl Desk {
             key: s.key,
             local: s.host == Host::HERE,
             read_only: self.is_read_only_host(s.host),
+            archived: s.meta.flags.archived,
             pinned: s.meta.flags.pinned.is_some(),
             settled: s.meta.flags.settled.is_some(),
             snoozed: s.meta.flags.snoozed.is_some_and(|t| t > now),
@@ -297,6 +299,7 @@ fn thread_menu(menu: PopupMenu, f: &Facts, here: bool, desk: &Entity<Desk>, cx: 
     let pin_keys = crate::keys::written(&crate::keys::keys_of(cx, "pin"));
     let settle_keys = crate::keys::written(&crate::keys::keys_of(cx, "settle"));
     let copy_id_keys = crate::keys::written(&crate::keys::keys_of(cx, "copy_id"));
+    let archive_keys = crate::keys::written(&crate::keys::keys_of(cx, "archive"));
 
     let mut menu = menu
         .min_w(px(272.))
@@ -399,7 +402,7 @@ fn thread_menu(menu: PopupMenu, f: &Facts, here: bool, desk: &Entity<Desk>, cx: 
             crate::tr("Share read only with a device…"),
             CarbonIcon::Share,
             String::new(),
-            f.read_only || !f.local,
+            f.read_only || !f.local || crate::policy::allows(crate::policy::Limit::Remote).is_err(),
             on(|d, _, window, cx| d.open_pairing_dialog(true, window, cx)),
         ))
         .item(shortcut_item(
@@ -417,13 +420,23 @@ fn thread_menu(menu: PopupMenu, f: &Facts, here: bool, desk: &Entity<Desk>, cx: 
             on(Desk::open_tag_page),
         ))
         .separator()
-        .item(shortcut_item(
-            crate::tr("Archive"),
-            CarbonIcon::Archive,
-            "⌃⌘A".into(),
-            f.read_only || f.busy,
-            on(|d, key, _, cx| d.archive(key, cx)),
-        ))
+        .item(if f.archived {
+            shortcut_item(
+                crate::tr("Restore"),
+                CarbonIcon::Undo,
+                String::new(),
+                f.read_only,
+                on(|d, key, _, cx| d.restore(key, cx)),
+            )
+        } else {
+            shortcut_item(
+                crate::tr("Archive"),
+                CarbonIcon::Archive,
+                archive_keys,
+                f.read_only || f.busy,
+                on(|d, key, _, cx| d.archive(key, cx)),
+            )
+        })
         .item({
             let del = on(|d, key, window, cx| d.ask_delete(vec![key], window, cx));
             ui::danger_item(crate::tr("Delete…"), "trash", f.read_only || f.busy)

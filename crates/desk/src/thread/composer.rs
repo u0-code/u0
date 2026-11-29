@@ -1112,7 +1112,8 @@ impl Desk {
                     "A side question of “%{title}”: it does not go in it.",
                     &[("title", &title)],
                 ));
-            if answered {
+            let up_open = self.sessions.at(up).is_some_and(|o| !self.session_shut(o));
+            if answered && up_open {
                 let desk_add = cx.entity();
                 banner = banner.action(
                     CarbonButton::new("answer-back", crate::tr("Add the answer to it"))

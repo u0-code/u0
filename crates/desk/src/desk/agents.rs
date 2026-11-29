@@ -388,29 +388,39 @@ impl Desk {
             .map(|s| s.entry.id.clone())
             .collect();
         for id in ready {
-            self.start_for(host, &id);
+            let _ = self.start_for(host, &id);
         }
     }
 
-    /// Start `agent` on `host` if it is not running or starting: something
-    /// waits on it.
-    pub(crate) fn start_for(&mut self, host: Host, agent: &str) {
-        if self.is_read_only_host(host) {
-            return;
+    /// Start `agent` on `host` if it is not running or starting: whether it
+    /// is running or on its way (`Event::Started` will follow).
+    pub(crate) fn start_for(&mut self, host: Host, agent: &str) -> bool {
+        if self.is_read_only_host(host)
+            || !self
+                .machine(host)
+                .is_some_and(|m| m.up == crate::hub::Up::On)
+        {
+            return false;
         }
         let env = (self.settings_on(host).env.get(agent))
             .cloned()
             .unwrap_or_default();
-        if let Some(slot) = self.slot_mut(host, agent)
-            && matches!(slot.stage, Stage::Ready)
-        {
-            slot.stage = Stage::Starting;
-            let call = Call::Start {
-                entry: slot.entry.clone(),
-                command: slot.command.clone(),
-                env,
-            };
-            self.call(host, call);
+        let Some(slot) = self.slot_mut(host, agent) else {
+            return false;
+        };
+        match &slot.stage {
+            Stage::Running { .. } | Stage::Starting => true,
+            Stage::Ready | Stage::Failed(_) => {
+                slot.stage = Stage::Starting;
+                let call = Call::Start {
+                    entry: slot.entry.clone(),
+                    command: slot.command.clone(),
+                    env,
+                };
+                self.call(host, call);
+                true
+            }
+            Stage::Missing(_) | Stage::Installing(_) => false,
         }
     }
 

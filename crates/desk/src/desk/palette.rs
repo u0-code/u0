@@ -1231,7 +1231,8 @@ impl Desk {
                 ..Row::new("code", crate::tr("Review changes"), Act::Key("review")).sub(stat)
             });
         }
-        if !read_only && !self.review.comments.is_empty() {
+        let shut = self.session_shut(s);
+        if !shut && !self.review.comments.is_empty() {
             let n = self.review.comments.len();
             let agent = self.name_of(&s.meta.agent);
             let locs = self
@@ -1257,7 +1258,7 @@ impl Desk {
             };
             rows.push(Row::new("chat", label, Act::SendComments).sub(locs));
         }
-        if !read_only && let Some(files) = s.total().filter(|f| !f.is_empty()) {
+        if !shut && let Some(files) = s.total().filter(|f| !f.is_empty()) {
             let commit_label = if files.len() == 1 {
                 crate::tr("Commit 1 file…")
             } else {

@@ -204,7 +204,17 @@ impl Desk {
         };
         if surface == Surface::Terminal
             && self.session_terminals().is_empty()
-            && let Some((key, dir)) = self.session().map(|s| (s.key, s.meta.folder.clone()))
+            && let Some((key, dir)) = self
+                .session()
+                .filter(|s| !self.is_read_only_host(s.host))
+                .map(|s| {
+                    let dir = if self.worktree_removed(s) {
+                        s.meta.project.clone()
+                    } else {
+                        s.meta.folder.clone()
+                    };
+                    (s.key, dir)
+                })
         {
             self.open_terminal_in(key, &dir, None, cx);
         }
@@ -378,7 +388,7 @@ impl Desk {
             }
             match letter {
                 'P' => s.git_dir().is_some(),
-                'S' => s.meta.id.is_some() && s.beside.is_none(),
+                'S' => self.can_fork(s) && s.beside.is_none(),
                 'V' => self.settings_on(s.host).use_devices,
                 'I' => self.details_in_aside(),
                 _ => true,

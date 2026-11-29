@@ -237,7 +237,8 @@ impl Desk {
         let active_id = on;
         let beside = self.terminals_beside();
 
-        let drawer = TerminalDrawer::new("terminal-drawer", tabs)
+        let can_chat = self.session().is_some_and(|s| !self.session_shut(s));
+        let mut drawer = TerminalDrawer::new("terminal-drawer", tabs)
             .controlled(chosen.unwrap_or(0))
             .texts(texts)
             .viewport(viewport)
@@ -267,11 +268,6 @@ impl Desk {
                     cx.notify();
                 });
             })
-            .on_add_to_chat(move |window, cx| {
-                if let Some(id) = active_id {
-                    d_chat.update(cx, |this, cx| this.ask_about_terminal(id, window, cx));
-                }
-            })
             .on_maximize(move |window, cx| {
                 d_max.update(cx, |this, cx| {
                     if beside {
@@ -290,6 +286,13 @@ impl Desk {
                     }
                 });
             });
+        if can_chat {
+            drawer = drawer.on_add_to_chat(move |window, cx| {
+                if let Some(id) = active_id {
+                    d_chat.update(cx, |this, cx| this.ask_about_terminal(id, window, cx));
+                }
+            });
+        }
 
         div().flex().flex_col().flex_1().min_h(px(0.)).child(drawer)
     }
@@ -545,9 +548,10 @@ impl Desk {
         }
         let (desk, size) = (cx.entity().downgrade(), t.size());
         let owner = cx.entity();
-        let agent = self.session().map(|s| s.meta.agent.clone());
+        let writable = self.session().filter(|s| !self.session_shut(s));
+        let agent = writable.map(|s| s.meta.agent.clone());
         let name = agent.as_deref().map(|a| self.name_of(a));
-        let is_repo = self.session().is_some_and(|s| s.repo);
+        let is_repo = writable.is_some_and(|s| s.repo);
         let script_names: Vec<String> = self
             .session()
             .map(|s| s.scripts.iter().map(|x| x.name.clone()).collect())
@@ -753,6 +757,7 @@ impl Desk {
         let x = x.min(f32::from(cols) * cell - WIDE).max(0.);
         let name = self
             .session()
+            .filter(|s| !self.session_shut(s))
             .map(|s| (s.meta.agent.clone(), self.name_of(&s.meta.agent)));
         div().absolute().left(px(PAD + x)).top(px(TOP + y)).child(
             ui::menu("term-chosen")

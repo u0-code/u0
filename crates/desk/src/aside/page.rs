@@ -359,6 +359,9 @@ impl Desk {
     /// (`Desk::capture`). Only the page is taken, never what lies over
     /// u0's window (another app's, a notification).
     pub(crate) fn shoot_page(&mut self, key: u64, cx: &mut Context<Self>) {
+        if !self.can_write_in_thread() {
+            return;
+        }
         let Some(view) = self.web.pages.get(&key).and_then(|p| p.view.clone()) else {
             return;
         };

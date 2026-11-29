@@ -765,7 +765,7 @@ impl Desk {
                         )
                         .variant(ButtonVariant::Ghost)
                         .size(ButtonSize::Sm)
-                        .disabled(guest)
+                        .disabled(self.session_shut(s))
                         .on_click(move |_, window, cx| {
                             d_send.update(cx, |this, cx| {
                                 this.send_comments(window, cx);
@@ -777,48 +777,49 @@ impl Desk {
             )
         });
 
-        let warn_banner: Option<AnyElement> = (!guest && comment_count > 0).then(|| {
-            let title = if comment_count == 1 {
-                crate::tr("1 comment isn’t sent yet.").to_string()
-            } else {
-                crate::tr_with("%{n} comments aren’t sent yet.", &[("n", &comment_count)])
-                    .to_string()
-            };
-            let body = if comment_count == 1 {
-                crate::tr("Committing now leaves it for a later turn.").to_string()
-            } else {
-                crate::tr("Committing now leaves them for a later turn.").to_string()
-            };
-            let full = format!("{title} {body}");
-            let bold_range = 0..title.len();
-            div()
-                .flex()
-                .items_start()
-                .gap(px(8.))
-                .child(
-                    Icon::carbon(CarbonIcon::WarningAltFilled)
-                        .size_length(px(16.))
-                        .color(theme::role(ColorRole::SupportWarning))
-                        .flex_none(),
-                )
-                .child(
-                    div()
-                        .font_family(faces.ui.clone())
-                        .flex_1()
-                        .min_w(px(0.))
-                        .type_style(TypeStyle::Label01)
-                        .text_color(theme::role(ColorRole::TextSecondary))
-                        .child(StyledText::new(full).with_highlights([(
-                            bold_range,
-                            gpui::HighlightStyle {
-                                color: Some(theme::role(ColorRole::TextPrimary)),
-                                font_weight: Some(FontWeight::SEMIBOLD),
-                                ..Default::default()
-                            },
-                        )])),
-                )
-                .into_any_element()
-        });
+        let warn_banner: Option<AnyElement> =
+            (!self.session_shut(s) && comment_count > 0).then(|| {
+                let title = if comment_count == 1 {
+                    crate::tr("1 comment isn’t sent yet.").to_string()
+                } else {
+                    crate::tr_with("%{n} comments aren’t sent yet.", &[("n", &comment_count)])
+                        .to_string()
+                };
+                let body = if comment_count == 1 {
+                    crate::tr("Committing now leaves it for a later turn.").to_string()
+                } else {
+                    crate::tr("Committing now leaves them for a later turn.").to_string()
+                };
+                let full = format!("{title} {body}");
+                let bold_range = 0..title.len();
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(8.))
+                    .child(
+                        Icon::carbon(CarbonIcon::WarningAltFilled)
+                            .size_length(px(16.))
+                            .color(theme::role(ColorRole::SupportWarning))
+                            .flex_none(),
+                    )
+                    .child(
+                        div()
+                            .font_family(faces.ui.clone())
+                            .flex_1()
+                            .min_w(px(0.))
+                            .type_style(TypeStyle::Label01)
+                            .text_color(theme::role(ColorRole::TextSecondary))
+                            .child(StyledText::new(full).with_highlights([(
+                                bold_range,
+                                gpui::HighlightStyle {
+                                    color: Some(theme::role(ColorRole::TextPrimary)),
+                                    font_weight: Some(FontWeight::SEMIBOLD),
+                                    ..Default::default()
+                                },
+                            )])),
+                    )
+                    .into_any_element()
+            });
 
         div()
             .flex()

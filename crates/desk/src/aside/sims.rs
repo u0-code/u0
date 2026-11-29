@@ -237,6 +237,9 @@ impl Desk {
 
     /// Attach the active device's latest screen capture to the thread composer.
     pub(super) fn shoot_device(&mut self, cx: &mut Context<Self>) {
+        if !self.can_write_in_thread() {
+            return;
+        }
         let Some((_, format, bytes)) = self
             .sims
             .screen_raw

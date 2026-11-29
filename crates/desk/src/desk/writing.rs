@@ -42,7 +42,15 @@ impl Desk {
             }
             // A theme is the window's own, written by the writer here.
             (Ask::Theme { .. }, _) => {
-                let Some(agent) = self.settings.enabled.first().cloned() else {
+                let agent = self
+                    .slots
+                    .iter()
+                    .find(|s| {
+                        s.host == crate::hub::Host::HERE
+                            && (s.usable() || matches!(s.stage, crate::hub::Stage::Failed(_)))
+                    })
+                    .map(|s| s.entry.id.clone());
+                let Some(agent) = agent else {
                     self.abort_writer(
                         key,
                         ask,
@@ -76,9 +84,15 @@ impl Desk {
             Ask::Transcript { .. } => w.transcripts.clone(),
         };
         let Some((dir, delete, close)) = self.aside_place(host, &agent) else {
-            self.waiting
-                .push((host, agent.clone(), Waiting::Write(key, ask)));
-            self.start_for(host, &agent);
+            if self.start_for(host, &agent) {
+                self.waiting.push((host, agent, Waiting::Write(key, ask)));
+            } else {
+                self.abort_writer(
+                    key,
+                    ask,
+                    Some(crate::tr("No agent is on to write it").into()),
+                );
+            }
             return;
         };
         let order = Order {
@@ -95,10 +109,13 @@ impl Desk {
     }
 
     /// The agent that writes on `host`: the writer chosen there, while it
-    /// is switched on, or else `own`.
+    /// can be started, or else `own`.
     fn writer_on(&self, host: crate::hub::Host, own: String) -> String {
         (self.settings_on(host).writer.agent.clone())
-            .filter(|a| self.slot(host, a).is_some())
+            .filter(|a| {
+                self.slot(host, a)
+                    .is_some_and(|s| s.usable() || matches!(s.stage, crate::hub::Stage::Failed(_)))
+            })
             .unwrap_or(own)
     }
 
@@ -146,7 +163,7 @@ impl Desk {
         }
     }
 
-    fn abort_writer(&mut self, key: u64, ask: Ask, why: Option<String>) {
+    pub(crate) fn abort_writer(&mut self, key: u64, ask: Ask, why: Option<String>) {
         if let Some(s) = self.sessions.at_mut(key) {
             s.git.writing_message &= !matches!(ask, Ask::Commit { .. });
             if matches!(ask, Ask::Pr { .. }) {
@@ -161,12 +178,41 @@ impl Desk {
                 self.forge.pr.guide = why.map(|e| (n, head, Some(Err(e))));
             }
             Ask::Transcript { heard } => {
-                self.composer.pending_line = Some(heard);
+                if self
+                    .dictation
+                    .as_ref()
+                    .is_some_and(|d| d.cleaning.as_deref() == Some(&heard))
+                {
+                    self.dictation = None;
+                }
+                self.composer.pending_line = Some(match self.composer.pending_line.take() {
+                    Some(prev) if !prev.trim().is_empty() => super::mention::joined(&prev, &heard),
+                    _ => heard,
+                });
+                if let Some(why) = why {
+                    self.trouble(
+                        crate::tr("The writer couldn't write what you dictated, cleaned up"),
+                        Some(why),
+                        None,
+                    );
+                }
             }
-            Ask::Theme { .. } if why.is_some() => {
-                self.trouble(crate::tr("The writer couldn't write the theme"), why, None);
+            Ask::Next { .. } => {}
+            other => {
+                if let Some(why) = why {
+                    let what = match other {
+                        Ask::Title { .. } => "The writer couldn't write a title",
+                        Ask::Branch { .. } => "The writer couldn't write the branch's name",
+                        Ask::Commit { .. } => "The writer couldn't write the commit message",
+                        Ask::Pr { .. } => "The writer couldn't write the pull request",
+                        Ask::Theme { .. } => "The writer couldn't write the theme",
+                        Ask::Guide { .. } | Ask::Transcript { .. } | Ask::Next { .. } => {
+                            unreachable!()
+                        }
+                    };
+                    self.trouble(crate::tr(what), Some(why), None);
+                }
             }
-            _ => {}
         }
     }
 

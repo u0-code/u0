@@ -708,6 +708,7 @@ impl Desk {
             [only] => self
                 .sessions
                 .at(*only)
+                .filter(|s| !self.worktree_removed(s))
                 .and_then(|s| s.meta.worktree.clone())
                 .filter(|wt| {
                     self.sessions

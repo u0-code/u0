@@ -1905,6 +1905,7 @@ impl Desk {
         }
 
         let read_only = self.is_read_only_host(s.host);
+        let shut = self.session_shut(s);
         let group = SharedString::from(format!("srow-{key}"));
         let dragged = Dragged {
             key,
@@ -2035,7 +2036,9 @@ impl Desk {
                     .on_drop(move |d: &Dragged, _, cx| {
                         drop.update(cx, |this, cx| this.dropped(d.key, &Row::Session(key), cx));
                     })
-                    .drag_over::<gpui::ExternalPaths>(|st, _, _, _| {
+                })
+                .when(!shut, move |row| {
+                    row.drag_over::<gpui::ExternalPaths>(|st, _, _, _| {
                         st.bg(theme::role(ColorRole::LayerHover01))
                     })
                     .on_drop(move |p: &gpui::ExternalPaths, window, cx| {

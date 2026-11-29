@@ -301,7 +301,7 @@ fn tex(source: &str, display: bool, colour: gpui::Rgba) -> Result<(String, f32),
 
 /// An SVG's size, as usvg (what draws it) reads it: its `width` and
 /// `height`, else its `viewBox`.
-fn size(svg: &str) -> Option<(f32, f32)> {
+pub(crate) fn size(svg: &str) -> Option<(f32, f32)> {
     let tree = usvg::Tree::from_str(svg, &usvg::Options::default()).ok()?;
     Some((tree.size().width(), tree.size().height()))
 }

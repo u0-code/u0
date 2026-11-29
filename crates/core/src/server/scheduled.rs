@@ -79,9 +79,24 @@ impl Server {
 }
 
 impl Shared {
-    /// Take the task `id` away.
+    /// Take the task `id` away, and any webhook secret kept for it.
     pub(super) fn drop_task(&self, id: u64) {
-        self.change_tasks(|all| all.tasks.retain(|t| t.id != id));
+        let mut forgotten = Vec::new();
+        self.change_tasks(|all| {
+            all.tasks.retain(|t| {
+                if t.id == id {
+                    if let tasks::Schedule::Hook(h) = &t.schedule {
+                        forgotten.push(h.token.clone());
+                    }
+                    false
+                } else {
+                    true
+                }
+            });
+        });
+        for old in forgotten {
+            let _ = crate::secrets::set(&tasks::Hook::secret(&old), None);
+        }
     }
 
     /// Keep `task` as it is now: a new one (id 0) is given the next id. Its
@@ -89,8 +104,18 @@ impl Shared {
     pub(super) fn set_task(&self, mut task: Task) {
         let now = store::secs(std::time::SystemTime::now());
         task.next = task.schedule.next(now);
+        let mut forgotten = None;
         self.change_tasks(|all| {
             if let Some(t) = (all.tasks.iter_mut()).find(|t| t.id == task.id && task.id != 0) {
+                if let tasks::Schedule::Hook(old) = &t.schedule {
+                    let stays = matches!(
+                        &task.schedule,
+                        tasks::Schedule::Hook(cur) if cur.signed && cur.token == old.token
+                    );
+                    if !stays {
+                        forgotten = Some(old.token.clone());
+                    }
+                }
                 // What only its runs know is the server's.
                 (task.last, task.runs) = (t.last.take(), t.runs);
                 if task.session.is_none() {
@@ -102,6 +127,9 @@ impl Shared {
                 all.tasks.push(task);
             }
         });
+        if let Some(old) = forgotten {
+            let _ = crate::secrets::set(&tasks::Hook::secret(&old), None);
+        }
     }
 
     /// Look for tasks due every [`TICK`], at the pull requests watched

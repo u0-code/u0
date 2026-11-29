@@ -665,12 +665,15 @@ impl Desk {
         };
         let merge_blocked = !open || merge_waits.is_some();
         let guest = self.is_read_only_host(s.host);
+        let shut = self.session_shut(s);
+        let live_wt = !guest && !self.worktree_removed(s);
         let (key, url) = (s.key, pr.url.clone());
         let desk = cx.entity();
 
-        let has_fix_or_update = !guest && open && (pr.failed > 0 || (pr.behind && !pr.conflicts));
+        let has_fix_or_update =
+            open && ((!shut && pr.failed > 0) || (live_wt && pr.behind && !pr.conflicts));
         let mut acts_top = div().flex().flex_wrap().gap(px(8.));
-        if !guest && open && pr.failed > 0 {
+        if !shut && open && pr.failed > 0 {
             let d = desk.clone();
             acts_top = acts_top.child(
                 Button::new("fix-checks", crate::tr("Have it fix the checks"))
@@ -687,7 +690,7 @@ impl Desk {
                     }),
             );
         }
-        if !guest && open && pr.behind && !pr.conflicts {
+        if live_wt && open && pr.behind && !pr.conflicts {
             let (d1, d2) = (desk.clone(), desk.clone());
             acts_top = acts_top
                 .child(
@@ -939,7 +942,7 @@ impl Desk {
                     crate::tr_with("Conflicts with %{base}", &[("base", &base_str)]),
                     conflict_files,
                 ))
-                .when(!guest, |d| {
+                .when(!shut, |d| {
                     d.child(
                         div().flex().gap(px(8.)).child(
                             Button::new("fix-conflicts", crate::tr("Have it resolve the conflicts"))

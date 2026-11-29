@@ -419,6 +419,11 @@ impl Desk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Err(why) = crate::policy::allows(crate::policy::Limit::Remote) {
+            self.trouble(why, None, None);
+            cx.notify();
+            return;
+        }
         let reset_host = self.pages.on != Host::HERE;
         self.set_settings_host(Host::HERE);
         if reset_host {

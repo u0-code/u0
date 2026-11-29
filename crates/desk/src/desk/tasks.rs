@@ -186,6 +186,22 @@ impl Desk {
         cx.notify();
     }
 
+    /// The server's persisted webhook schedule for `id` on `self.pages.on`,
+    /// when `id` is already saved as `Schedule::Hook`.
+    pub(crate) fn saved_hook(&self, id: u64) -> Option<crate::tasks::Hook> {
+        if id == 0 {
+            return None;
+        }
+        self.tasks_on(self.pages.on)
+            .and_then(|r| r.as_ref().ok())?
+            .iter()
+            .find(|t| t.id == id)
+            .and_then(|t| match &t.schedule {
+                Schedule::Hook(h) => Some(h.clone()),
+                _ => None,
+            })
+    }
+
     /// Keep the task being written, as its fields say, if they say enough.
     pub(crate) fn save_task(&mut self, cx: &mut Context<Self>) {
         let Some(draft) = &mut self.tasks.draft else {
@@ -225,9 +241,15 @@ impl Desk {
             cx.notify();
             return;
         }
-        // Signed before, its secret is kept already.
-        let was_signed =
-            draft.task.id != 0 && matches!(&draft.task.schedule, Schedule::Hook(h) if h.signed);
+        // Signed before on this same saved token, its secret is kept already.
+        let saved_hook = self.saved_hook(task.id);
+        let was_signed = match (&task.schedule, &saved_hook) {
+            (Schedule::Hook(cur), Some(old)) => old.signed && old.token == cur.token,
+            _ => false,
+        };
+        let Some(draft) = self.tasks.draft.as_mut() else {
+            return;
+        };
         let now = SystemTime::now();
         let mut keep = None;
         let wrong = match &mut task.schedule {

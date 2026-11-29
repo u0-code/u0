@@ -985,7 +985,7 @@ impl Desk {
                     )
                     .variant(ButtonVariant::Ghost)
                     .size(ButtonSize::Sm)
-                    .disabled(self.is_read_only_host(s.host))
+                    .disabled(self.session_shut(s))
                     .on_click(move |_, window, cx| {
                         desk.update(cx, |this, cx| this.send_comments(window, cx));
                     }),

@@ -1168,22 +1168,27 @@ impl Desk {
                         .on_click(
                             cx.listener(move |this, _, window, cx| this.show(back, window, cx)),
                         )
-                        .when(!is_guest, |d| {
-                            d.child(
-                                CarbonButton::new(
-                                    SharedString::from(format!("bring-back-{here}")),
-                                    crate::tr("Bring it back"),
+                        .when(
+                            self.sessions
+                                .at(back)
+                                .is_some_and(|o| !self.session_shut(o)),
+                            |d| {
+                                d.child(
+                                    CarbonButton::new(
+                                        SharedString::from(format!("bring-back-{here}")),
+                                        crate::tr("Bring it back"),
+                                    )
+                                    .variant(ButtonVariant::Ghost)
+                                    .size(ButtonSize::Sm)
+                                    .on_click(cx.listener(
+                                        move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.bring_back(here, window, cx);
+                                        },
+                                    )),
                                 )
-                                .variant(ButtonVariant::Ghost)
-                                .size(ButtonSize::Sm)
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| {
-                                        cx.stop_propagation();
-                                        this.bring_back(here, window, cx);
-                                    },
-                                )),
-                            )
-                        })
+                            },
+                        )
                 })
             }))
             .children(setup)
@@ -1458,7 +1463,9 @@ impl Desk {
                 col.into_any_element()
             }
             Item::Ended { reason, secs } => self.ended(s, i, *reason, *secs, cx).into_any_element(),
-            Item::Tool(tool) => Self::rich_tool_card(faces, s.key, &key, tool, is_guest, cx),
+            Item::Tool(tool) => {
+                Self::rich_tool_card(faces, s.key, &key, tool, self.session_shut(s), cx)
+            }
             Item::Thought { .. } | Item::Child { .. } => div().into_any_element(),
         }
     }
@@ -1477,7 +1484,7 @@ impl Desk {
     ) -> impl IntoElement {
         use u0ui::t3::timeline::{PlanStep, PlanTexts, ProposedPlanCard};
         use u0ui::u0::thread::PlanStatus;
-        let is_guest = self.is_read_only_host(s.host);
+        let shut = self.session_shut(s);
         let is_local = s.host == crate::hub::Host::HERE;
         let steps = plan_steps(plan);
         let done = steps
@@ -1552,7 +1559,7 @@ impl Desk {
                 .detach();
             }
         });
-        if !is_guest {
+        if !shut {
             let desk = cx.entity();
             let host = s.host;
             card = card.on_save(move |_, cx| {
@@ -1579,7 +1586,7 @@ impl Desk {
             s.state,
             crate::session::State::Idle | crate::session::State::Closed
         );
-        if !is_guest
+        if !shut
             && latest
             && resting
             && let Some(out) = crate::desk::lists::out_of_planning(s)
@@ -2371,7 +2378,7 @@ impl Desk {
         session_key: u64,
         key: &str,
         tool: &Tool,
-        is_guest: bool,
+        shut: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let call = &tool.call;
@@ -2464,7 +2471,7 @@ impl Desk {
             stage_col
         });
 
-        let has_right = !fields.is_empty() || (!images.is_empty() && !is_guest);
+        let has_right = !fields.is_empty() || (!images.is_empty() && !shut);
         let mut right_col = div()
             .when(left_stage.is_some(), |d| d.w(px(240.)).flex_none())
             .when(left_stage.is_none(), |d| d.flex_1().min_w(px(0.)))
@@ -2502,7 +2509,7 @@ impl Desk {
             }
             right_col = right_col.child(table);
         }
-        if !images.is_empty() && !is_guest {
+        if !images.is_empty() && !shut {
             let attach_all: Vec<(String, Vec<u8>)> = images
                 .into_iter()
                 .map(|(m, p)| (m, p.bytes.clone()))
