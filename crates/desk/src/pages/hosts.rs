@@ -112,6 +112,7 @@ impl Desk {
                 open_on: Rc::new(|f| crate::tr_with("Open on %{forge}", &[("forge", &f)])),
                 more: Rc::new(|l| crate::tr_with("More actions for %{login}", &[("login", &l)])),
             };
+            let offline = self.edited_offline();
             let (d_replace, d_forget_tok, d_open) = (cx.entity(), cx.entity(), cx.entity());
             let mut row =
                 AccountRow::new(SharedString::from(format!("sc-account-{n}")), host.name())
@@ -120,28 +121,30 @@ impl Desk {
                     .host(host_sub)
                     .token(token_state)
                     .texts(texts)
-                    .on_replace(move |_, cx| {
-                        d_replace.update(cx, |this, cx| {
-                            if token_state == TokenState::Cli {
-                                this.call(this.pages.on, crate::proto::Call::CheckForge(host));
-                            }
-                            this.pages.hosts_editing = if this.pages.hosts_editing == Some(host) {
-                                None
-                            } else {
-                                Some(host)
-                            };
-                            cx.notify();
-                        });
-                    })
                     .on_open(move |_, cx| {
                         let url = format!("https://{}", forge_domain(host));
                         let _ = &d_open;
                         cx.open_url(&url);
                     });
-            if has_token {
-                row = row.on_remove(move |_, cx| {
-                    d_forget_tok.update(cx, |this, cx| this.set_token(host, None, cx));
+            if !offline {
+                row = row.on_replace(move |_, cx| {
+                    d_replace.update(cx, |this, cx| {
+                        if token_state == TokenState::Cli {
+                            this.call(this.pages.on, crate::proto::Call::CheckForge(host));
+                        }
+                        this.pages.hosts_editing = if this.pages.hosts_editing == Some(host) {
+                            None
+                        } else {
+                            Some(host)
+                        };
+                        cx.notify();
+                    });
                 });
+                if has_token {
+                    row = row.on_remove(move |_, cx| {
+                        d_forget_tok.update(cx, |this, cx| this.set_token(host, None, cx));
+                    });
+                }
             }
             sc_rows.push(whole_row(
                 SharedString::from(format!("sc-host-{n}")),
@@ -158,6 +161,7 @@ impl Desk {
             }
         }
 
+        let offline = self.edited_offline();
         let (d_conn, d_self) = (cx.entity(), cx.entity());
         sc_rows.push(whole_row(
             "sc-hosts-footer",
@@ -172,6 +176,7 @@ impl Desk {
                         .variant(ButtonVariant::Tertiary)
                         .size(ButtonSize::Sm)
                         .icon(CarbonIcon::Add)
+                        .disabled(offline)
                         .on_click(move |_, _, cx| {
                             d_conn.update(cx, |this, cx| {
                                 this.pages.hosts_editing = Some(Host::GitHub);
@@ -183,6 +188,7 @@ impl Desk {
                     CarbonButton::new("sc-self-hosted-btn", crate::tr("Add a self-hosted server"))
                         .variant(ButtonVariant::Ghost)
                         .size(ButtonSize::Sm)
+                        .disabled(offline)
                         .on_click(move |_, _, cx| {
                             d_self.update(cx, |this, cx| {
                                 this.pages.hosts_editing = Some(Host::GitLab);
@@ -225,8 +231,9 @@ impl Desk {
                 "Replace token"
             } else {
                 "Add token"
-            }))
-            .on_replace(move |_, cx| {
+            }));
+        if !offline {
+            linear_row = linear_row.on_replace(move |_, cx| {
                 d_lin_replace.update(cx, |this, cx| {
                     this.pages.hosts_editing = if this.pages.hosts_editing == Some(Host::Linear) {
                         None
@@ -236,10 +243,11 @@ impl Desk {
                     cx.notify();
                 });
             });
-        if linear_connected {
-            linear_row = linear_row.on_remove(move |_, cx| {
-                d_lin_forget.update(cx, |this, cx| this.set_token(Host::Linear, None, cx));
-            });
+            if linear_connected {
+                linear_row = linear_row.on_remove(move |_, cx| {
+                    d_lin_forget.update(cx, |this, cx| this.set_token(Host::Linear, None, cx));
+                });
+            }
         }
         let mut tracker_rows = vec![whole_row(
             "tracker-linear-row",
@@ -341,7 +349,7 @@ impl Desk {
                 ),
                 fetch_switch,
                 fetch_stepper,
-                self.own_srow(
+                self.machine_srow(
                     "merge",
                     "Default merge method",
                     "Used by Merge and by merging once checks pass.",
@@ -358,7 +366,8 @@ impl Desk {
         );
 
         // ── 4. Commit and pull request writing ────────────────────────────
-        let writer_agent = self.settings.writer.agent.as_deref().map_or_else(
+        let edited_writer = &self.edited().writer;
+        let writer_agent = edited_writer.agent.as_deref().map_or_else(
             || crate::tr("The thread's own agent").to_string(),
             |id| self.name_of(id),
         );
@@ -448,10 +457,10 @@ impl Desk {
                 )
                 .badge(crate::tr("Preview")),
                 SRow::new("sc-guide-instructions", crate::tr("Guide instructions"))
-                    .description(if self.settings.writer.guides.trim().is_empty() {
+                    .description(if self.edited().writer.guides.trim().is_empty() {
                         crate::tr("None set — u0's default tour format is used.")
                     } else {
-                        self.settings.writer.guides.trim().to_owned().into()
+                        self.edited().writer.guides.trim().to_owned().into()
                     })
                     .button(
                         crate::tr("Change in Writing"),
@@ -477,6 +486,7 @@ impl Desk {
     }
 
     fn host_token_editor(&self, n: usize, host: Host, cx: &mut Context<Self>) -> AnyElement {
+        let offline = self.edited_offline();
         let (d_keep, d_cancel) = (cx.entity(), cx.entity());
         div()
             .flex()
@@ -491,7 +501,8 @@ impl Desk {
                     )
                     .layer(LayerLevel::Two)
                     .size(FieldSize::Sm)
-                    .password(true),
+                    .password(true)
+                    .disabled(offline),
                 ),
             )
             .child(
@@ -501,6 +512,7 @@ impl Desk {
                 )
                 .variant(ButtonVariant::Primary)
                 .size(ButtonSize::Sm)
+                .disabled(offline)
                 .on_click(move |_, window, cx| {
                     d_keep.update(cx, |this, cx| {
                         this.keep_token(n, host, window, cx);

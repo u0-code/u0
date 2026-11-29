@@ -80,14 +80,15 @@ impl Desk {
         );
 
         // ── 2. Replies and titles ─────────────────────────────────────────
-        let writer_name = self.settings.writer.agent.as_deref().map_or_else(
+        let edited_writer = &self.edited().writer;
+        let writer_name = edited_writer.agent.as_deref().map_or_else(
             || crate::tr("The thread's own agent").to_string(),
             |id| self.name_of(id),
         );
-        let titles_note: SharedString = if self.settings.writer.titles.trim().is_empty() {
+        let titles_note: SharedString = if edited_writer.titles.trim().is_empty() {
             crate::tr("None set — u0's default title instructions are used.")
         } else {
-            self.settings.writer.titles.trim().to_owned().into()
+            edited_writer.titles.trim().to_owned().into()
         };
         let desk_writer = cx.entity();
         let desk_titles = cx.entity();
@@ -565,6 +566,12 @@ impl Desk {
                                 )
                                 .variant(ButtonVariant::Ghost)
                                 .size(ButtonSize::Sm)
+                                .disabled(
+                                    self.edited_offline()
+                                        || self.edited_unreadable()
+                                        || crate::policy::current().is_err()
+                                        || crate::policy::locked("prefs").is_some(),
+                                )
                                 .on_click(move |_, _, cx| {
                                     let p = f_reset.clone();
                                     d_reset.update(cx, |this, cx| {

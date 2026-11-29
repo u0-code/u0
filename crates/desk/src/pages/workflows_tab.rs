@@ -601,6 +601,7 @@ impl Desk {
         let auto_open = matches!(run.state, State::Asking | State::Paused(_));
         let expanded = auto_open || self.pages.workflows_expanded.contains(&rid);
         let active_or_asking = !run.over();
+        let offline = self.edited_offline();
         let desk_cancel = cx.entity();
         let desk_toggle = cx.entity();
 
@@ -644,6 +645,7 @@ impl Desk {
                         )
                         .variant(ButtonVariant::Ghost)
                         .size(ButtonSize::Sm)
+                        .disabled(offline)
                         .on_click(move |_, _, cx| {
                             desk_cancel.update(cx, |this, _| this.cancel_flow(rid));
                         }),
@@ -780,6 +782,7 @@ impl Desk {
                             ButtonVariant::Tertiary
                         })
                         .size(ButtonSize::Sm)
+                        .disabled(offline)
                         .on_click(move |_, _, cx| {
                             let c = c.clone();
                             d_ans.update(cx, |this, _| this.answer_flow(rid, c));
@@ -852,6 +855,7 @@ impl Desk {
                                         )
                                         .variant(ButtonVariant::Tertiary)
                                         .size(ButtonSize::Sm)
+                                        .disabled(offline)
                                         .on_click(
                                             move |_, _, cx| {
                                                 d_res.update(cx, |this, cx| {

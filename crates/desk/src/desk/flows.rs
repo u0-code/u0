@@ -40,6 +40,14 @@ impl Default for Flows {
 }
 
 impl Desk {
+    fn flows_host(&self) -> crate::hub::Host {
+        if self.is_read_only_host(self.pages.on) {
+            crate::hub::Host::HERE
+        } else {
+            self.pages.on
+        }
+    }
+
     /// Ask for the workflows and their runs, and make the line a run's
     /// input is typed in.
     pub(crate) fn read_flows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -48,7 +56,7 @@ impl Desk {
                 InputState::new(window, cx).placeholder(crate::tr("Input, such as 1.4.0"))
             }));
         }
-        self.call(self.pages.on, Call::Workflows);
+        self.call(self.flows_host(), Call::Workflows);
     }
 
     /// Begin a run of `workflow` with what is typed as its input.
@@ -58,13 +66,17 @@ impl Desk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let host = self.flows_host();
+        if self.is_read_only_host(host) {
+            return;
+        }
         let input = self
             .flows
             .input
             .as_ref()
             .map(|i| i.read(cx).value().trim().to_owned());
         self.call(
-            self.pages.on,
+            host,
             Call::StartFlow {
                 workflow,
                 input: input.unwrap_or_default(),
@@ -84,7 +96,10 @@ impl Desk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let host = self.pages.on;
+        let host = self.flows_host();
+        if self.is_read_only_host(host) {
+            return;
+        }
         let flow = self
             .flows
             .list

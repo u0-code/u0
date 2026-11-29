@@ -12,6 +12,15 @@ use super::Desk;
 use crate::{store, themes};
 
 impl Desk {
+    /// Whether picking a dark (or light) theme is locked by policy or an
+    /// unreadable settings file.
+    pub(crate) fn theme_choice_locked(&self, dark: bool) -> bool {
+        let key = if dark { "theme_dark" } else { "theme_light" };
+        self.settings_refused.is_some()
+            || crate::policy::current().is_err()
+            || crate::policy::locked(key).is_some()
+    }
+
     /// Draw the dark look (or the light) in the theme `name`; `None` uses
     /// Carbon's default (`G100` for dark, `White` for light).
     pub(crate) fn choose_theme(
@@ -20,6 +29,9 @@ impl Desk {
         name: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        if self.theme_choice_locked(dark) {
+            return;
+        }
         if dark {
             self.settings.theme_dark = name;
         } else {

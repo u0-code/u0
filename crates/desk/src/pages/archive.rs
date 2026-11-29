@@ -198,6 +198,17 @@ impl Desk {
                     .filter(|s| self.is_read_only_host(s.host))
                     .map(|s| s.key)
                     .collect();
+                let locked_keys: std::collections::HashSet<u64> = filtered
+                    .iter()
+                    .filter(|s| {
+                        (s.host != Host::HERE
+                            && self
+                                .machine(s.host)
+                                .is_some_and(|m| m.up != crate::hub::Up::On))
+                            || self.store_refused(s.host).is_some()
+                    })
+                    .map(|s| s.key)
+                    .collect();
                 let (d_act1, d_act2, d_act3) = (cx.entity(), cx.entity(), cx.entity());
                 let cols = vec![
                     DataTableColumn::new("thread", crate::tr("Thread")),
@@ -226,6 +237,7 @@ impl Desk {
                                 return div().into_any_element();
                             };
                             let readonly = readonly_keys.contains(&key);
+                            let locked = locked_keys.contains(&key);
                             let (dr, do_, dd) = (d_act1.clone(), d_act2.clone(), d_act3.clone());
                             let mut more =
                                 DropdownMenu::new(SharedString::from(format!("arch-more-{key}")))
@@ -240,7 +252,7 @@ impl Desk {
                                             });
                                         },
                                     ));
-                            if !readonly {
+                            if !readonly && !locked {
                                 more = more.item(MenuItem::divider()).item(
                                     MenuItem::item(crate::tr("Delete forever…"))
                                         .danger(true)
@@ -264,6 +276,7 @@ impl Desk {
                                         )
                                         .variant(ButtonVariant::Ghost)
                                         .size(ButtonSize::Sm)
+                                        .disabled(locked)
                                         .on_click(
                                             move |_, _, cx| {
                                                 dr.update(cx, |this, cx| this.restore(key, cx));
@@ -354,6 +367,9 @@ impl Desk {
                 let name = self.project_name(&place);
                 let icon = prefs.icon.or_else(|| self.icon_of(&place));
                 let readonly = self.is_read_only_host(host);
+                let restore_locked = self.settings_readonly(host)
+                    || crate::policy::current().is_err()
+                    || crate::policy::locked("prefs").is_some();
                 let restore_place = place.clone();
                 let desk_restore = cx.entity();
                 whole_row(
@@ -389,6 +405,7 @@ impl Desk {
                                 )
                                 .variant(ButtonVariant::Ghost)
                                 .size(ButtonSize::Sm)
+                                .disabled(restore_locked)
                                 .on_click(move |_, _, cx| {
                                     let p = restore_place.clone();
                                     desk_restore

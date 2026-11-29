@@ -84,6 +84,7 @@ impl Desk {
             .description(about)
             .policy_key(id)
             .unreadable(self.settings_refused.is_some())
+            .disabled(crate::policy::current().is_err())
     }
 
     /// Carbon-native settings page for every tab in the settings dialog.

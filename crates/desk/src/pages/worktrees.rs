@@ -85,7 +85,7 @@ impl Desk {
                     faces,
                     cx,
                 ),
-                self.own_srow_select(
+                self.own_srow(
                     "worktree_from",
                     "New worktrees start from",
                     "Where a thread names no branch of its own.",
@@ -107,7 +107,7 @@ impl Desk {
                     faces,
                     cx,
                 ),
-                self.own_srow_select(
+                self.own_srow(
                     "submodules",
                     "Submodules",
                     "How far a new worktree's submodules are checked out.",
@@ -186,7 +186,7 @@ impl Desk {
         let cleanup = SGroup::new(
             crate::tr("Cleanup"),
             vec![
-                self.own_srow_select(
+                self.own_srow(
                     "worktree_cleanup",
                     "Worktree cleanup",
                     "When finished worktrees are removed from disk; their branches stay.",
@@ -223,71 +223,6 @@ impl Desk {
             query,
             faces,
         )
-    }
-
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "project-scoped Select SRow helper mirrors own_srow"
-    )]
-    fn own_srow_select<T: Copy + PartialEq + 'static, const N: usize>(
-        &self,
-        id: &'static str,
-        title: &'static str,
-        about: &'static str,
-        choices: [(&'static str, T); N],
-        get: fn(&Settings) -> T,
-        set: fn(&mut Settings, T),
-        cx: &mut Context<Self>,
-    ) -> SRow {
-        let scope = self.pages.scope.clone();
-        let shown = (scope.as_ref()).map_or_else(|| self.edited().clone(), |p| self.edited().of(p));
-        let now = get(&shown);
-        let everywhere = get(self.edited());
-        let default_val = get(&Settings::default());
-        let held = scope.is_some() && now != everywhere;
-        let over_by = scope.as_ref().map(|p| {
-            SharedString::from(
-                self.project_name(&crate::desk::Place::new(self.pages.on, p.clone())),
-            )
-        });
-        let inherited = choices
-            .iter()
-            .find(|(_, v)| *v == everywhere)
-            .map(|(l, _)| crate::tr(l))
-            .unwrap_or_default();
-        let translated = choices.map(|(l, v)| (crate::tr(l), v));
-        let (d_reset, d_mod, d_pick) = (cx.entity(), cx.entity(), cx.entity());
-        self.srow(id, crate::tr(title), crate::tr(about))
-            .project_override(held, over_by, inherited, move |_, cx| {
-                d_reset.update(cx, |this, cx| {
-                    if let Some(p) = this.pages.scope.clone() {
-                        this.edited_mut().hold(&p, |s| set(s, everywhere));
-                        this.save_edited();
-                        this.settings_took(cx);
-                    }
-                    cx.notify();
-                });
-            })
-            .modified(scope.is_none() && now != default_val, move |_, cx| {
-                d_mod.update(cx, |this, cx| {
-                    set(this.edited_mut(), default_val);
-                    this.save_edited();
-                    this.settings_took(cx);
-                    cx.notify();
-                });
-            })
-            .select(translated, &now, move |picked, _, cx| {
-                let sc = scope.clone();
-                d_pick.update(cx, |this, cx| {
-                    match &sc {
-                        Some(p) => this.edited_mut().hold(p, |s| set(s, picked)),
-                        None => set(this.edited_mut(), picked),
-                    }
-                    this.save_edited();
-                    this.settings_took(cx);
-                    cx.notify();
-                });
-            })
     }
 
     #[allow(
@@ -452,6 +387,7 @@ impl Desk {
             let desk_batch = cx.entity();
             let desk_single = cx.entity();
             let lookup_single = lookup.clone();
+            let offline = self.edited_offline();
 
             let cols = vec![
                 DataTableColumn::new("branch", crate::tr("Branch")),
@@ -472,6 +408,7 @@ impl Desk {
                         )
                         .variant(ButtonVariant::Ghost)
                         .size(ButtonSize::Sm)
+                        .disabled(offline)
                         .on_click(move |_, _, cx| {
                             if let Some((wt, key)) = found.clone() {
                                 d.update(cx, |this, cx| {
@@ -484,10 +421,10 @@ impl Desk {
                     }),
             ];
 
-            DataTable::new("worktrees-active-table")
+            let mut table = DataTable::new("worktrees-active-table")
                 .columns(cols)
                 .rows(rows)
-                .selectable(true)
+                .selectable(!offline)
                 .search(false)
                 .size(TableSize::Md)
                 .layer(LayerLevel::One)
@@ -497,8 +434,9 @@ impl Desk {
                         crate::tr_with("%{n} selected", &[("n", &n)])
                     }),
                     ..DataTableText::default()
-                })
-                .batch_actions(vec![
+                });
+            if !offline {
+                table = table.batch_actions(vec![
                     BatchAction::new(crate::tr("Delete selected"), move |ids, _, cx| {
                         let to_rm: Vec<(crate::git::Worktree, u64)> = ids
                             .iter()
@@ -510,6 +448,9 @@ impl Desk {
                             })
                             .collect();
                         desk_batch.update(cx, |this, cx| {
+                            if this.edited_offline() {
+                                return;
+                            }
                             for (wt, key) in to_rm {
                                 this.remove_checkout(wt, key);
                             }
@@ -517,8 +458,9 @@ impl Desk {
                         });
                     })
                     .icon(CarbonIcon::TrashCan),
-                ])
-                .into_any_element()
+                ]);
+            }
+            table.into_any_element()
         };
 
         SGroup::of(

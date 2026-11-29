@@ -33,6 +33,7 @@ use u0ui::{
 use crate::{fonts::Faces, theme, ui};
 
 type ResetHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+type ControlBuilder = Box<dyn FnOnce(bool) -> AnyElement>;
 
 /// One Carbon setting row (`SRow.dc.html`): 64px min-height, `16px 20px`
 /// padding, `32px` gap, `14/20` title + `12/16` description on the left, and a
@@ -50,13 +51,13 @@ pub struct SRow {
     badge: Option<SharedString>,
     desc: SharedString,
     keywords: Vec<SharedString>,
-    control: Option<AnyElement>,
+    control: Option<ControlBuilder>,
+    switch_checked: Option<bool>,
     overridden: bool,
     overridden_by: Option<SharedString>,
     inherited: Option<SharedString>,
     modified: bool,
     managed: bool,
-    managed_state: Option<SharedString>,
     policy: Option<SharedString>,
     error: Option<SharedString>,
     unreadable: bool,
@@ -74,12 +75,12 @@ impl SRow {
             desc: SharedString::default(),
             keywords: Vec::new(),
             control: None,
+            switch_checked: None,
             overridden: false,
             overridden_by: None,
             inherited: None,
             modified: false,
             managed: false,
-            managed_state: None,
             policy: None,
             error: None,
             unreadable: false,
@@ -125,6 +126,10 @@ impl SRow {
     }
 
     fn add_policy_key(mut self, key: &str) -> Self {
+        if crate::policy::current().is_err() {
+            self.disabled = true;
+            return self;
+        }
         let dotted = key.replace('-', ".");
         let outer = dotted.split_once('.').map_or(key, |(k, _)| k);
         if let Some(by) = crate::policy::locked(key)
@@ -155,7 +160,7 @@ impl SRow {
     /// `settings.json` did not read: locks the control and shows the alert line
     /// so nothing is saved over a file u0 could not parse.
     pub fn unreadable(mut self, unreadable: bool) -> Self {
-        self.unreadable = unreadable;
+        self.unreadable |= unreadable;
         self
     }
 
@@ -168,9 +173,10 @@ impl SRow {
     }
 
     /// Disable interaction (for global-only rows while a project scope is
-    /// selected atop the page).
+    /// selected atop the page). Additive so a subsequent `.disabled(scoped)`
+    /// never clears an earlier offline or policy lock.
     pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
+        self.disabled |= disabled;
         self
     }
 
@@ -213,7 +219,8 @@ impl SRow {
 
     /// Attach an arbitrary right-rail control element.
     pub fn control(mut self, control: impl IntoElement) -> Self {
-        self.control = Some(control.into_any_element());
+        let el = control.into_any_element();
+        self.control = Some(Box::new(move |_| el));
         self
     }
 
@@ -224,16 +231,15 @@ impl SRow {
         checked: bool,
         on_change: impl Fn(bool, &mut Window, &mut App) + 'static,
     ) -> Self {
-        if self.managed {
-            self.managed_state = Some(crate::tr(if checked { "On" } else { "Off" }));
-        }
-        let locked = self.is_locked();
-        self.control = Some(
-            switch((self.id.clone(), "sw"), self.title.clone(), checked)
+        self.switch_checked = Some(checked);
+        let id = (self.id.clone(), "sw");
+        let title = self.title.clone();
+        self.control = Some(Box::new(move |locked| {
+            switch(id, title, checked)
                 .disabled(locked)
                 .on_checked_change(on_change)
-                .into_any_element(),
-        );
+                .into_any_element()
+        }));
         self
     }
 
@@ -245,14 +251,11 @@ impl SRow {
         current: T,
         on_pick: impl Fn(T, &mut Window, &mut App) + 'static,
     ) -> Self {
-        let locked = self.is_locked();
-        self.control = Some(segmented(
-            (self.id.clone(), "seg"),
-            choices,
-            current,
-            locked,
-            on_pick,
-        ));
+        let id = (self.id.clone(), "seg");
+        let list: Vec<(SharedString, T)> = choices.into_iter().collect();
+        self.control = Some(Box::new(move |locked| {
+            segmented(id, list, current, locked, on_pick)
+        }));
         self
     }
 
@@ -263,31 +266,33 @@ impl SRow {
         current: &T,
         on_pick: impl Fn(T, &mut Window, &mut App) + 'static,
     ) -> Self {
-        let locked = self.is_locked();
-        self.control = Some(select(
-            (self.id.clone(), "sel"),
-            choices,
-            current,
-            locked,
-            on_pick,
-        ));
+        let id = (self.id.clone(), "sel");
+        let list: Vec<(SharedString, T)> = choices.into_iter().collect();
+        let cur = current.clone();
+        self.control = Some(Box::new(move |locked| {
+            select(id, list, &cur, locked, on_pick)
+        }));
         self
     }
 
     /// `300px` `field-02` text input (`mono: true` for paths, prefixes and
     /// commands).
     pub fn text_input(mut self, state: &Entity<InputState>, faces: &Faces, mono: bool) -> Self {
-        let locked = self.is_locked();
-        let field = div()
-            .w(px(300.))
-            .when(mono, |d| d.font_family(faces.mono.clone()))
-            .child(
-                CarbonInput::new((self.id.clone(), "input"), state)
-                    .layer(LayerLevel::Two)
-                    .size(FieldSize::Sm)
-                    .disabled(locked),
-            );
-        self.control = Some(field.into_any_element());
+        let id = (self.id.clone(), "input");
+        let state = state.clone();
+        let mono_family = faces.mono.clone();
+        self.control = Some(Box::new(move |locked| {
+            div()
+                .w(px(300.))
+                .when(mono, |d| d.font_family(mono_family))
+                .child(
+                    CarbonInput::new(id, &state)
+                        .layer(LayerLevel::Two)
+                        .size(FieldSize::Sm)
+                        .disabled(locked),
+                )
+                .into_any_element()
+        }));
         self
     }
 
@@ -298,14 +303,23 @@ impl SRow {
         variant: ButtonVariant,
         on_click: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
-        let locked = self.is_locked();
-        let btn = Button::new((self.id.clone(), "btn"), label)
-            .variant(variant)
-            .size(ButtonSize::Sm)
-            .disabled(locked)
-            .on_click(move |_, w, cx| on_click(w, cx));
-        self.control = Some(btn.into_any_element());
+        let id = (self.id.clone(), "btn");
+        let label = label.into();
+        self.control = Some(Box::new(move |locked| {
+            Button::new(id, label)
+                .variant(variant)
+                .size(ButtonSize::Sm)
+                .disabled(locked)
+                .on_click(move |_, w, cx| on_click(w, cx))
+                .into_any_element()
+        }));
         self
+    }
+
+    #[cfg(test)]
+    fn build_control(self) -> (bool, Option<AnyElement>) {
+        let locked = self.is_locked();
+        (locked, self.control.map(|build| build(locked)))
     }
 }
 
@@ -478,19 +492,25 @@ impl RenderOnce for SRow {
             .children(error_line)
             .children(modified_note);
 
+        let managed_state = self
+            .managed
+            .then_some(self.switch_checked)
+            .flatten()
+            .map(|checked| crate::tr(if checked { "On" } else { "Off" }));
+        let control = self.control.map(|build| build(locked));
         let right_ctl = div()
             .relative()
             .flex()
             .flex_none()
             .items_center()
             .gap(px(12.))
-            .children(self.managed_state.map(|state| {
+            .children(managed_state.map(|state| {
                 ui::text(faces, state)
                     .text_size(px(crate::style::BODY))
                     .line_height(px(20.))
                     .text_color(theme::text2())
             }))
-            .children(self.control)
+            .children(control)
             .when(locked, |d| {
                 d.when(self.disabled && !self.managed, |d| d.opacity(0.55))
                     .child(div().absolute().inset_0().occlude())
@@ -814,4 +834,59 @@ pub fn carbon_page_with_tail(
         .overflow_y_scrollbar()
         .id(scroll_id)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use super::*;
+
+    #[test]
+    fn disabled_and_unreadable_propagate_to_controls_regardless_of_builder_order() {
+        let seen_switch = Rc::new(Cell::new(None));
+        let seen_clone = seen_switch.clone();
+        let mut row = SRow::new("sw-row", "Switch row");
+        row.control = Some(Box::new(move |locked| {
+            seen_clone.set(Some(locked));
+            div().into_any_element()
+        }));
+        let (locked, built) = row.disabled(true).build_control();
+        assert!(locked);
+        assert!(built.is_some());
+        assert_eq!(seen_switch.get(), Some(true));
+
+        let (locked, _) = SRow::new("post-switch", "Post switch")
+            .switch(true, |_, _, _| {})
+            .disabled(true)
+            .build_control();
+        assert!(locked);
+
+        let (locked, _) = SRow::new("post-segmented", "Post segmented")
+            .segmented([("A".into(), 0u8), ("B".into(), 1u8)], 0u8, |_, _, _| {})
+            .unreadable(true)
+            .build_control();
+        assert!(locked);
+
+        let (locked, _) = SRow::new("post-select", "Post select")
+            .select([("A".into(), 0u8), ("B".into(), 1u8)], &0u8, |_, _, _| {})
+            .disabled(true)
+            .build_control();
+        assert!(locked);
+
+        let (locked, _) = SRow::new("post-button", "Post button")
+            .button("Run", ButtonVariant::Tertiary, |_, _| {})
+            .disabled(true)
+            .build_control();
+        assert!(locked);
+
+        // Additive `.disabled(false)` after `.disabled(true)` never unlocks an
+        // offline or policy-locked row.
+        let still_locked = SRow::new("additive", "Additive")
+            .disabled(true)
+            .switch(false, |_, _, _| {})
+            .disabled(false);
+        assert!(still_locked.is_locked());
+    }
 }

@@ -134,19 +134,23 @@ impl Desk {
         })
         .on_click(move |_, window, cx| {
             desk_click.update(cx, |this, cx| this.edit_task(id, window, cx));
-        })
-        .on_run(move |_, cx| {
-            desk_run.update(cx, |this, cx| {
-                this.run_task(id);
-                cx.notify();
-            });
-        })
-        .on_toggle(move |_, _, cx| {
-            desk_tog.update(cx, |this, cx| {
-                this.pause_task(id);
-                cx.notify();
-            });
         });
+        let offline = self.edited_offline();
+        if !offline {
+            row = row
+                .on_run(move |_, cx| {
+                    desk_run.update(cx, |this, cx| {
+                        this.run_task(id);
+                        cx.notify();
+                    });
+                })
+                .on_toggle(move |_, _, cx| {
+                    desk_tog.update(cx, |this, cx| {
+                        this.pause_task(id);
+                        cx.notify();
+                    });
+                });
+        }
 
         if let Some(n) = next_run {
             row = row.next_run(n);
@@ -157,7 +161,23 @@ impl Desk {
         if let Some(lr) = last_run {
             row = row.last_run(lr);
         }
-        row.into_any_element()
+        div()
+            .relative()
+            .w_full()
+            .child(row)
+            .when(offline, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .right_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(88.))
+                        .cursor_not_allowed()
+                        .occlude(),
+                )
+            })
+            .into_any_element()
     }
 
     /// The Scheduled tasks tab (`SetScheduled`): intro with `Maintenance` link,

@@ -682,6 +682,9 @@ impl Desk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !matches!(tab, Tab::Threads | Tab::Worktrees) {
+            self.pages.scope = None;
+        }
         if self.pages.tab != tab || self.pages.agent.is_some() {
             self.pages.tab = tab;
             self.pages.agent = None;
@@ -745,6 +748,12 @@ impl Desk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if self.is_read_only_host(self.pages.on) {
+            self.pages.on = Host::HERE;
+            self.pages.agent = None;
+            self.pages.project = None;
+            self.pages.scope = None;
+        }
         let query = self
             .pages
             .settings_search
@@ -1095,7 +1104,7 @@ impl Desk {
                     for (id, name) in agent_names.iter().cloned() {
                         rows.push(self.settings_agent_nav_row(
                             faces,
-                            self.pages.on,
+                            shown_host,
                             id,
                             name,
                             &visible_targets,

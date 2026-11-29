@@ -269,6 +269,7 @@ impl Desk {
                     CarbonButton::new("diag-refresh", crate::tr("Read again"))
                         .variant(ButtonVariant::Ghost)
                         .size(ButtonSize::Sm)
+                        .disabled(self.edited_offline())
                         .on_click(move |_, _, cx| {
                             d_refresh.update(cx, |this, _| this.diagnose(this.pages.on));
                         }),
@@ -323,7 +324,7 @@ impl Desk {
 
     fn storage_group(&self, cx: &mut Context<Self>) -> SGroup {
         let free = self.pages.sizes.free_bytes;
-        let can_tidy = self.store_refused(self.pages.on).is_none();
+        let can_tidy = !self.edited_offline() && self.store_refused(self.pages.on).is_none();
         let storage_items: Vec<StorageItem> = (self.pages.sizes.buckets.iter())
             .map(|b| {
                 let mut detail = if free > 0 && b.label == "Worktrees" {
@@ -448,15 +449,16 @@ impl Desk {
         let desk = cx.entity();
         let mut texts = ProcessTreeTexts::default();
         texts.headers[4] = crate::tr("Stop");
-        ProcessTree::new("diagnostics-procs-tree", tree)
+        let mut proc_tree = ProcessTree::new("diagnostics-procs-tree", tree)
             .render_mark(move |p| {
                 p.kind
                     .as_ref()
                     .and_then(|k| marks.get(k))
                     .map(|m| ui::mark(&faces, m, 14.))
             })
-            .texts(texts)
-            .on_stop(move |pid, _, cx| {
+            .texts(texts);
+        if !self.edited_offline() {
+            proc_tree = proc_tree.on_stop(move |pid, _, cx| {
                 if root_pid == Some(pid) {
                     return;
                 }
@@ -472,6 +474,8 @@ impl Desk {
                         this.stop_process(this.pages.on, pid);
                     }
                 });
-            })
+            });
+        }
+        proc_tree
     }
 }

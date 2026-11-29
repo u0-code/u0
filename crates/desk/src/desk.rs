@@ -2132,9 +2132,17 @@ impl Desk {
                 let level = self
                     .settings_on(hub::Host::HERE)
                     .telemetry
-                    .unwrap_or(crate::telemetry::Level::Usage);
+                    .unwrap_or(crate::telemetry::Level::Off);
                 self.pages.telemetry_level = level;
                 self.pages.sent = Default::default();
+            }
+            crate::pages::Tab::Writing => {
+                let w = self.settings_on(on).writer.clone();
+                (self.pages.changes).update(cx, |i, cx| i.set_value(w.changes, window, cx));
+                (self.pages.titles).update(cx, |i, cx| i.set_value(w.titles, window, cx));
+                (self.pages.branches).update(cx, |i, cx| i.set_value(w.branches, window, cx));
+                (self.pages.transcripts).update(cx, |i, cx| i.set_value(w.transcripts, window, cx));
+                (self.pages.guides).update(cx, |i, cx| i.set_value(w.guides, window, cx));
             }
             crate::pages::Tab::Appearance => self.read_themes(cx),
             crate::pages::Tab::SourceControl => self.call(on, Call::Forges),

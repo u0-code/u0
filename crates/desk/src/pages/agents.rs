@@ -584,30 +584,35 @@ impl Desk {
         let (id_more, id_run, id_signed, id_path) = (id.clone(), id.clone(), id.clone(), id);
         let (desk_more, desk_run, desk_signed, desk_path) =
             (cx.entity(), cx.entity(), cx.entity(), cx.entity());
-        card.on_more(move |window, cx| {
-            let id = id_more.clone();
-            desk_more.update(cx, |this, cx| this.open_agent(host, &id, window, cx));
-        })
-        .on_run(move |_, cx| {
-            let id = id_run.clone();
-            desk_run.update(cx, |this, cx| {
-                this.pages.agent_signing_in = Some(id.clone());
-                this.sign_in_agent(host, &id, cx);
-                cx.notify();
+        let offline = self.edited_offline();
+        let mut card = card
+            .on_more(move |window, cx| {
+                let id = id_more.clone();
+                desk_more.update(cx, |this, cx| this.open_agent(host, &id, window, cx));
+            })
+            .on_set_path(move |window, cx| {
+                let id = id_path.clone();
+                desk_path.update(cx, |this, cx| this.open_agent(host, &id, window, cx));
             });
-        })
-        .on_signed_in(move |_, cx| {
-            let id = id_signed.clone();
-            desk_signed.update(cx, |this, cx| {
-                this.pages.agent_signing_in = None;
-                this.recheck_auth(host, &id, cx);
-            });
-        })
-        .on_set_path(move |window, cx| {
-            let id = id_path.clone();
-            desk_path.update(cx, |this, cx| this.open_agent(host, &id, window, cx));
-        })
-        .into_any_element()
+        if !offline {
+            card = card
+                .on_run(move |_, cx| {
+                    let id = id_run.clone();
+                    desk_run.update(cx, |this, cx| {
+                        this.pages.agent_signing_in = Some(id.clone());
+                        this.sign_in_agent(host, &id, cx);
+                        cx.notify();
+                    });
+                })
+                .on_signed_in(move |_, cx| {
+                    let id = id_signed.clone();
+                    desk_signed.update(cx, |this, cx| {
+                        this.pages.agent_signing_in = None;
+                        this.recheck_auth(host, &id, cx);
+                    });
+                });
+        }
+        card.into_any_element()
     }
 
     fn custom_agent_card(
@@ -713,7 +718,9 @@ impl Desk {
         let custom_locked = crate::policy::locked("custom_agents").is_some()
             || crate::policy::locked("enabled").is_some()
             || readonly;
-        let accounts_locked = crate::policy::locked("accounts").is_some() || readonly;
+        let accounts_locked = crate::policy::locked("enabled").is_some()
+            || crate::policy::locked("env").is_some()
+            || readonly;
         if self.pages.show_add_custom_agent {
             box_div = box_div
                 .child(
@@ -923,6 +930,13 @@ impl Desk {
             cx.entity(),
         );
 
+        let offline = self.edited_offline();
+        let enabled_locked = crate::policy::locked("enabled").is_some()
+            || crate::policy::current().is_err()
+            || self.edited_unreadable()
+            || offline;
+        let switch_shown =
+            agent_state != AgentState::Missing && !matches!(stage, Some(Stage::Installing(_)));
         let mark = ui::mark(crate::fonts::faces(cx), &self.mark_of(&id), 24.);
         let mut row = AgentRow::new(
             SharedString::from(format!("reg-agent-{}-{id}", host.0)),
@@ -941,29 +955,49 @@ impl Desk {
             d_inst.update(cx, |this, cx| {
                 this.open_agent(host, &id, window, cx);
             });
-        })
-        .on_update(move |_, cx| {
-            let id = id_upd.clone();
-            d_upd.update(cx, |this, cx| this.install(host, &id, cx));
-        })
-        .on_sign_in(move |_, cx| {
-            let id = id_sign.clone();
-            d_sign.update(cx, |this, cx| this.sign_in_agent(host, &id, cx));
-        })
-        .on_cancel(move |_, cx| {
-            let id = id_cancel.clone();
-            d_cancel.update(cx, |this, cx| this.cancel_install(host, &id, cx));
-        })
-        .on_toggle(move |_, _, cx| {
-            let id = id_tog.clone();
-            d_tog.update(cx, |this, cx| this.toggle_agent(host, &id, cx));
         });
+        if !offline {
+            row = row
+                .on_update(move |_, cx| {
+                    let id = id_upd.clone();
+                    d_upd.update(cx, |this, cx| this.install(host, &id, cx));
+                })
+                .on_sign_in(move |_, cx| {
+                    let id = id_sign.clone();
+                    d_sign.update(cx, |this, cx| this.sign_in_agent(host, &id, cx));
+                })
+                .on_cancel(move |_, cx| {
+                    let id = id_cancel.clone();
+                    d_cancel.update(cx, |this, cx| this.cancel_install(host, &id, cx));
+                });
+        }
+        if !enabled_locked {
+            row = row.on_toggle(move |_, _, cx| {
+                let id = id_tog.clone();
+                d_tog.update(cx, |this, cx| this.toggle_agent(host, &id, cx));
+            });
+        }
 
         if !matches!(stage, Some(Stage::Installing(_))) {
             row = row.accent(1);
         }
 
-        div().w_full().child(row)
+        div()
+            .relative()
+            .w_full()
+            .child(row)
+            .when(enabled_locked && switch_shown, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .right_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(52.))
+                        .cursor_not_allowed()
+                        .occlude(),
+                )
+            })
     }
 
     fn agents_models_group(&self, host: crate::hub::Host, cx: &mut Context<Self>) -> SGroup {
@@ -979,8 +1013,8 @@ impl Desk {
         }
 
         let settings = self.edited();
-        let writer_agent = self.settings.writer.agent.as_deref();
-        let writer_model = self.settings.writer.model.as_deref();
+        let writer_agent = settings.writer.agent.as_deref();
+        let writer_model = settings.writer.model.as_deref();
 
         let mut entries: Vec<ModelEntry> = Vec::new();
         for slot in self.slots_on(host) {
@@ -1067,7 +1101,10 @@ impl Desk {
             })
             .collect();
         let desk_toggle = cx.entity();
-        let offline = self.edited_offline() || self.edited_unreadable();
+        let models_locked = self.edited_offline()
+            || self.edited_unreadable()
+            || crate::policy::current().is_err()
+            || crate::policy::locked("hidden_models").is_some();
 
         let rows: Vec<DataTableRow> = entries
             .into_iter()
@@ -1098,7 +1135,7 @@ impl Desk {
                             .label(label.clone())
                             .hide_label(true)
                             .checked(checked)
-                            .disabled(offline)
+                            .disabled(models_locked)
                             .on_checked_change(move |show, _, cx| {
                                 if let Some((aid, mid, _)) = &info {
                                     let (aid, mid) = (aid.clone(), mid.clone());

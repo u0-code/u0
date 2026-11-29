@@ -120,7 +120,10 @@ impl Desk {
     /// policy locks it, the settings file did not read, or the server they
     /// are of is out of reach.
     fn held(&self, key: &str) -> bool {
-        crate::policy::locked(key).is_some() || self.edited_unreadable() || self.edited_offline()
+        crate::policy::current().is_err()
+            || crate::policy::locked(key).is_some()
+            || self.edited_unreadable()
+            || self.edited_offline()
     }
 
     /// Whether the agent sub-page for `id` on `host` matches `query`.
@@ -342,14 +345,17 @@ impl Desk {
         }
 
         let mut acts = div().flex().flex_wrap().gap(px(8.)).mt(px(12.));
+        let offline = self.edited_offline();
         let own = |s: &str| s.to_owned();
         match &stage {
             Stage::Installing(_) => {
                 let a = own(id);
                 acts = acts.child(
-                    button("cancel-install", crate::tr("Cancel"), ButtonVariant::Ghost).on_click(
-                        cx.listener(move |this, _, _, cx| this.cancel_install(host, &a, cx)),
-                    ),
+                    button("cancel-install", crate::tr("Cancel"), ButtonVariant::Ghost)
+                        .disabled(offline)
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.cancel_install(host, &a, cx)),
+                        ),
                 );
             }
             Stage::Missing(Missing::Download) => {
@@ -361,6 +367,7 @@ impl Desk {
                         ButtonVariant::Tertiary,
                     )
                     .icon(CarbonIcon::Download)
+                    .disabled(offline)
                     .on_click(cx.listener(move |this, _, _, cx| this.install(host, &a, cx))),
                 );
             }
@@ -375,6 +382,7 @@ impl Desk {
                 acts = acts
                     .child(
                         button("recheck", crate::tr("Try again"), ButtonVariant::Tertiary)
+                            .disabled(offline)
                             .on_click(
                                 cx.listener(move |this, _, _, cx| this.recheck(host, &a, cx)),
                             ),
@@ -392,6 +400,7 @@ impl Desk {
                         crate::tr("Check that it speaks ACP"),
                         ButtonVariant::Tertiary,
                     )
+                    .disabled(offline)
                     .on_click(cx.listener(move |this, _, _, cx| this.recheck(host, &a, cx))),
                 );
             }
@@ -400,6 +409,7 @@ impl Desk {
                 acts = acts.child(
                     button("start", crate::tr("New thread"), ButtonVariant::Tertiary)
                         .icon(CarbonIcon::Add)
+                        .disabled(offline)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             let place = (this.chosen_project())
                                 .filter(|p| p.host == host)
@@ -441,6 +451,7 @@ impl Desk {
                     ButtonVariant::Tertiary,
                 )
                 .icon(CarbonIcon::Download)
+                .disabled(offline)
                 .on_click(cx.listener(move |this, _, _, cx| this.install(host, &a, cx))),
             );
         }
@@ -452,6 +463,7 @@ impl Desk {
                     crate::tr("Sign in"),
                     ButtonVariant::Tertiary,
                 )
+                .disabled(offline)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.pages.agent_signing_in = Some(a.clone());
                     this.sign_in_agent(host, &a, cx);
@@ -468,6 +480,7 @@ impl Desk {
             let a = own(id);
             acts = acts.child(
                 button("log-out", crate::tr("Log out"), ButtonVariant::Ghost)
+                    .disabled(offline)
                     .on_click(cx.listener(move |this, _, _, cx| this.log_out(host, &a, cx))),
             );
         }
@@ -479,6 +492,7 @@ impl Desk {
                     crate::tr("Uninstall"),
                     ButtonVariant::DangerGhost,
                 )
+                .disabled(offline)
                 .on_click(
                     cx.listener(move |this, _, window, cx| this.uninstall(host, &a, window, cx)),
                 ),
@@ -563,55 +577,56 @@ impl Desk {
             _ => {}
         }
         let slot = self.slot(host, id);
+        let offline = self.edited_offline();
         if let Some(Auth::Needed(why)) = slot.map(|s| &s.auth) {
-            let desk = cx.entity();
-            let a = id.to_owned();
-            alerts.push(
-                ui::alert("agent-sign-in", AlertVariant::Info)
-                    .title(crate::tr_with("Sign in to %{name}", &named))
-                    .words(crate::tr_with(
-                        "%{name} says: %{why}",
-                        &[("name", &name), ("why", why)],
-                    ))
-                    .action(
-                        AlertAction::new(crate::tr("I've signed in")).on_click(move |_, cx| {
-                            desk.update(cx, |this, cx| {
-                                this.pages.agent_signing_in = None;
-                                this.recheck_auth(host, &a, cx);
-                            });
-                        }),
-                    )
-                    .into_any_element(),
-            );
+            let mut alert = ui::alert("agent-sign-in", AlertVariant::Info)
+                .title(crate::tr_with("Sign in to %{name}", &named))
+                .words(crate::tr_with(
+                    "%{name} says: %{why}",
+                    &[("name", &name), ("why", why)],
+                ));
+            if !offline {
+                let desk = cx.entity();
+                let a = id.to_owned();
+                alert = alert.action(AlertAction::new(crate::tr("I've signed in")).on_click(
+                    move |_, cx| {
+                        desk.update(cx, |this, cx| {
+                            this.pages.agent_signing_in = None;
+                            this.recheck_auth(host, &a, cx);
+                        });
+                    },
+                ));
+            }
+            alerts.push(alert.into_any_element());
         } else if let Some(acct_id) = &self.pages.agent_signing_in
             && (acct_id == id
                 || crate::registry::instance(acct_id).0 == crate::registry::instance(id).0)
         {
             let acct_name = self.name_of(acct_id);
-            let a = acct_id.clone();
-            let desk = cx.entity();
-            alerts.push(
-                u0ui::components::alert::Alert::new("agent-signing-in")
-                    .variant(AlertVariant::Info)
-                    .full_width(true)
-                    .title(crate::tr_with(
-                        "Signing in to %{name}",
-                        &[("name", &acct_name)],
-                    ))
-                    .words(crate::tr(
-                        "Finish signing in using the terminal window, then confirm below.",
-                    ))
-                    .action(
-                        AlertAction::new(crate::tr("I've signed in")).on_click(move |_, cx| {
-                            let target = a.clone();
-                            desk.update(cx, |this, cx| {
-                                this.pages.agent_signing_in = None;
-                                this.recheck_auth(host, &target, cx);
-                            });
-                        }),
-                    )
-                    .into_any_element(),
-            );
+            let mut alert = u0ui::components::alert::Alert::new("agent-signing-in")
+                .variant(AlertVariant::Info)
+                .full_width(true)
+                .title(crate::tr_with(
+                    "Signing in to %{name}",
+                    &[("name", &acct_name)],
+                ))
+                .words(crate::tr(
+                    "Finish signing in using the terminal window, then confirm below.",
+                ));
+            if !offline {
+                let a = acct_id.clone();
+                let desk = cx.entity();
+                alert = alert.action(AlertAction::new(crate::tr("I've signed in")).on_click(
+                    move |_, cx| {
+                        let target = a.clone();
+                        desk.update(cx, |this, cx| {
+                            this.pages.agent_signing_in = None;
+                            this.recheck_auth(host, &target, cx);
+                        });
+                    },
+                ));
+            }
+            alerts.push(alert.into_any_element());
         }
         if let Some(Stage::Running { .. }) = slot.map(|s| &s.stage)
             && let Some(init) = slot.and_then(|s| s.known.as_ref())
@@ -642,11 +657,12 @@ impl Desk {
         let agent = crate::registry::instance(id).0.to_owned();
         let var = crate::registry::known(&agent).and_then(|k| k.4);
         let settings = self.settings_on(host);
-        let held = self.held("enabled");
+        let offline = self.edited_offline();
+        let held = self.held("enabled") || self.held("env");
         let mut section = SettingsSection::new(crate::tr("Accounts")).description(crate::tr(
             "Another account is the agent run again with its own sign-in and settings, side by side with this one. A thread begun in it stays with it.",
         ));
-        if let Some(by) = managed(faces, "enabled") {
+        if let Some(by) = managed(faces, "enabled").or_else(|| managed(faces, "env")) {
             section = section.action(by);
         }
 
@@ -703,6 +719,7 @@ impl Desk {
                         crate::tr("Sign in"),
                         ButtonVariant::Tertiary,
                     )
+                    .disabled(offline)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.pages.agent_signing_in = Some(a_main.clone());
                         this.sign_in_agent(host, &a_main, cx);
@@ -711,9 +728,11 @@ impl Desk {
             })
             .when(can_logout_main, |r| {
                 r.child(
-                    button("main-log-out", crate::tr("Log out"), ButtonVariant::Ghost).on_click(
-                        cx.listener(move |this, _, _, cx| this.log_out(host, &a_main_out, cx)),
-                    ),
+                    button("main-log-out", crate::tr("Log out"), ButtonVariant::Ghost)
+                        .disabled(offline)
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.log_out(host, &a_main_out, cx)),
+                        ),
                 )
             }),
         );
@@ -769,6 +788,7 @@ impl Desk {
                                 crate::tr("Sign in"),
                                 ButtonVariant::Tertiary,
                             )
+                            .disabled(offline)
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
                                     this.pages.agent_signing_in = Some(sign.clone());
@@ -898,17 +918,15 @@ impl Desk {
                 let (desk_c, desk_s) = (cx.entity(), cx.entity());
                 let (a_c, v_c) = (agent.clone(), var.clone());
                 let (a_s, v_s) = (agent.clone(), var.clone());
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .child(
-                        SecretField::new(SharedString::from(format!(
-                            "var-secret-{}-{id}-{n}",
-                            host.0
-                        )))
-                        .level(LayerLevel::Two)
-                        .source(source)
-                        .value(shown_val)
+                let mut field = SecretField::new(SharedString::from(format!(
+                    "var-secret-{}-{id}-{n}",
+                    host.0
+                )))
+                .level(LayerLevel::Two)
+                .source(source)
+                .value(shown_val);
+                if !held {
+                    field = field
                         .on_change(move |text, _, cx| {
                             let (a, v) = (a_c.clone(), v_c.clone());
                             let txt = text.to_string();
@@ -950,8 +968,17 @@ impl Desk {
                                 this.save_settings_on(host);
                                 cx.notify();
                             });
-                        }),
-                    )
+                        });
+                }
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .when(held, |d| d.opacity(0.5))
+                    .child(field)
+                    .when(held, |d| {
+                        d.child(div().absolute().inset_0().cursor_not_allowed().occlude())
+                    })
                     .into_any_element()
             } else {
                 let plain = value.clone().unwrap_or_default();
@@ -973,6 +1000,9 @@ impl Desk {
                                 let val = state.read(cx).value().to_string();
                                 let (a, v) = (a_b.clone(), v_b.clone());
                                 desk_b.update(cx, |this, cx| {
+                                    if this.held("env") {
+                                        return;
+                                    }
                                     this.settings_on_mut(host)
                                         .env
                                         .entry(a.clone())

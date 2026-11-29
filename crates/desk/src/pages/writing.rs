@@ -36,10 +36,11 @@ impl Desk {
     ) -> AnyElement {
         let desk_suggest = cx.entity();
         let desk_suggest_reset = cx.entity();
-        let suggest_now = self.settings.writer.suggest;
+        let edited = self.edited();
+        let suggest_now = edited.writer.suggest;
         let suggest_def = crate::settings::Writer::default().suggest;
         let mut writer_agent_row = self
-            .local_srow(
+            .srow(
                 "writer-agent",
                 crate::tr("Writer"),
                 crate::tr(
@@ -52,13 +53,13 @@ impl Desk {
         writer_agent_row = writer_agent_row.control(self.writer_pick(agent_locked, cx));
 
         let mut writer_model_row = self
-            .local_srow(
+            .srow(
                 "writer-model",
                 crate::tr("Model"),
                 crate::tr("The writer's model, as its agent lists them."),
             )
             .policy_key("writer.model")
-            .disabled(self.settings.writer.agent.is_none());
+            .disabled(self.edited_offline() || edited.writer.agent.is_none());
         let model_locked = writer_model_row.is_locked();
         writer_model_row = writer_model_row.control(self.writer_model(model_locked, cx));
 
@@ -67,7 +68,7 @@ impl Desk {
             vec![
                 writer_agent_row,
                 writer_model_row,
-                self.local_srow(
+                self.srow(
                     "suggest",
                     crate::tr("Suggest what to say next"),
                     crate::tr(
@@ -78,15 +79,15 @@ impl Desk {
                 .keywords(["Tab"])
                 .modified(suggest_now != suggest_def, move |_, cx| {
                     desk_suggest_reset.update(cx, |this, cx| {
-                        this.settings.writer.suggest = suggest_def;
-                        this.save_settings();
+                        this.edited_mut().writer.suggest = suggest_def;
+                        this.save_edited();
                         cx.notify();
                     });
                 })
                 .switch(suggest_now, move |on, _, cx| {
                     desk_suggest.update(cx, |this, cx| {
-                        this.settings.writer.suggest = on;
-                        this.save_settings();
+                        this.edited_mut().writer.suggest = on;
+                        this.save_edited();
                         cx.notify();
                     });
                 }),
@@ -108,7 +109,7 @@ impl Desk {
         } else {
             "Off"
         });
-        let guides_custom = !self.settings.writer.guides.trim().is_empty();
+        let guides_custom = !self.edited().writer.guides.trim().is_empty();
         let guides_open = self.pages.writing_guides_open;
         let guides_locked = self.writer_key_locked("writer.guides");
         let transcripts_locked = self.writer_key_locked("writer.transcripts");
@@ -350,12 +351,14 @@ impl Desk {
     }
 
     fn writer_health_alert(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let agent_id = self.settings.writer.agent.as_deref().or_else(|| {
-            self.slots_on(Host::HERE)
-                .next()
-                .map(|s| s.entry.id.as_str())
-        })?;
-        let slot = self.slot(Host::HERE, agent_id)?;
+        let host = self.pages.on;
+        let agent_id = self
+            .edited()
+            .writer
+            .agent
+            .as_deref()
+            .or_else(|| self.slots_on(host).next().map(|s| s.entry.id.as_str()))?;
+        let slot = self.slot(host, agent_id)?;
         let problem = match (&slot.stage, &slot.auth) {
             (_, Auth::Needed(_)) => Some(crate::tr_with(
                 "%{name} needs you to sign in. Until it can, a new thread is titled with your first words and the commit form's Write it is off.",
@@ -364,71 +367,82 @@ impl Desk {
             (Stage::Failed(why), _) => Some(why.clone().into()),
             _ => None,
         }?;
-        let desk = cx.entity();
-        let aid = agent_id.to_owned();
-        let name = self.name_of(agent_id);
-        Some(
-            Alert::new("writer-health-alert")
-                .variant(AlertVariant::Error)
-                .full_width(true)
-                .title(crate::tr("The writer did not start"))
-                .words(problem)
-                .action(
-                    AlertAction::new(crate::tr_with("Sign in to %{name}", &[("name", &name)]))
-                        .on_click(move |_, cx| {
-                            let aid = aid.clone();
-                            desk.update(cx, |this, cx| {
-                                this.sign_in_agent(Host::HERE, &aid, cx);
-                            });
-                        }),
-                )
-                .into_any_element(),
-        )
+        let mut alert = Alert::new("writer-health-alert")
+            .variant(AlertVariant::Error)
+            .full_width(true)
+            .title(crate::tr("The writer did not start"))
+            .words(problem);
+        if !self.edited_offline() && matches!(slot.auth, Auth::Needed(_)) {
+            let desk = cx.entity();
+            let aid = agent_id.to_owned();
+            let name = self.name_of(agent_id);
+            alert = alert.action(
+                AlertAction::new(crate::tr_with("Sign in to %{name}", &[("name", &name)]))
+                    .on_click(move |_, cx| {
+                        let aid = aid.clone();
+                        desk.update(cx, |this, cx| {
+                            this.sign_in_agent(host, &aid, cx);
+                        });
+                    }),
+            );
+        }
+        Some(alert.into_any_element())
     }
 
-    /// The writer, as its agent and model: the session's own agent, or
-    /// one chosen.
+    /// The writer on `self.pages.on`, as its agent and model.
     pub(super) fn writer_shown(&self) -> String {
-        let w = &self.settings.writer;
+        self.writer_shown_on(self.pages.on)
+    }
+
+    /// The writer on `host`, as its agent and model: the session's own agent,
+    /// or one chosen.
+    pub(super) fn writer_shown_on(&self, host: Host) -> String {
+        let w = &self.settings_on(host).writer;
         match &w.agent {
             None => crate::tr("The thread's agent").to_string(),
             Some(agent) => {
                 let model = w.model.as_ref().map_or_else(
                     || crate::tr("its default").to_string(),
-                    |m| self.model_name(agent, m).unwrap_or_else(|| m.clone()),
+                    |m| {
+                        self.model_name_on(host, agent, m)
+                            .unwrap_or_else(|| m.clone())
+                    },
                 );
                 format!("{} · {model}", self.name_of(agent))
             }
         }
     }
 
-    fn writer_key_locked(&self, key: &str) -> bool {
-        self.settings_readonly(Host::HERE)
+    pub(crate) fn writer_key_locked(&self, key: &str) -> bool {
+        self.edited_unreadable()
+            || self.edited_offline()
+            || crate::policy::current().is_err()
             || crate::policy::locked(key).is_some()
             || crate::policy::locked("writer").is_some()
     }
 
     /// The writer: the session's own agent, or one switched on.
     fn writer_pick(&self, locked: bool, cx: &mut Context<Self>) -> AnyElement {
+        let host = self.pages.on;
+        let edited = self.edited();
         let mut agents: Vec<(SharedString, Option<String>)> =
             vec![(crate::tr("The thread's agent"), None)];
-        agents.extend(
-            (self.settings.enabled.iter()).map(|id| (self.name_of(id).into(), Some(id.clone()))),
-        );
+        agents
+            .extend((edited.enabled.iter()).map(|id| (self.name_of(id).into(), Some(id.clone()))));
         let desk = cx.entity();
         super::srow::select(
             "writer",
             agents,
-            &self.settings.writer.agent,
+            &edited.writer.agent,
             locked,
             move |agent, _, cx| {
                 desk.update(cx, |this, cx| {
-                    let w = &mut this.settings.writer;
+                    let w = &mut this.settings_on_mut(host).writer;
                     if w.agent != agent {
                         w.model = None;
                     }
                     w.agent = agent;
-                    this.save_settings();
+                    this.save_settings_on(host);
                     cx.notify();
                 });
             },
@@ -438,13 +452,14 @@ impl Desk {
     /// The writer's model, among those its agent lists; the thread's own
     /// with the thread's agent.
     fn writer_model(&self, locked: bool, cx: &mut Context<Self>) -> AnyElement {
-        let w = &self.settings.writer;
+        let host = self.pages.on;
+        let w = &self.edited().writer;
         let mut models: Vec<(SharedString, Option<String>)> =
             vec![(crate::tr("Its default model"), None)];
         if let Some(agent) = &w.agent {
             models.extend(
                 (self
-                    .option_values(Host::HERE, agent, &Category::Model)
+                    .option_values(host, agent, &Category::Model)
                     .into_iter())
                 .map(|(id, name)| (name.into(), Some(id))),
             );
@@ -457,17 +472,17 @@ impl Desk {
             locked || w.agent.is_none(),
             move |model, _, cx| {
                 desk.update(cx, |this, cx| {
-                    this.settings.writer.model = model;
-                    this.save_settings();
+                    this.settings_on_mut(host).writer.model = model;
+                    this.save_settings_on(host);
                     cx.notify();
                 });
             },
         )
     }
 
-    /// The name `agent` gives the model `value`, as a session of it said.
-    pub(super) fn model_name(&self, agent: &str, value: &str) -> Option<String> {
-        let options = &self.slot(self.pages.on, agent)?.probe.as_ref()?.options;
+    /// The name `agent` gives the model `value` on `host`, as a session of it said.
+    pub(super) fn model_name_on(&self, host: Host, agent: &str, value: &str) -> Option<String> {
+        let options = &self.slot(host, agent)?.probe.as_ref()?.options;
         let option = options
             .iter()
             .find(|o| o.category == Some(Category::Model))?;

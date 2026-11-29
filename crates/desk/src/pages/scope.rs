@@ -224,12 +224,7 @@ impl Desk {
             });
         };
 
-        let fits_segmented = N <= 3 && translated.iter().all(|(l, _)| l.chars().count() <= 12);
-        if fits_segmented {
-            row.segmented(translated, now, apply)
-        } else {
-            row.select(translated, &now, apply)
-        }
+        row.select(translated, &now, apply)
     }
 
     /// A setting of the server the page is of, set for the whole machine:

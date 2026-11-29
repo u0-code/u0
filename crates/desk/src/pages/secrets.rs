@@ -127,6 +127,7 @@ impl Desk {
             })
             .collect();
 
+        let offline = self.edited_offline();
         let desk_add_p = cx.entity();
         providers.push(whole_row(
             "secret-provider-add-row",
@@ -135,6 +136,7 @@ impl Desk {
                 .variant(ButtonVariant::Tertiary)
                 .size(ButtonSize::Sm)
                 .icon(CarbonIcon::Add)
+                .disabled(offline)
                 .on_click(move |_, _, cx| {
                     desk_add_p.update(cx, |this, cx| {
                         this.pages.secrets_adding = true;
@@ -197,6 +199,53 @@ impl Desk {
             let (d_chg, d_src, d_rm) = (cx.entity(), cx.entity(), cx.entity());
             let (sr_c, sr_s, name_rm) = (sr.clone(), sr.clone(), sr.name.clone());
 
+            let mut field = SecretField::new(SharedString::from(format!("secret-field-{ix}")))
+                .level(LayerLevel::Two)
+                .value(val)
+                .source(to_ui_source(sr.source))
+                .sources([UiSecretSource::Keychain, UiSecretSource::OnePassword]);
+            if !offline {
+                field = field
+                    .on_change(move |text, _, cx| {
+                        let mut updated = sr_c.clone();
+                        let raw = text.to_string();
+                        let value_opt = match updated.source {
+                            SecretSource::OnePassword => {
+                                updated.reference = Some(raw);
+                                None
+                            }
+                            SecretSource::Keychain | SecretSource::Plain => Some(raw),
+                        };
+                        d_chg.update(cx, |this, _| {
+                            this.call(
+                                on,
+                                Call::SetSecretRef {
+                                    entry: updated,
+                                    value: value_opt,
+                                },
+                            );
+                        });
+                    })
+                    .on_source_change(move |new_src, _, cx| {
+                        let mut updated = sr_s.clone();
+                        updated.source = from_ui_source(new_src);
+                        if updated.source == SecretSource::OnePassword
+                            && updated.reference.as_deref().unwrap_or("").is_empty()
+                        {
+                            updated.reference = Some("op://Vault/Item/field".into());
+                        }
+                        d_src.update(cx, |this, _| {
+                            this.call(
+                                on,
+                                Call::SetSecretRef {
+                                    entry: updated,
+                                    value: None,
+                                },
+                            );
+                        });
+                    });
+            }
+
             ref_rows.push(whole_row(
                 SharedString::from(format!("secret-ref-{ix}")),
                 format!("{} {} secret reference", sr.name, scope_label),
@@ -242,6 +291,7 @@ impl Desk {
                                 )
                                 .variant(ButtonVariant::Ghost)
                                 .size(ButtonSize::Sm)
+                                .disabled(offline)
                                 .on_click(move |_, _, cx| {
                                     let n = name_rm.clone();
                                     d_rm.update(cx, |this, cx| {
@@ -252,48 +302,13 @@ impl Desk {
                             ),
                     )
                     .child(
-                        SecretField::new(SharedString::from(format!("secret-field-{ix}")))
-                            .level(LayerLevel::Two)
-                            .value(val)
-                            .source(to_ui_source(sr.source))
-                            .sources([UiSecretSource::Keychain, UiSecretSource::OnePassword])
-                            .on_change(move |text, _, cx| {
-                                let mut updated = sr_c.clone();
-                                let raw = text.to_string();
-                                let value_opt = match updated.source {
-                                    SecretSource::OnePassword => {
-                                        updated.reference = Some(raw);
-                                        None
-                                    }
-                                    SecretSource::Keychain | SecretSource::Plain => Some(raw),
-                                };
-                                d_chg.update(cx, |this, _| {
-                                    this.call(
-                                        on,
-                                        Call::SetSecretRef {
-                                            entry: updated,
-                                            value: value_opt,
-                                        },
-                                    );
-                                });
-                            })
-                            .on_source_change(move |new_src, _, cx| {
-                                let mut updated = sr_s.clone();
-                                updated.source = from_ui_source(new_src);
-                                if updated.source == SecretSource::OnePassword
-                                    && updated.reference.as_deref().unwrap_or("").is_empty()
-                                {
-                                    updated.reference = Some("op://Vault/Item/field".into());
-                                }
-                                d_src.update(cx, |this, _| {
-                                    this.call(
-                                        on,
-                                        Call::SetSecretRef {
-                                            entry: updated,
-                                            value: None,
-                                        },
-                                    );
-                                });
+                        div()
+                            .relative()
+                            .w_full()
+                            .when(offline, |d| d.opacity(0.5))
+                            .child(field)
+                            .when(offline, |d| {
+                                d.child(div().absolute().inset_0().cursor_not_allowed().occlude())
                             }),
                     ),
             ));
@@ -321,7 +336,8 @@ impl Desk {
                                         &self.pages.secret_new_name,
                                     )
                                     .layer(LayerLevel::Two)
-                                    .size(FieldSize::Sm),
+                                    .size(FieldSize::Sm)
+                                    .disabled(offline),
                                 ),
                             )
                             .child(
@@ -329,7 +345,8 @@ impl Desk {
                                     CarbonInput::new("secret-new-val", &self.pages.secret_new_val)
                                         .layer(LayerLevel::Two)
                                         .size(FieldSize::Sm)
-                                        .password(!self.pages.secret_new_op),
+                                        .password(!self.pages.secret_new_op)
+                                        .disabled(offline),
                                 ),
                             ),
                     )
@@ -342,6 +359,7 @@ impl Desk {
                                 Checkbox::new("secret-new-op")
                                     .label(crate::tr("1Password op:// reference"))
                                     .checked(self.pages.secret_new_op)
+                                    .disabled(offline)
                                     .on_checked_change(move |checked, _, cx| {
                                         d_op.update(cx, |this, cx| {
                                             this.pages.secret_new_op = checked;
@@ -371,6 +389,7 @@ impl Desk {
                                         )
                                         .variant(ButtonVariant::Primary)
                                         .size(ButtonSize::Sm)
+                                        .disabled(offline)
                                         .on_click(
                                             move |_, window, cx| {
                                                 d_save.update(cx, |this, cx| {

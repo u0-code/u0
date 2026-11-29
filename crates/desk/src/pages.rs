@@ -268,6 +268,9 @@ impl Pages {
                             .into_iter()
                             .find(|&t| this.settings_tab_matches(t, &query, cx))
                     {
+                        if !matches!(first, Tab::Threads | Tab::Worktrees) {
+                            this.pages.scope = None;
+                        }
                         this.pages.tab = first;
                         this.pages.agent = None;
                         this.pages.scroll_gen = this.pages.scroll_gen.wrapping_add(1);
@@ -491,7 +494,7 @@ impl Pages {
             voice_test: None,
             snap_never_editing: false,
             snap_never_input,
-            telemetry_level: settings.telemetry.unwrap_or(crate::telemetry::Level::Usage),
+            telemetry_level: settings.telemetry.unwrap_or(crate::telemetry::Level::Off),
             telemetry_preview_open: false,
             telemetry_reset_alert: false,
             telemetry_consent_open: false,
@@ -536,6 +539,7 @@ impl Pages {
             changes: instructions_field(
                 &settings.writer.changes,
                 "As the repository's recent commits do",
+                "writer.changes",
                 |w| &mut w.changes,
                 window,
                 cx,
@@ -543,6 +547,7 @@ impl Pages {
             titles: instructions_field(
                 &settings.writer.titles,
                 "What it is about, in 3 to 8 words",
+                "writer.titles",
                 |w| &mut w.titles,
                 window,
                 cx,
@@ -550,6 +555,7 @@ impl Pages {
             branches: instructions_field(
                 &settings.writer.branches,
                 "2 to 6 words, lower case, joined by hyphens",
+                "writer.branches",
                 |w| &mut w.branches,
                 window,
                 cx,
@@ -557,6 +563,7 @@ impl Pages {
             transcripts: instructions_field(
                 &settings.writer.transcripts,
                 "Correct what was misheard, take out fillers, punctuate",
+                "writer.transcripts",
                 |w| &mut w.transcripts,
                 window,
                 cx,
@@ -564,6 +571,7 @@ impl Pages {
             guides: instructions_field(
                 &settings.writer.guides,
                 "Group the files by what they do, the riskiest first",
+                "writer.guides",
                 |w| &mut w.guides,
                 window,
                 cx,
@@ -586,6 +594,7 @@ impl Pages {
 fn instructions_field(
     now: &str,
     placeholder: &'static str,
+    key: &'static str,
     set: fn(&mut crate::settings::Writer) -> &mut String,
     window: &mut Window,
     cx: &mut Context<Desk>,
@@ -598,12 +607,15 @@ fn instructions_field(
     });
     cx.subscribe(&input, move |this, input, e: &InputEvent, cx| {
         if let InputEvent::Change = e {
-            input
-                .read(cx)
-                .value()
-                .trim()
-                .clone_into(set(&mut this.settings.writer));
-            this.save_settings();
+            if this.writer_key_locked(key) {
+                return;
+            }
+            let trimmed = input.read(cx).value().trim().to_owned();
+            let slot = set(&mut this.edited_mut().writer);
+            if *slot != trimmed {
+                *slot = trimmed;
+                this.save_edited();
+            }
         }
     })
     .detach();

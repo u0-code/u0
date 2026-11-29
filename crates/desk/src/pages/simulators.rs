@@ -196,6 +196,7 @@ impl Desk {
                 CarbonButton::new("sim-sources-refresh", crate::tr("Refresh"))
                     .variant(ButtonVariant::Ghost)
                     .size(ButtonSize::Sm)
+                    .disabled(self.edited_offline())
                     .on_click(move |_, _, cx| {
                         d_refresh.update(cx, |this, _| {
                             this.call(this.pages.on, Call::Devices);
@@ -278,6 +279,7 @@ impl Desk {
             .collect();
 
         let desk_install = cx.entity();
+        let offline = self.edited_offline();
         let cols = vec![
             DataTableColumn::new("tool", crate::tr("Tool")),
             DataTableColumn::new("version", crate::tr("Installed")),
@@ -320,6 +322,7 @@ impl Desk {
                     )
                     .variant(ButtonVariant::Tertiary)
                     .size(ButtonSize::Sm)
+                    .disabled(offline)
                     .on_click(move |_, _, cx| {
                         d.update(cx, |this, cx| {
                             this.call(this.pages.on, Call::InstallAxe);

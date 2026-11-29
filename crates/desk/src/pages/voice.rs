@@ -597,7 +597,8 @@ impl Desk {
                 .items_center()
                 .gap(px(8.))
                 .child(
-                    crate::ui::text(faces, self.writer_shown()).text_size(px(crate::style::BODY)),
+                    crate::ui::text(faces, self.writer_shown_on(crate::hub::Host::HERE))
+                        .text_size(px(crate::style::BODY)),
                 )
                 .child(
                     u0ui::components::Button::new("voice-writer", crate::tr("Change in Writing"))

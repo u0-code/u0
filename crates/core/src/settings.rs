@@ -384,9 +384,6 @@ pub struct Settings {
     /// Desktop window snapshot settings.
     #[serde(default)]
     pub snapshots: Snapshots,
-    /// Ask whether a new thread works locally or in a new worktree each time.
-    #[serde(default)]
-    pub ask_worktree: bool,
     /// The agent a new thread begins with in a project that names none of
     /// its own (`Prefs::agent`); none, that of the thread on screen.
     #[serde(default)]
@@ -1551,7 +1548,6 @@ impl Default for Settings {
             dev_server: DevServerOpen::default(),
             forward_port: first_forward_port(),
             snapshots: Snapshots::default(),
-            ask_worktree: false,
             default_agent: None,
             default_model: None,
             default_modes: std::collections::BTreeMap::new(),
@@ -1671,7 +1667,7 @@ impl Settings {
     }
 
     /// The settings a project may hold otherwise than everywhere else.
-    pub const PROJECT: [&'static str; 24] = [
+    pub const PROJECT: [&'static str; 23] = [
         "merge",
         "uncredit",
         "auto_pull",
@@ -1691,7 +1687,6 @@ impl Settings {
         "keep_dirty_worktrees",
         "tidy_after",
         "worktree",
-        "ask_worktree",
         "ask_before_push",
         "streaming",
         "settle_days",

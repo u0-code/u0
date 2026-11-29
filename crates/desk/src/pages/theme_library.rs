@@ -266,7 +266,7 @@ impl Desk {
             let mut row_items: Vec<AnyElement> = Vec::with_capacity(3);
             for _ in 0..3 {
                 if let Some(card) = iter.next() {
-                    row_items.push(Self::theme_card_cell(card, cx));
+                    row_items.push(self.theme_card_cell(card, cx));
                 }
             }
             if row_items.is_empty() {
@@ -482,7 +482,7 @@ impl Desk {
         )
     }
 
-    fn theme_card_cell(card: LibraryCard, cx: &mut Context<Self>) -> AnyElement {
+    fn theme_card_cell(&self, card: LibraryCard, cx: &mut Context<Self>) -> AnyElement {
         let group_name = SharedString::from(format!("tcard-grp-{}", card.key));
         let card_id = SharedString::from(format!("tcard-{}", card.key));
         let edit_id = SharedString::from(format!("tcard-edit-{}", card.key));
@@ -490,17 +490,22 @@ impl Desk {
         let pick_source = card.source.clone();
         let edit_source = card.source;
         let dark = card.dark;
+        let locked = self.theme_choice_locked(dark);
         let desk_pick = cx.entity();
         let desk_edit = cx.entity();
 
-        let theme_card = ThemeCard::new(card_id, card.title)
+        let mut theme_card = ThemeCard::new(card_id, card.title)
             .colors(card.colors)
             .mode(card.mode_label)
             .author(card.author)
-            .selected(card.selected)
-            .on_click(move |_, cx| {
+            .selected(card.selected);
+        if !locked {
+            theme_card = theme_card.on_click(move |_, cx| {
                 let source = pick_source.clone();
                 desk_pick.update(cx, |this, cx| {
+                    if this.theme_choice_locked(dark) {
+                        return;
+                    }
                     let chosen = match source {
                         CardSource::BuiltIn(c) => {
                             let defaults = if dark {
@@ -512,12 +517,14 @@ impl Desk {
                         }
                         CardSource::Custom(name) => Some(name),
                     };
-                    if this.settings.look != Look::System {
+                    if this.settings.look != Look::System && crate::policy::locked("look").is_none()
+                    {
                         this.settings.look = if dark { Look::Dark } else { Look::Light };
                     }
                     this.choose_theme(dark, chosen, cx);
                 });
             });
+        }
 
         div()
             .group(group_name.clone())

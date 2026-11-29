@@ -63,7 +63,7 @@ Each entry of `prefs`:
 | `pull` | bool | `false` | Pull its default branch as u0 starts and on each fetch, when it is checked out with nothing changed. |
 | `icon` | `{"picture": path}` or `{"mark": {"text", "colour"}}` or `null` | `null` | Its icon. `null`: its own icon file where it has one. |
 | `linear` | Linear team key or `null` | `null` | Read its issues from this Linear team instead of its repository's host. |
-| `over` | object | `{}` | Settings this project holds otherwise than everywhere else (`merge`, `uncredit`, `auto_pull`, `sign_commits`, `run_git_hooks`, `pr_drafts`, `pr_templates`, `commit_style`, `review_guides`, `submodules`, `branch_prefix`, `branch_kind`, `branch_template`, `worktree_from`, `copy_untracked`, `worktree_cleanup`, `keep_dirty_worktrees`, `tidy_after`, `worktree`, `ask_worktree`, `ask_before_push`, `streaming`, `settle_days`, `resume_at_reset`). Any other key is an error. |
+| `over` | object | `{}` | Settings this project holds otherwise than everywhere else (`merge`, `uncredit`, `auto_pull`, `sign_commits`, `run_git_hooks`, `pr_drafts`, `pr_templates`, `commit_style`, `review_guides`, `submodules`, `branch_prefix`, `branch_kind`, `branch_template`, `worktree_from`, `copy_untracked`, `worktree_cleanup`, `keep_dirty_worktrees`, `tidy_after`, `worktree`, `ask_before_push`, `streaming`, `settle_days`, `resume_at_reset`). Any other key is an error. |
 | `last` | map: agent id → `{options, mode}` | `{}` | The options (model, effort, …) and mode last chosen in a new thread of each agent here. |
 | `dictionary` | list of strings | `[]` | Project-specific dictation words. |
 | `external_folders` | list of paths | `[]` | External folders linked into this project. |
@@ -85,7 +85,6 @@ Each entry of `prefs`:
 | `project_order` | `"manual"`, `"activity"`, `"name"` | `"manual"` | How the sidebar orders projects, pinned ones first: as you drag them in **Projects** (`folders`' order), by their threads' latest activity, or by name. **General › Sidebar › Project order**. |
 | `working_section` | bool | `true` | Whether threads that need you show under **Needs you** above the projects, rather than in their own. **General › Sidebar › Needs you**. |
 | `two_line_projects` | bool | `false` | Show the branch under each project name in the sidebar. |
-| `ask_worktree` | bool | `false` | Ask whether a new thread works locally or in a new worktree each time. |
 | `default_agent` | agent id or `null` | `null` | The agent a new thread begins with in a project that names none (`null`: that of the thread on screen). **New threads › Everywhere › Agent**. |
 | `default_model` | model id or `null` | `null` | The model a new thread of `default_agent` begins with, where nothing was last chosen in its project (`null`: the agent's default). **New threads › Everywhere › Model**. |
 | `default_modes` | map: agent id → mode id | `{}` | The mode a new thread of each agent begins with, where nothing was last chosen in its project. **New threads › Everywhere › Mode**. |

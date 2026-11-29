@@ -60,6 +60,10 @@ impl Desk {
         let desk_clone = cx.entity();
         let desk_folders = cx.entity();
         let host_folders = self.edited().host_folders;
+        let folders_locked = self.edited_offline()
+            || self.edited_unreadable()
+            || crate::policy::current().is_err()
+            || crate::policy::locked("folders").is_some();
 
         let mut groups = vec![
             SGroup::of(
@@ -82,6 +86,7 @@ impl Desk {
                                     .variant(ButtonVariant::Tertiary)
                                     .size(ButtonSize::Sm)
                                     .icon(CarbonIcon::Add)
+                                    .disabled(folders_locked)
                                     .on_click(move |_, window, cx| {
                                         desk_add.update(cx, |this, cx| {
                                             this.close_settings(window, cx);
@@ -96,6 +101,7 @@ impl Desk {
                                 )
                                 .variant(ButtonVariant::Ghost)
                                 .size(ButtonSize::Sm)
+                                .disabled(folders_locked)
                                 .on_click(move |_, window, cx| {
                                     desk_clone.update(cx, |this, cx| {
                                         this.close_settings(window, cx);
@@ -120,6 +126,7 @@ impl Desk {
                             &[("folder", &Desk::shown(&self.projects_in(on)))],
                         ),
                     )
+                    .disabled(on != crate::hub::Host::HERE)
                     .button(crate::tr("Choose…"), ButtonVariant::Tertiary, {
                         let d_parent = cx.entity();
                         move |_, cx| {
@@ -184,6 +191,12 @@ impl Desk {
             })
             .count();
 
+        let reorder_locked = self.edited_offline()
+            || self.edited_unreadable()
+            || crate::policy::current().is_err()
+            || crate::policy::locked("folders").is_some()
+            || crate::policy::locked("prefs").is_some();
+
         div()
             .flex()
             .flex_col()
@@ -212,11 +225,15 @@ impl Desk {
                 div()
                     .id(SharedString::from(format!("project-{n}")))
                     .relative()
-                    .on_drag(dragged, |d, _, _, cx| cx.new(|_| d.clone()))
-                    .drag_over::<Moved>(|st, _, _, _| st.bg(theme::role(ColorRole::LayerHover01)))
-                    .on_drop(cx.listener(move |this, d: &Moved, _, cx| {
-                        this.move_project(&d.folder, &onto, cx);
-                    }))
+                    .when(!reorder_locked, |d| {
+                        d.on_drag(dragged, |d, _, _, cx| cx.new(|_| d.clone()))
+                            .drag_over::<Moved>(|st, _, _, _| {
+                                st.bg(theme::role(ColorRole::LayerHover01))
+                            })
+                            .on_drop(cx.listener(move |this, d: &Moved, _, cx| {
+                                this.move_project(&d.folder, &onto, cx);
+                            }))
+                    })
                     .flex()
                     .items_center()
                     .gap(px(12.))
@@ -296,6 +313,14 @@ impl Desk {
     }
 
     fn move_project(&mut self, folder: &Path, onto: &Path, cx: &mut Context<Self>) {
+        if self.edited_offline()
+            || self.edited_unreadable()
+            || crate::policy::current().is_err()
+            || crate::policy::locked("folders").is_some()
+            || crate::policy::locked("prefs").is_some()
+        {
+            return;
+        }
         let folders = &mut self.edited_mut().folders;
         let (Some(from), Some(to)) = (
             folders.iter().position(|f| f == folder),
@@ -318,6 +343,11 @@ impl Desk {
         let name = self.project_name(folder);
         let prefs = self.prefs(folder);
         let icon = self.icon_of(folder);
+        let offline = self.edited_offline();
+        let prefs_locked = offline
+            || self.edited_unreadable()
+            || crate::policy::current().is_err()
+            || crate::policy::locked("prefs").is_some();
 
         let renaming = matches!(&self.renaming, Some(Renaming::Project(f)) if f == folder);
         let marking = matches!(&self.renaming, Some(Renaming::Mark(f)) if f == folder);
@@ -348,6 +378,7 @@ impl Desk {
                     CarbonButton::new("proj-rename", crate::tr("Rename"))
                         .variant(ButtonVariant::Ghost)
                         .size(ButtonSize::Sm)
+                        .disabled(prefs_locked)
                         .on_click(Self::on_project(cx, folder, |d, f, window, cx| {
                             d.begin_rename(Renaming::Project(f.clone()), window, cx);
                         })),
@@ -389,6 +420,7 @@ impl Desk {
                         CarbonButton::new("proj-bring-in", crate::tr("Bring in threads…"))
                             .variant(ButtonVariant::Tertiary)
                             .size(ButtonSize::Sm)
+                            .disabled(offline)
                             .on_click({
                                 let p = folder.clone();
                                 move |_, window, cx| {
@@ -398,11 +430,12 @@ impl Desk {
                                 }
                             }),
                     )
-                    .child(Self::icon_dropdown(folder, cx))
+                    .child(Self::icon_dropdown(folder, prefs_locked, cx))
                     .child(
                         CarbonButton::new("proj-archive", crate::tr("Archive project"))
                             .variant(ButtonVariant::Ghost)
                             .size(ButtonSize::Sm)
+                            .disabled(prefs_locked)
                             .on_click(move |_, _, cx| {
                                 let p = dir_arch.clone();
                                 desk_archive.update(cx, |this, cx| this.archive_project(&p, cx));
@@ -484,6 +517,7 @@ impl Desk {
                 ),
             )
             .policy_key("folders")
+            .also_policy_key("prefs")
             .button(crate::tr("Remove…"), ButtonVariant::DangerTertiary, {
                 let (dr, fr) = (cx.entity(), folder.clone());
                 move |window, cx| {
@@ -539,7 +573,7 @@ impl Desk {
             .into_any_element()
     }
 
-    fn icon_dropdown(folder: &Place, cx: &mut Context<Self>) -> DropdownMenu {
+    fn icon_dropdown(folder: &Place, locked: bool, cx: &mut Context<Self>) -> AnyElement {
         let (d_auto, d_pic, d_mark) = (cx.entity(), cx.entity(), cx.entity());
         let (f_auto, f_pic, f_mark) = (folder.clone(), folder.clone(), folder.clone());
         let mut menu = DropdownMenu::new("project-icon-menu")
@@ -550,12 +584,15 @@ impl Desk {
                 MenuItem::item(crate::tr("Automatic")).on_select(move |_, cx| {
                     d_auto.update(cx, |d, cx| d.set_prefs(&f_auto, cx, |p| p.icon = None));
                 }),
-            )
-            .item(
-                MenuItem::item(crate::tr("Choose a picture…")).on_select(move |_, cx| {
+            );
+        if folder.host == crate::hub::Host::HERE {
+            menu = menu.item(MenuItem::item(crate::tr("Choose a picture…")).on_select(
+                move |_, cx| {
                     d_pic.update(cx, |_, cx| Desk::choose_icon(&f_pic, cx));
-                }),
-            )
+                },
+            ));
+        }
+        menu = menu
             .item(
                 MenuItem::item(crate::tr("Letters or an emoji…")).on_select(move |window, cx| {
                     d_mark.update(cx, |d, cx| {
@@ -573,7 +610,14 @@ impl Desk {
                 d_col.update(cx, |d, cx| d.mark_colour(&f_col, col, cx));
             }));
         }
-        menu
+        div()
+            .relative()
+            .when(locked, |d| d.opacity(0.5))
+            .child(menu)
+            .when(locked, |d| {
+                d.child(div().absolute().inset_0().cursor_not_allowed().occlude())
+            })
+            .into_any_element()
     }
 
     fn project_repositories_group(
@@ -582,6 +626,12 @@ impl Desk {
         project_name: &str,
         cx: &mut Context<Self>,
     ) -> SGroup {
+        let unreadable = self.edited_unreadable();
+        let offline = self.edited_offline();
+        let prefs_locked = offline
+            || unreadable
+            || crate::policy::current().is_err()
+            || crate::policy::locked("prefs").is_some();
         let mut rows: Vec<(SharedString, AnyElement)> = Vec::new();
         if let Some(held) = self.held.get(folder) {
             if held.repo {
@@ -605,6 +655,9 @@ impl Desk {
                         } else {
                             "Included in worktrees"
                         }))
+                        .policy_key("prefs")
+                        .unreadable(unreadable)
+                        .disabled(offline)
                         .switch(!excluded, move |include, _, cx| {
                             let path = path.clone();
                             desk.update(cx, |d, cx| {
@@ -629,6 +682,9 @@ impl Desk {
                     Desk::shown(ext),
                 )
                 .description(crate::tr("External folder"))
+                .policy_key("prefs")
+                .unreadable(unreadable)
+                .disabled(offline)
                 .button(crate::tr("Remove"), ButtonVariant::Ghost, move |_, cx| {
                     let path = path.clone();
                     desk.update(cx, |d, cx| {
@@ -640,6 +696,7 @@ impl Desk {
         }
 
         let (desk_ext, dir_ext) = (cx.entity(), folder.clone());
+        let can_pick_external = !prefs_locked && folder.host == crate::hub::Host::HERE;
         rows.push(whole_row(
             "proj-add-external-row",
             "external folder",
@@ -647,14 +704,20 @@ impl Desk {
                 .variant(ButtonVariant::Tertiary)
                 .size(ButtonSize::Sm)
                 .icon(CarbonIcon::Add)
+                .disabled(!can_pick_external)
                 .on_click(move |_, _, cx| {
                     let dir = dir_ext.clone();
+                    if dir.host != crate::hub::Host::HERE {
+                        return;
+                    }
                     desk_ext.update(cx, |this, cx| {
                         this.pages.project = Some(dir);
                         Desk::ask_folder(
                             &crate::tr("Add external folder"),
                             |d, f| {
-                                if let Some(dir) = d.pages.project.clone() {
+                                if let Some(dir) = d.pages.project.clone()
+                                    && dir.host == crate::hub::Host::HERE
+                                {
                                     let prefs = d.edited_mut().prefs.entry(dir.folder).or_default();
                                     if !prefs.external_folders.contains(&f) {
                                         prefs.external_folders.push(f);
@@ -680,6 +743,7 @@ impl Desk {
         project_name: &str,
         cx: &mut Context<Self>,
     ) -> SGroup {
+        let offline = self.edited_offline();
         let cfg = crate::scripts::config(&folder.folder);
         let mut rows: Vec<(SharedString, AnyElement)> = cfg
             .scripts
@@ -694,20 +758,18 @@ impl Desk {
                     "run"
                 };
                 let (desk_del, dir_del, host) = (cx.entity(), folder.folder.clone(), folder.host);
-                whole_row(
-                    SharedString::from(format!("proj-script-{ix}")),
-                    format!("{} {}", sc.name, sc.command),
-                    ScriptRow::new(
-                        SharedString::from(format!("proj-script-row-{ix}")),
-                        sc.name.clone(),
-                        sc.command.clone(),
-                    )
-                    .kind(kind)
-                    .texts(ScriptRowTexts {
-                        edit: std::rc::Rc::new(|_| crate::tr("Remove")),
-                        ..ScriptRowTexts::default()
-                    })
-                    .on_edit(move |_, cx| {
+                let mut row = ScriptRow::new(
+                    SharedString::from(format!("proj-script-row-{ix}")),
+                    sc.name.clone(),
+                    sc.command.clone(),
+                )
+                .kind(kind)
+                .texts(ScriptRowTexts {
+                    edit: std::rc::Rc::new(|_| crate::tr("Remove")),
+                    ..ScriptRowTexts::default()
+                });
+                if !offline {
+                    row = row.on_edit(move |_, cx| {
                         let d = dir_del.clone();
                         desk_del.update(cx, |this, cx| {
                             this.call(
@@ -721,7 +783,12 @@ impl Desk {
                             );
                             cx.notify();
                         });
-                    }),
+                    });
+                }
+                whole_row(
+                    SharedString::from(format!("proj-script-{ix}")),
+                    format!("{} {}", sc.name, sc.command),
+                    row,
                 )
             })
             .collect();
@@ -741,20 +808,23 @@ impl Desk {
                         div().w(px(140.)).child(
                             CarbonInput::new("proj-action-name", &self.pages.proj_action_name)
                                 .layer(LayerLevel::Two)
-                                .size(FieldSize::Sm),
+                                .size(FieldSize::Sm)
+                                .disabled(offline),
                         ),
                     )
                     .child(
                         div().flex_1().child(
                             CarbonInput::new("proj-action-cmd", &self.pages.proj_action_cmd)
                                 .layer(LayerLevel::Two)
-                                .size(FieldSize::Sm),
+                                .size(FieldSize::Sm)
+                                .disabled(offline),
                         ),
                     )
                     .child(
                         CarbonButton::new("proj-action-save", crate::tr("Save"))
                             .variant(ButtonVariant::Primary)
                             .size(ButtonSize::Sm)
+                            .disabled(offline)
                             .on_click(move |_, window, cx| {
                                 let d = dir_save.clone();
                                 d_save.update(cx, |this, cx| {
@@ -826,6 +896,7 @@ impl Desk {
                         .variant(ButtonVariant::Tertiary)
                         .size(ButtonSize::Sm)
                         .icon(CarbonIcon::Add)
+                        .disabled(offline)
                         .on_click(move |_, _, cx| {
                             desk_add.update(cx, |this, cx| {
                                 this.pages.proj_adding_action = true;
@@ -873,6 +944,7 @@ impl Desk {
             &[("project", &project_name)],
         );
         let env_locked = crate::policy::locked("prefs").is_some()
+            || crate::policy::current().is_err()
             || self.edited_unreadable()
             || self.edited_offline();
         let desk_kv = cx.entity();
