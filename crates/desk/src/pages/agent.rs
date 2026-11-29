@@ -127,16 +127,93 @@ impl Desk {
         crate::policy::locked(key).is_some() || self.edited_unreadable() || self.edited_offline()
     }
 
+    /// Whether the agent sub-page for `id` on `host` matches `query`.
+    pub(super) fn agent_page_matches(&self, host: Host, id: &str, query: &str) -> bool {
+        let q = query.trim().to_lowercase();
+        if q.is_empty() {
+            return true;
+        }
+        let name = self.name_of(id).to_lowercase();
+        if name.contains(&q) || id.to_lowercase().contains(&q) {
+            return true;
+        }
+        [
+            self.agent_section_matches(host, id, "accounts", &q),
+            self.agent_section_matches(host, id, "vars", &q),
+            self.agent_section_matches(host, id, "tools", &q),
+            self.agent_section_matches(host, id, "command", &q),
+            self.agent_section_matches(host, id, "models", &q),
+        ]
+        .into_iter()
+        .any(std::convert::identity)
+    }
+
+    fn agent_section_matches(&self, host: Host, id: &str, section: &str, q: &str) -> bool {
+        let settings = self.settings_on(host);
+        let has_term = |terms: &[&str]| {
+            terms
+                .iter()
+                .any(|t| t.to_lowercase().contains(q) || crate::tr(t).to_lowercase().contains(q))
+        };
+        match section {
+            "accounts" => {
+                let base = crate::registry::instance(id).0;
+                has_term(&["Accounts", "Main", "Sign in", "Log out", "Add an account"])
+                    || settings
+                        .enabled
+                        .iter()
+                        .filter(|e| crate::registry::instance(e).0 == base && *e != base)
+                        .any(|acct| self.name_of(acct).to_lowercase().contains(q))
+            }
+            "vars" => {
+                has_term(&[
+                    "Variables",
+                    "Environment",
+                    "Secret",
+                    "Keychain",
+                    "1Password",
+                ]) || settings
+                    .env
+                    .get(id)
+                    .into_iter()
+                    .flatten()
+                    .any(|(k, _)| k.to_lowercase().contains(q))
+            }
+            "tools" => has_term(&["u0's tools", "Give its threads u0's tools", "MCP", "tools"]),
+            "command" => {
+                has_term(&["Use this command", "Command", "Check that it speaks ACP"])
+                    || settings
+                        .commands
+                        .get(id)
+                        .is_some_and(|c| c.to_lowercase().contains(q))
+            }
+            "models" => {
+                has_term(&["Your own models", "Add a model", "Models"])
+                    || settings
+                        .models
+                        .get(id)
+                        .into_iter()
+                        .flatten()
+                        .any(|m| m.to_lowercase().contains(q))
+            }
+            _ => false,
+        }
+    }
+
     /// The agent `id` on `host`, as Settings › Agents › its name shows it.
     pub(super) fn agent_tab(
         &self,
-        _query: &str,
+        query: &str,
         faces: &Faces,
         host: Host,
         id: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let q = query.trim().to_lowercase();
+        let all_sections = q.is_empty()
+            || self.name_of(id).to_lowercase().contains(&q)
+            || id.to_lowercase().contains(&q);
         let column = div()
             .w_full()
             .max_w(px(720.))
@@ -144,19 +221,33 @@ impl Desk {
             .flex()
             .flex_col()
             .gap(px(28.));
-        let column = match self.entry(id) {
-            None => column.child(ui::text(
+        let column = if self.entry(id).is_none() {
+            column.child(ui::text(
                 faces,
                 crate::tr("The registry does not list this agent."),
-            )),
-            Some(_) => column
+            ))
+        } else {
+            let show_accts = all_sections || self.agent_section_matches(host, id, "accounts", &q);
+            let show_vars = all_sections || self.agent_section_matches(host, id, "vars", &q);
+            let show_tools = all_sections || self.agent_section_matches(host, id, "tools", &q);
+            let show_cmd = all_sections || self.agent_section_matches(host, id, "command", &q);
+            let show_models = all_sections || self.agent_section_matches(host, id, "models", &q);
+            column
                 .child(self.agent_head(faces, host, id, cx))
                 .children(self.agent_alerts(host, id, cx))
-                .child(self.agent_accounts(faces, host, id, cx))
-                .child(self.agent_vars(faces, host, id, window, cx))
-                .child(self.agent_tools(host, id, cx))
-                .child(self.agent_command(faces, host, id, cx))
-                .child(self.agent_models(faces, host, id, cx)),
+                .when(show_accts, |d| {
+                    d.child(self.agent_accounts(faces, host, id, cx))
+                })
+                .when(show_vars, |d| {
+                    d.child(self.agent_vars(faces, host, id, window, cx))
+                })
+                .when(show_tools, |d| d.child(self.agent_tools(host, id, cx)))
+                .when(show_cmd, |d| {
+                    d.child(self.agent_command(faces, host, id, cx))
+                })
+                .when(show_models, |d| {
+                    d.child(self.agent_models(faces, host, id, cx))
+                })
         };
         let scroll_id = SharedString::from(format!(
             "agent-page-{}-{id}-{}",

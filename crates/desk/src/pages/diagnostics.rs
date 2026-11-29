@@ -311,7 +311,7 @@ impl Desk {
         let diagnostics = SGroup::of(crate::tr("Diagnostics"), diag_rows);
 
         carbon_page(
-            "settings-diagnostics",
+            self.page_id("settings-diagnostics"),
             crate::tr("Maintenance"),
             crate::tr("Power, storage and diagnostics for this Mac."),
             self.carbon_settings_banner(super::Tab::Diagnostics, cx),
@@ -421,7 +421,7 @@ impl Desk {
             .description(crate::tr(
                 "Runs u0 from login, so work goes on with the window closed.",
             ))
-            .disabled(on.is_none())
+            .disabled(on.is_none() || self.edited_offline())
             .switch(on == Some(true), move |_, _, cx| {
                 desk.update(cx, |this, _| {
                     this.call(

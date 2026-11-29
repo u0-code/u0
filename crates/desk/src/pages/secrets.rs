@@ -471,7 +471,7 @@ impl Desk {
         ];
 
         carbon_page(
-            "settings-secrets",
+            self.page_id("settings-secrets"),
             Tab::Secrets.title(),
             crate::tr("Agents get credentials by reference, read as they start."),
             self.carbon_settings_banner(Tab::Secrets, cx),

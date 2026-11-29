@@ -49,11 +49,12 @@ impl Desk {
 
         let agent_devices_val = self.edited().agent_devices;
         let agent_devices_default = Settings::default().agent_devices;
-        let agent_devices_row = SRow::new("agent_devices", crate::tr("Agents can use devices"))
-            .description(crate::tr(
-                "Look, tap, type and take screenshots through u0's tools.",
-            ))
-            .policy_key("agent_devices")
+        let agent_devices_row = self
+            .srow(
+                "agent_devices",
+                crate::tr("Agents can use devices"),
+                crate::tr("Look, tap, type and take screenshots through u0's tools."),
+            )
             .modified(agent_devices_val != agent_devices_default, move |_, cx| {
                 d_ad1.update(cx, |this, cx| {
                     this.edited_mut().agent_devices = agent_devices_default;
@@ -78,41 +79,44 @@ impl Desk {
             );
         let _ = d_ad3;
 
-        let max_sims_row = SRow::new("max_simulators", crate::tr("Simulators running at once"))
-            .description(crate::tr(
-                "An agent may not start another past this limit; you still can.",
-            ))
-            .disabled(off || !self.edited().local_simulators)
+        let mut max_sims_row = self
+            .srow(
+                "max_simulators",
+                crate::tr("Simulators running at once"),
+                crate::tr("An agent may not start another past this limit; you still can."),
+            )
+            .disabled(self.edited_offline() || off || !self.edited().local_simulators)
             .modified(max_sims != default_max, move |_, cx| {
                 d_ms1.update(cx, |this, cx| {
                     this.edited_mut().max_simulators = default_max;
                     this.save_edited();
                     cx.notify();
                 });
-            })
-            .control(
-                Stepper::new("max-simulators-stepper")
-                    .value(f64::from(max_sims))
-                    .min(1.)
-                    .max(8.)
-                    .step(1.)
-                    .unit(crate::tr("max"))
-                    .level(LayerLevel::Two)
-                    .disabled(off || !self.edited().local_simulators)
-                    .on_value_change(move |v, _, cx| {
-                        #[allow(
-                            clippy::cast_possible_truncation,
-                            clippy::cast_sign_loss,
-                            reason = "clamped positive stepper range 1..=8 fits u32"
-                        )]
-                        let next = (v.round().clamp(1., 8.)) as u32;
-                        d_ms2.update(cx, |this, cx| {
-                            this.edited_mut().max_simulators = next;
-                            this.save_edited();
-                            cx.notify();
-                        });
-                    }),
-            );
+            });
+        let max_sims_locked = max_sims_row.is_locked();
+        max_sims_row = max_sims_row.control(
+            Stepper::new("max-simulators-stepper")
+                .value(f64::from(max_sims))
+                .min(1.)
+                .max(8.)
+                .step(1.)
+                .unit(crate::tr("max"))
+                .level(LayerLevel::Two)
+                .disabled(max_sims_locked)
+                .on_value_change(move |v, _, cx| {
+                    #[allow(
+                        clippy::cast_possible_truncation,
+                        clippy::cast_sign_loss,
+                        reason = "clamped positive stepper range 1..=8 fits u32"
+                    )]
+                    let next = (v.round().clamp(1., 8.)) as u32;
+                    d_ms2.update(cx, |this, cx| {
+                        this.edited_mut().max_simulators = next;
+                        this.save_edited();
+                        cx.notify();
+                    });
+                }),
+        );
 
         let access_group = SGroup::new(
             crate::tr("Access"),
@@ -232,7 +236,7 @@ impl Desk {
         );
 
         carbon_page(
-            "settings-simulators",
+            self.page_id("settings-simulators"),
             Tab::Simulators.title(),
             crate::tr(
                 "iOS simulators and Android emulators agents test on, shown in the Devices tab.",

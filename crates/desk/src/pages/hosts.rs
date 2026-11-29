@@ -269,10 +269,13 @@ impl Desk {
         let fetch_on = self.edited().fetch_every.is_some();
         let fetch_mins = self.edited().fetch_every.unwrap_or(5);
         let (d_f1, d_f2, d_f3) = (cx.entity(), cx.entity(), cx.entity());
-        let fetch_switch = SRow::new("fetch_every_on", crate::tr("Background git fetch"))
-            .description(crate::tr(
-                "Fetch project remotes periodically in the background.",
-            ))
+        let fetch_switch = self
+            .srow(
+                "fetch_every_on",
+                crate::tr("Background git fetch"),
+                crate::tr("Fetch project remotes periodically in the background."),
+            )
+            .policy_key("fetch_every")
             .modified(
                 self.edited().fetch_every.is_some()
                     != crate::settings::Settings::default().fetch_every.is_some(),
@@ -293,34 +296,37 @@ impl Desk {
                 });
             });
 
-        let fetch_stepper = SRow::new("fetch_every", crate::tr("Git fetch interval"))
-            .description(crate::tr(
-                "Minutes between background fetches from each remote.",
-            ))
-            .disabled(!fetch_on)
-            .control(
-                Stepper::new("fetch-every-stepper")
-                    .value(f64::from(fetch_mins))
-                    .min(1.)
-                    .max(60.)
-                    .step(1.)
-                    .unit(crate::tr("min"))
-                    .level(LayerLevel::Two)
-                    .disabled(!fetch_on)
-                    .on_value_change(move |v, _, cx| {
-                        #[allow(
-                            clippy::cast_possible_truncation,
-                            clippy::cast_sign_loss,
-                            reason = "clamped positive stepper range 1..=60 fits u32"
-                        )]
-                        let mins = (v.round().clamp(1., 60.)) as u32;
-                        d_f3.update(cx, |this, cx| {
-                            this.edited_mut().fetch_every = Some(mins);
-                            this.save_edited();
-                            cx.notify();
-                        });
-                    }),
-            );
+        let mut fetch_stepper = self
+            .srow(
+                "fetch_every",
+                crate::tr("Git fetch interval"),
+                crate::tr("Minutes between background fetches from each remote."),
+            )
+            .disabled(self.edited_offline() || !fetch_on);
+        let fetch_locked = fetch_stepper.is_locked();
+        fetch_stepper = fetch_stepper.control(
+            Stepper::new("fetch-every-stepper")
+                .value(f64::from(fetch_mins))
+                .min(1.)
+                .max(60.)
+                .step(1.)
+                .unit(crate::tr("min"))
+                .level(LayerLevel::Two)
+                .disabled(fetch_locked)
+                .on_value_change(move |v, _, cx| {
+                    #[allow(
+                        clippy::cast_possible_truncation,
+                        clippy::cast_sign_loss,
+                        reason = "clamped positive stepper range 1..=60 fits u32"
+                    )]
+                    let mins = (v.round().clamp(1., 60.)) as u32;
+                    d_f3.update(cx, |this, cx| {
+                        this.edited_mut().fetch_every = Some(mins);
+                        this.save_edited();
+                        cx.notify();
+                    });
+                }),
+        );
 
         let pulling = SGroup::new(
             crate::tr("Pulling and merging"),
@@ -460,7 +466,7 @@ impl Desk {
         );
 
         carbon_page(
-            "settings-source-control",
+            self.page_id("settings-source-control"),
             Tab::SourceControl.title(),
             crate::tr("Accounts for pull requests and issues, and what a merge keeps."),
             self.carbon_settings_banner(Tab::SourceControl, cx),

@@ -4,10 +4,9 @@
 //! `Machine` picker, and `u0`) and the `720px`-centered Carbon page on the
 //! right.
 
-use gpui::component::scroll::ScrollableElement as _;
 use gpui::{
-    AnyElement, Context, Div, Pixels, SharedString, Window, div, linear_color_stop,
-    linear_gradient, prelude::*, px,
+    AnyElement, Bounds, Context, Div, KeyDownEvent, Pixels, ScrollHandle, SharedString, Window,
+    canvas, div, linear_color_stop, linear_gradient, point, prelude::*, px,
 };
 use u0ui::{
     components::{
@@ -17,6 +16,7 @@ use u0ui::{
         form::FieldSize,
         input_group::{AddonAlign, InputGroup, InputGroupAddon, InputGroupInput},
         list_box::ListItem,
+        scroll_area::{ScrollArea, ScrollAxes},
         select::{Select, SelectType},
     },
     icons::{CarbonIcon, Icon as CarbonGlyph},
@@ -38,18 +38,46 @@ pub fn height(window: &Window) -> Pixels {
     (window.viewport_size().height - px(80.)).min(px(crate::style::SETTINGS_DIALOG_MAX_HEIGHT))
 }
 
-/// State placeholder kept on `Pages` for callers across `desk` (`Tab::Agents`
-/// instances now render flat directly under `Agents` in the sidebar).
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct Folder;
+#[derive(Clone, PartialEq, Eq)]
+enum NavTarget {
+    Tab(Tab),
+    Agent(Host, String),
+}
 
-impl Folder {
-    /// Kept for `Desk::tab_shown`; agents list flatly below `Agents`.
-    #[allow(
-        clippy::unused_self,
-        reason = "no-op stub kept for Desk::tab_shown in desk.rs while agents list flatly"
-    )]
-    pub fn shown(&mut self, _tab: Tab) {}
+fn reveal_active_nav(
+    scroll: ScrollHandle,
+    flag: std::rc::Rc<std::cell::Cell<bool>>,
+) -> impl IntoElement {
+    canvas(
+        move |bounds: Bounds<Pixels>, window, _| {
+            if !flag.get() {
+                return;
+            }
+            let vp = scroll.bounds();
+            if vp.size.height <= px(0.) {
+                return;
+            }
+            flag.set(false);
+            let off = scroll.offset().y;
+            let top_edge = vp.origin.y + px(16.);
+            let bot_edge = vp.origin.y + vp.size.height - px(20.);
+            let next_y = if bounds.origin.y < top_edge {
+                Some((off + (top_edge - bounds.origin.y)).min(px(0.)))
+            } else if bounds.origin.y + bounds.size.height > bot_edge {
+                let max_off = scroll.max_offset().y.max(px(0.));
+                Some((off - ((bounds.origin.y + bounds.size.height) - bot_edge)).max(-max_off))
+            } else {
+                None
+            };
+            if let Some(y) = next_y {
+                scroll.set_offset(point(px(0.), y));
+                window.on_next_frame(|w, _| w.refresh());
+            }
+        },
+        |_, (), _, _| {},
+    )
+    .size_0()
+    .absolute()
 }
 
 /// A tab of the settings.
@@ -658,6 +686,7 @@ impl Desk {
             self.pages.tab = tab;
             self.pages.agent = None;
             self.pages.scroll_gen = self.pages.scroll_gen.wrapping_add(1);
+            self.pages.nav_scroll_to_active.set(true);
             self.tab_shown(tab, window, cx);
             cx.notify();
         }
@@ -725,7 +754,7 @@ impl Desk {
             .to_owned();
 
         let faces = crate::fonts::faces(cx).clone();
-        let nav = self.settings_sidebar(&faces, &query, cx);
+        let nav = self.settings_sidebar(&faces, &query, window, cx);
         let mname = self
             .machine(self.pages.on)
             .map_or_else(|| crate::tr("This Mac").to_string(), |m| m.name.clone());
@@ -733,6 +762,9 @@ impl Desk {
             .then(|| self.pages.agent.clone())
             .flatten();
         let any_match = query.is_empty()
+            || agent
+                .as_deref()
+                .is_some_and(|id| self.agent_page_matches(self.pages.on, id, &query))
             || Tab::NAV_ORDER
                 .into_iter()
                 .any(|t| self.settings_tab_matches(t, &query, cx));
@@ -929,7 +961,13 @@ impl Desk {
     }
 
     /// `232px` Carbon settings sidebar (`SettingsSidebar.dc.html`).
-    fn settings_sidebar(&self, faces: &Faces, query: &str, cx: &mut Context<Self>) -> Div {
+    fn settings_sidebar(
+        &self,
+        faces: &Faces,
+        query: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let q = query.to_lowercase();
         let agent_names: Vec<(String, String)> = self
             .slots_on(self.pages.on)
@@ -938,13 +976,41 @@ impl Desk {
                 let name = self.name_of(&id);
                 (id, name)
             })
-            .filter(|(_, name)| q.is_empty() || name.to_lowercase().contains(&q))
+            .filter(|(id, name)| {
+                q.is_empty()
+                    || name.to_lowercase().contains(&q)
+                    || self.agent_page_matches(self.pages.on, id, &q)
+            })
             .collect();
         let matched: Vec<Tab> = Tab::NAV_ORDER
             .into_iter()
             .filter(|&t| self.settings_tab_matches(t, &q, cx))
             .collect();
         let tab_matches = |tab: Tab| matched.contains(&tab);
+
+        let mut visible_targets: Vec<NavTarget> = Vec::new();
+        for &t in &Tab::APP_TABS {
+            if tab_matches(t) {
+                visible_targets.push(NavTarget::Tab(t));
+            }
+        }
+        for (_, tabs) in Tab::MACHINE_GROUPS {
+            for &tab in tabs {
+                if tab_matches(tab) {
+                    visible_targets.push(NavTarget::Tab(tab));
+                }
+                if tab == Tab::Agents {
+                    for (id, _) in &agent_names {
+                        visible_targets.push(NavTarget::Agent(self.pages.on, id.clone()));
+                    }
+                }
+            }
+        }
+        for &t in &Tab::U0_TABS {
+            if tab_matches(t) {
+                visible_targets.push(NavTarget::Tab(t));
+            }
+        }
 
         let group_head = |label: SharedString| {
             ui::text(faces, label)
@@ -960,7 +1026,7 @@ impl Desk {
             .into_iter()
             .filter(|&t| tab_matches(t))
             .map(|t| {
-                self.settings_nav_row(faces, t, false, cx)
+                self.settings_nav_row(faces, t, false, &visible_targets, window, cx)
                     .into_any_element()
             })
             .collect();
@@ -991,6 +1057,7 @@ impl Desk {
                         this.pages.project = None;
                         this.pages.scope = None;
                         this.pages.scroll_gen = this.pages.scroll_gen.wrapping_add(1);
+                        this.pages.nav_scroll_to_active.set(true);
                         this.tab_shown(this.pages.tab, window, cx);
                         cx.notify();
                     });
@@ -1003,13 +1070,21 @@ impl Desk {
             for &tab in tabs {
                 if tab_matches(tab) {
                     rows.push(
-                        self.settings_nav_row(faces, tab, true, cx)
+                        self.settings_nav_row(faces, tab, true, &visible_targets, window, cx)
                             .into_any_element(),
                     );
                 }
                 if tab == Tab::Agents {
                     for (id, name) in agent_names.iter().cloned() {
-                        rows.push(self.settings_agent_nav_row(faces, self.pages.on, id, name, cx));
+                        rows.push(self.settings_agent_nav_row(
+                            faces,
+                            self.pages.on,
+                            id,
+                            name,
+                            &visible_targets,
+                            window,
+                            cx,
+                        ));
                     }
                 }
             }
@@ -1030,7 +1105,7 @@ impl Desk {
             .into_iter()
             .filter(|&t| tab_matches(t))
             .map(|t| {
-                self.settings_nav_row(faces, t, false, cx)
+                self.settings_nav_row(faces, t, false, &visible_targets, window, cx)
                     .into_any_element()
             })
             .collect();
@@ -1107,77 +1182,80 @@ impl Desk {
                     .flex_1()
                     .min_h(px(0.))
                     .child(
-                        div()
-                            .id("settings-nav-scroll")
-                            .flex()
-                            .flex_col()
+                        ScrollArea::new("settings-nav-scroll")
+                            .axes(ScrollAxes::Vertical)
+                            .focusable(false)
+                            .track_scroll(&self.pages.nav_scroll)
                             .flex_1()
                             .min_h(px(0.))
-                            .pt(px(4.))
-                            .pb(px(24.))
-                            .when(empty_nav, |d| {
-                                d.child(
-                                    ui::text(faces, crate::tr("No matching pages"))
-                                        .px(px(16.))
-                                        .py(px(12.))
-                                        .text_size(px(crate::style::CAPTION))
-                                        .text_color(theme::text2()),
-                                )
-                            })
-                            .when(!app_items.is_empty(), |d| {
-                                d.child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .child(group_head(crate::tr("This app")))
-                                        .children(app_items),
-                                )
-                            })
-                            .when(!machine_groups.is_empty(), |d| {
-                                d.child(
-                                    div()
-                                        .my(px(20.))
-                                        .pt(px(12.))
-                                        .pb(px(16.))
-                                        .bg(theme::role(ColorRole::Layer02))
-                                        .border_t_1()
-                                        .border_b_1()
-                                        .border_color(theme::border())
-                                        .child(
-                                            div().px(px(16.)).pb(px(4.)).child(
-                                                div()
-                                                    .w(px(148.))
-                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                    .child(machine_select),
-                                            ),
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .pt(px(4.))
+                                    .pb(px(24.))
+                                    .when(empty_nav, |d| {
+                                        d.child(
+                                            ui::text(faces, crate::tr("No matching pages"))
+                                                .px(px(16.))
+                                                .py(px(12.))
+                                                .text_size(px(crate::style::CAPTION))
+                                                .text_color(theme::text2()),
                                         )
-                                        .child(
-                                            ui::text(
-                                                faces,
-                                                crate::tr("Each page here is set per machine."),
-                                            )
-                                            .px(px(16.))
-                                            .pb(px(16.))
-                                            .text_size(px(crate::style::CAPTION))
-                                            .line_height(px(16.))
-                                            .text_color(theme::text2()),
+                                    })
+                                    .when(!app_items.is_empty(), |d| {
+                                        d.child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .child(group_head(crate::tr("This app")))
+                                                .children(app_items),
                                         )
-                                        .children(machine_groups),
-                                )
-                            })
-                            .when(!u0_items.is_empty(), |d| {
-                                d.child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .child(group_head(crate::tr("u0")))
-                                        .children(u0_items),
-                                )
-                            })
-                            // gpui-kit's scroll area: a bare `overflow_y_scroll`
-                            // here grows as tall as its pages under GPUI Fast, and
-                            // the dialog clips Devices, Diagnostics and the rest.
-                            .overflow_y_scrollbar(),
+                                    })
+                                    .when(!machine_groups.is_empty(), |d| {
+                                        d.child(
+                                            div()
+                                                .my(px(20.))
+                                                .pt(px(12.))
+                                                .pb(px(16.))
+                                                .bg(theme::role(ColorRole::Layer02))
+                                                .border_t_1()
+                                                .border_b_1()
+                                                .border_color(theme::border())
+                                                .child(
+                                                    div().px(px(16.)).pb(px(4.)).child(
+                                                        div()
+                                                            .w(px(148.))
+                                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                            .child(machine_select),
+                                                    ),
+                                                )
+                                                .child(
+                                                    ui::text(
+                                                        faces,
+                                                        crate::tr(
+                                                            "Each page here is set per machine.",
+                                                        ),
+                                                    )
+                                                    .px(px(16.))
+                                                    .pb(px(16.))
+                                                    .text_size(px(crate::style::CAPTION))
+                                                    .line_height(px(16.))
+                                                    .text_color(theme::text2()),
+                                                )
+                                                .children(machine_groups),
+                                        )
+                                    })
+                                    .when(!u0_items.is_empty(), |d| {
+                                        d.child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .child(group_head(crate::tr("u0")))
+                                                .children(u0_items),
+                                        )
+                                    }),
+                            ),
                     )
                     .child(div().absolute().top_0().left_0().right_0().h(px(12.)).bg(
                         linear_gradient(
@@ -1202,11 +1280,46 @@ impl Desk {
             )
     }
 
+    fn step_settings_nav(
+        &mut self,
+        target: &NavTarget,
+        targets: &[NavTarget],
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if targets.is_empty() {
+            return false;
+        }
+        let cur = targets.iter().position(|t| t == target).unwrap_or(0);
+        let next = match key {
+            "down" => Some((cur + 1).min(targets.len() - 1)),
+            "up" => Some(cur.saturating_sub(1)),
+            "home" => Some(0),
+            "end" => Some(targets.len() - 1),
+            _ => None,
+        };
+        let Some(ix) = next.filter(|&ix| ix != cur) else {
+            return false;
+        };
+        match &targets[ix] {
+            NavTarget::Tab(t) => self.pick_settings_tab(*t, window, cx),
+            NavTarget::Agent(host, id) => self.open_agent(*host, id, window, cx),
+        }
+        true
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "a sidebar item binds its tab, layer styling, keyboard targets and window focus"
+    )]
     fn settings_nav_row(
         &self,
         faces: &Faces,
         tab: Tab,
         on_layer2: bool,
+        targets: &[NavTarget],
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
         let active = self.pages.tab == tab && self.pages.agent.is_none();
@@ -1224,9 +1337,20 @@ impl Desk {
             let (bg, fg) = tone.colors();
             Badge::new(n.to_string()).size(BadgeSize::Sm).colors(bg, fg)
         });
+        let row_id = SharedString::from(format!("snav-{tab:?}"));
+        let focus = window
+            .use_keyed_state(
+                (gpui::ElementId::from(row_id.clone()), "focus"),
+                cx,
+                |_, cx| cx.focus_handle().tab_index(0).tab_stop(true),
+            )
+            .read(cx)
+            .clone();
+        let targets_owned = targets.to_vec();
         let label = tab.title();
         div()
-            .id(SharedString::from(format!("snav-{tab:?}")))
+            .id(row_id)
+            .track_focus(&focus)
             .relative()
             .flex()
             .items_center()
@@ -1237,15 +1361,20 @@ impl Desk {
             .px(px(16.))
             .cursor_pointer()
             .when(active, |d| {
-                d.bg(selected_bg).child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top_0()
-                        .bottom_0()
-                        .w(px(3.))
-                        .bg(theme::role(ColorRole::BorderInteractive)),
-                )
+                d.bg(selected_bg)
+                    .child(reveal_active_nav(
+                        self.pages.nav_scroll.clone(),
+                        self.pages.nav_scroll_to_active.clone(),
+                    ))
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top_0()
+                            .bottom_0()
+                            .w(px(3.))
+                            .bg(theme::role(ColorRole::BorderInteractive)),
+                    )
             })
             .when(!active, |d| d.hover(move |s| s.bg(hover_bg)))
             .child(
@@ -1276,17 +1405,38 @@ impl Desk {
                     }),
             )
             .children(badge)
+            .on_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| {
+                let k = e.keystroke.key.as_str();
+                if matches!(k, "enter" | "space") {
+                    this.pick_settings_tab(tab, window, cx);
+                    cx.stop_propagation();
+                } else if this.step_settings_nav(
+                    &NavTarget::Tab(tab),
+                    &targets_owned,
+                    k,
+                    window,
+                    cx,
+                ) {
+                    cx.stop_propagation();
+                }
+            }))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.pick_settings_tab(tab, window, cx);
             }))
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "an agent sidebar item binds its host, id, name, keyboard targets and window focus"
+    )]
     fn settings_agent_nav_row(
         &self,
         faces: &Faces,
         host: Host,
         id: String,
         name: String,
+        targets: &[NavTarget],
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let active = self.pages.tab == Tab::Agents && self.pages.agent.as_ref() == Some(&id);
@@ -1296,8 +1446,20 @@ impl Desk {
         } else {
             theme::text2()
         };
+        let row_id = SharedString::from(format!("snav-agent-{}-{id}", host.0));
+        let focus = window
+            .use_keyed_state(
+                (gpui::ElementId::from(row_id.clone()), "focus"),
+                cx,
+                |_, cx| cx.focus_handle().tab_index(0).tab_stop(true),
+            )
+            .read(cx)
+            .clone();
+        let targets_owned = targets.to_vec();
+        let id_key = id.clone();
         div()
-            .id(SharedString::from(format!("snav-agent-{}-{id}", host.0)))
+            .id(row_id)
+            .track_focus(&focus)
             .relative()
             .flex()
             .items_center()
@@ -1308,15 +1470,20 @@ impl Desk {
             .px(px(16.))
             .cursor_pointer()
             .when(active, |d| {
-                d.bg(theme::role(ColorRole::LayerSelected02)).child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top_0()
-                        .bottom_0()
-                        .w(px(3.))
-                        .bg(theme::role(ColorRole::BorderInteractive)),
-                )
+                d.bg(theme::role(ColorRole::LayerSelected02))
+                    .child(reveal_active_nav(
+                        self.pages.nav_scroll.clone(),
+                        self.pages.nav_scroll_to_active.clone(),
+                    ))
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top_0()
+                            .bottom_0()
+                            .w(px(3.))
+                            .bg(theme::role(ColorRole::BorderInteractive)),
+                    )
             })
             .when(!active, |d| d.hover(move |s| s.bg(hover_bg)))
             .child(
@@ -1338,6 +1505,21 @@ impl Desk {
                     })
                     .text_color(ink),
             )
+            .on_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| {
+                let k = e.keystroke.key.as_str();
+                if matches!(k, "enter" | "space") {
+                    this.open_agent(host, &id_key, window, cx);
+                    cx.stop_propagation();
+                } else if this.step_settings_nav(
+                    &NavTarget::Agent(host, id_key.clone()),
+                    &targets_owned,
+                    k,
+                    window,
+                    cx,
+                ) {
+                    cx.stop_propagation();
+                }
+            }))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open_agent(host, &id, window, cx);
             }))
@@ -1372,5 +1554,31 @@ mod tests {
         }
         let pages_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/pages");
         check(&pages_dir);
+    }
+
+    #[test]
+    fn every_settings_page_resets_scroll_with_page_id() {
+        let pages_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/pages");
+        for entry in std::fs::read_dir(&pages_dir).expect("pages dir reads") {
+            let path = entry.expect("entry reads").path();
+            if path.extension().is_none_or(|ext| ext != "rs")
+                || path.file_name().is_some_and(|n| n == "srow.rs")
+            {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).expect("page file reads");
+            let code = source.split("#[cfg(test)]").next().unwrap_or(&source);
+            for call in ["carbon_page(", "carbon_page_with_tail("] {
+                for (idx, _) in code.match_indices(call) {
+                    let arg = code[idx + call.len()..].trim_start();
+                    assert!(
+                        arg.starts_with("self.page_id("),
+                        "{} calls {call} without self.page_id(...): {:?}",
+                        path.display(),
+                        &arg[..arg.len().min(40)]
+                    );
+                }
+            }
+        }
     }
 }

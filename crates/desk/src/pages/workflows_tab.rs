@@ -236,16 +236,16 @@ impl Desk {
         let set_group = SGroup::new(
             crate::tr("Workflows"),
             vec![
-                SRow::new("workflows_enabled", crate::tr("Workflows"))
-                    .badge(crate::tr("Preview"))
-                    .policy_key("workflows_enabled")
-                    .description(crate::tr(
+                self.srow(
+                    "workflows_enabled",
+                    crate::tr("Workflows"),
+                    crate::tr(
                         "Off, nothing starts: not by hand, nor from a task. The files are left alone.",
-                    ))
-                    .keywords(["workflows", "preview", "enable"])
-                    .unreadable(self.edited_unreadable())
-                    .disabled(self.edited_offline())
-                    .modified(enabled_now != enabled_def, move |_, cx| {
+                    ),
+                )
+                .badge(crate::tr("Preview"))
+                .keywords(["workflows", "preview", "enable"])
+                .modified(enabled_now != enabled_def, move |_, cx| {
                         desk_en_reset.update(cx, |this, cx| {
                             this.settings_on_mut(host).workflows_enabled = enabled_def;
                             this.save_settings_on(host);

@@ -38,10 +38,12 @@ mod workflows_tab;
 mod worktrees;
 mod writing;
 
-pub use settings::{Folder, Tab, height as settings_height};
+pub use settings::{Tab, height as settings_height};
+
+use std::{cell::Cell, rc::Rc};
 
 use gpui::component::input::{InputEvent, InputState, TextareaState};
-use gpui::{Context, Entity, SharedString, Window, prelude::*};
+use gpui::{Context, Entity, ScrollHandle, SharedString, Window, prelude::*};
 
 use crate::{desk::Desk, settings::Settings};
 
@@ -106,8 +108,6 @@ pub struct Pages {
     pub usage_project: Option<std::path::PathBuf>,
     /// Machine filter on the Usage workspace page (`None` = all machines).
     pub usage_host: Option<crate::hub::Host>,
-    /// The settings sidebar's Agents folder.
-    pub agents: Folder,
     /// The project the settings a project may hold are set for, as
     /// t3code's "Applying settings for"; none, everywhere.
     pub scope: Option<std::path::PathBuf>,
@@ -164,12 +164,13 @@ pub struct Pages {
     pub pairing_modal: Option<pairing::PairingModal>,
     /// Recently approved device `(label, public_key, standing)` for the green `Alert`.
     pub recently_approved: Option<(String, String, String)>,
-    /// The telemetry level on its slider, and the batch each level would
-    /// send, as the server last showed it.
-    pub level: Entity<gpui::component::slider::SliderState>,
+    /// The batch each telemetry level would send, as the server last showed it.
     pub sent: [Option<String>; 4],
     /// Incremented on tab/agent/machine change so each page opens at top.
     pub(super) scroll_gen: u64,
+    /// Scroll handle and reveal flag for the settings sidebar list.
+    pub(super) nav_scroll: ScrollHandle,
+    pub(crate) nav_scroll_to_active: Rc<Cell<bool>>,
     /// Selected step (0..=3) in Settings › Voice › Preview.
     pub(super) voice_preview_tab: usize,
     /// Feedback shown after clicking Test microphone in Settings › Voice.
@@ -241,22 +242,31 @@ impl Pages {
             cx.new(|cx| InputState::new(window, cx).placeholder(crate::tr(placeholder)))
         };
         let settings_search = field("Search settings", window, cx);
-        // What is looked for is found among the pages, not behind an agent's;
-        // if the active tab has no hits, advance to the first matching tab.
+        // Filter the open page first (including an open Agent subpage);
+        // if the active page has no hits, advance to the first matching tab.
         cx.subscribe_in(
             &settings_search,
             window,
             |this, input, _: &InputEvent, window, cx| {
                 let query = input.read(cx).value().trim().to_owned();
                 if !query.is_empty() {
-                    this.pages.agent = None;
-                    if !this.settings_tab_matches(this.pages.tab, &query, cx)
+                    let current_matches = if let Some(aid) = (this.pages.tab == Tab::Agents)
+                        .then_some(this.pages.agent.as_deref())
+                        .flatten()
+                    {
+                        this.agent_page_matches(this.pages.on, aid, &query)
+                    } else {
+                        this.settings_tab_matches(this.pages.tab, &query, cx)
+                    };
+                    if !current_matches
                         && let Some(first) = Tab::NAV_ORDER
                             .into_iter()
                             .find(|&t| this.settings_tab_matches(t, &query, cx))
                     {
                         this.pages.tab = first;
+                        this.pages.agent = None;
                         this.pages.scroll_gen = this.pages.scroll_gen.wrapping_add(1);
+                        this.pages.nav_scroll_to_active.set(true);
                         this.tab_shown(first, window, cx);
                     }
                 }
@@ -444,7 +454,6 @@ impl Pages {
             period: Some(7),
             usage_project: None,
             usage_host: None,
-            agents: Folder,
             scope: None,
             forges: Vec::new(),
             secret_providers: Vec::new(),
@@ -479,13 +488,10 @@ impl Pages {
             }),
             servers: crate::servers::Servers::default(),
             servers_refused: None,
-            level: telemetry::slider(
-                settings.telemetry.unwrap_or(crate::telemetry::Level::Usage),
-                window,
-                cx,
-            ),
             sent: Default::default(),
             scroll_gen: 0,
+            nav_scroll: ScrollHandle::default(),
+            nav_scroll_to_active: Rc::new(Cell::new(false)),
             voice_preview_tab: 0,
             voice_test: None,
             snap_never_editing: false,

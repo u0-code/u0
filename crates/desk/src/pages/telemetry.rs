@@ -4,11 +4,8 @@
 //! the batch that would go next, shown exactly; and a new id for this
 //! install.
 
-use gpui::component::{
-    WindowExt as _,
-    slider::{SliderEvent, SliderState},
-};
-use gpui::{AnyElement, Context, Entity, SharedString, Window, div, prelude::*, px};
+use gpui::component::WindowExt as _;
+use gpui::{AnyElement, Context, SharedString, Window, div, prelude::*, px};
 use u0ui::{
     components::{
         alert::{Alert, AlertVariant},
@@ -18,7 +15,7 @@ use u0ui::{
     tokens::ColorRole,
     u0::{
         primitives::SteppedSlider,
-        settings::{Payload, TelemetryPreview, TelemetryPreviewTexts},
+        settings::{Payload, TelemetryLevel, TelemetryPreview, TelemetryPreviewTexts},
     },
 };
 
@@ -31,38 +28,6 @@ use crate::{
     telemetry::{Ask, Level},
     theme, ui,
 };
-
-/// Kept for `Pages::level` compatibility across `desk.rs`.
-pub fn slider(level: Level, window: &mut Window, cx: &mut Context<Desk>) -> Entity<SliderState> {
-    let state = cx.new(|_| {
-        SliderState::new()
-            .min(0.)
-            .max(3.)
-            .step(1.)
-            .default_value(f32::from(u8::from(level)))
-    });
-    cx.subscribe_in(
-        &state,
-        window,
-        |this, state, e: &SliderEvent, window, cx| {
-            window.refresh();
-            if let SliderEvent::Release(_) = e {
-                let at = state.read(cx).value().start().round().clamp(0., 3.) as u8;
-                let level = Level::try_from(at).unwrap_or(Level::Usage);
-                let on = this.pages.on;
-                this.pages.telemetry_level = level;
-                if this.settings_on(on).telemetry.is_some() {
-                    this.settings_on_mut(on).telemetry = Some(level);
-                    this.save_settings_on(on);
-                }
-                this.pages.sent = Default::default();
-                cx.notify();
-            }
-        },
-    )
-    .detach();
-    state
-}
 
 /// A batch as the consent sheet's preview draws it: the JSON the server
 /// answered, field for field and in its order; what does not read as
@@ -85,10 +50,23 @@ fn payload_of(batch: &str) -> Payload {
         .map_or_else(|_| Payload::String(batch.to_owned().into()), |v| of(&v))
 }
 
+fn preview_texts() -> TelemetryPreviewTexts {
+    TelemetryPreviewTexts {
+        at_level: std::rc::Rc::new(|n| {
+            crate::tr_with("What is sent at level %{n}", &[("n", &n.to_string())])
+        }),
+        at_named: std::rc::Rc::new(|name| {
+            crate::tr_with("What is sent at %{name}", &[("name", &name)])
+        }),
+        copy: crate::tr("Copy JSON"),
+        copied: crate::tr("Copied"),
+    }
+}
+
 impl Desk {
     /// The `"What u0 tells"` card (`SetTelemetry.dc.html` `.tl-box`):
-    /// `SteppedSlider`, 4 level rows with `" · chosen"` on the selected one
-    /// and no 3px blue left bar, plus optional policy lock note.
+    /// `SteppedSlider`, 4 level rows with `" · chosen"` + 3px interactive start
+    /// bar on the selected one, plus optional policy lock note.
     fn telemetry_levels_card(&self, faces: &Faces, cx: &mut Context<Self>) -> AnyElement {
         let on = self.pages.on;
         let current = self
@@ -130,8 +108,9 @@ impl Desk {
                 });
             });
 
-        let level_rows = Level::ALL.map(|l| {
+        let level_rows = Level::ALL.into_iter().enumerate().map(|(ix, l)| {
             let chosen = l == current;
+            let last = ix + 1 == Level::ALL.len();
             let name = if chosen {
                 crate::tr_with(
                     "%{n} · %{name} · chosen",
@@ -144,18 +123,32 @@ impl Desk {
                 SharedString::from(format!("{} · {}", u8::from(l), crate::tr(l.name())))
             };
             div()
+                .relative()
                 .flex()
                 .items_baseline()
                 .gap(px(16.))
                 .py(px(8.))
                 .px(px(12.))
-                .border_t_1()
-                .border_color(theme::role(ColorRole::BorderSubtle01))
-                .when(chosen, |d| d.bg(theme::role(ColorRole::LayerSelected01)))
+                .when(!last, |d| {
+                    d.border_b_1()
+                        .border_color(theme::role(ColorRole::BorderSubtle01))
+                })
+                .when(chosen, |d| {
+                    d.bg(theme::role(ColorRole::LayerSelected01)).child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top_0()
+                            .bottom_0()
+                            .w(px(3.))
+                            .bg(theme::role(ColorRole::BorderInteractive)),
+                    )
+                })
                 .child(
                     div().w(px(168.)).flex_none().child(
                         ui::text(faces, name)
-                            .text_size(px(crate::style::BODY))
+                            .text_size(px(crate::style::CAPTION))
+                            .line_height(px(16.))
                             .weight(if chosen {
                                 gpui::FontWeight::SEMIBOLD
                             } else {
@@ -172,7 +165,11 @@ impl Desk {
                     ui::fine(faces, crate::tr(l.about()))
                         .flex_1()
                         .min_w(px(0.))
-                        .text_color(theme::text2()),
+                        .text_color(if chosen {
+                            theme::text()
+                        } else {
+                            theme::text2()
+                        }),
                 )
         });
 
@@ -254,8 +251,10 @@ impl Desk {
                 .description(crate::tr(
                     "The next day's batch at this level, exactly as it goes.",
                 ))
+                .disabled(self.edited_offline())
                 .control(
                     super::srow::button("telemetry-show", show_btn_label, ui::Weight::Secondary)
+                        .disabled(self.edited_offline())
                         .on_click(move |_, _, cx| {
                             desk_show.update(cx, |this, cx| {
                                 let cur = this
@@ -283,7 +282,7 @@ impl Desk {
             let desk_where = cx.entity();
             install.push(whole_row(
                 "telemetry-preview-row",
-                "telemetry json",
+                "telemetry json show what is sent",
                 div()
                     .flex()
                     .flex_col()
@@ -291,17 +290,11 @@ impl Desk {
                     .child(
                         TelemetryPreview::new(
                             "telemetry-sent",
-                            u32::from(u8::from(current)),
+                            TelemetryLevel::Named(crate::tr(current.name())),
                             payload_of(&sent.unwrap_or_else(|| crate::tr("Reading…").to_string())),
                         )
-                        .texts(TelemetryPreviewTexts {
-                            at_level: std::rc::Rc::new(|n| {
-                                crate::tr_with("What is sent at level %{n}", &[("n", &n.to_string())])
-                            }),
-                            copy: crate::tr("Copy JSON"),
-                            copied: crate::tr("Copied"),
-                            ..TelemetryPreviewTexts::default()
-                        }),
+                        .unbounded(true)
+                        .texts(preview_texts()),
                     )
                     .child(
                         div()
@@ -345,6 +338,7 @@ impl Desk {
                 .description(crate::tr(
                     "From the next batch on, this install is sent under a new random id, unlinked from the old.",
                 ))
+                .disabled(self.edited_offline())
                 .control(
                     div()
                         .flex()
@@ -357,6 +351,7 @@ impl Desk {
                                 crate::tr("Reset"),
                                 ui::Weight::Secondary,
                             )
+                            .disabled(self.edited_offline())
                             .on_click(move |_, _, cx| {
                                 desk_forget.update(cx, |this, cx| {
                                     this.call(this.pages.on, Call::Telemetry(Ask::Forget));
@@ -372,39 +367,32 @@ impl Desk {
         );
 
         let mut groups = vec![
-            SGroup::of(
-                crate::tr("What u0 tells"),
-                vec![whole_row(
-                    "telemetry-levels",
-                    "telemetry level off basic usage detailed",
-                    self.telemetry_levels_card(faces, cx),
-                )],
-            ),
+            SGroup::bare(vec![(
+                "what u0 tells telemetry level off basic usage detailed".into(),
+                self.telemetry_levels_card(faces, cx),
+            )]),
             SGroup::of(crate::tr("This install"), install),
         ];
 
         if self.pages.telemetry_reset_alert {
             let desk_dismiss = cx.entity();
-            groups.push(SGroup::of(
-                "",
-                vec![whole_row(
-                    "telemetry-reset-alert-row",
-                    "install id reset",
-                    Alert::new("telemetry-reset-alert")
-                        .variant(AlertVariant::Success)
-                        .full_width(true)
-                        .title(crate::tr("Install id reset"))
-                        .words(crate::tr(
-                            "From the next batch on, this install is sent under a new random id, unlinked from the old one.",
-                        ))
-                        .on_close(move |_, cx| {
-                            desk_dismiss.update(cx, |this, cx| {
-                                this.pages.telemetry_reset_alert = false;
-                                cx.notify();
-                            });
-                        }),
-                )],
-            ));
+            groups.push(SGroup::bare(vec![(
+                "install id reset".into(),
+                Alert::new("telemetry-reset-alert")
+                    .variant(AlertVariant::Success)
+                    .full_width(true)
+                    .title(crate::tr("Install id reset"))
+                    .words(crate::tr(
+                        "From the next batch on, this install is sent under a new random id, unlinked from the old one.",
+                    ))
+                    .on_close(move |_, cx| {
+                        desk_dismiss.update(cx, |this, cx| {
+                            this.pages.telemetry_reset_alert = false;
+                            cx.notify();
+                        });
+                    })
+                    .into_any_element(),
+            )]));
         }
 
         carbon_page(
@@ -421,8 +409,8 @@ impl Desk {
     }
 
     /// Ask, as u0 first opens, how much it may tell: Carbon `ConsentSheet`
-    /// (`Dialogs.dc.html`), with `.close_button(true)`, concise 1-line
-    /// descriptions, and `"Continue"` proceed action.
+    /// (`Dialogs.dc.html`), with `.close_button(true)`, full intro text,
+    /// unbounded named preview, and `"Continue with %{level}"` proceed action.
     pub(crate) fn ask_telemetry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings.telemetry.is_some()
             || self.settings_refused.is_some()
@@ -448,7 +436,7 @@ impl Desk {
                         }),
                         intro: std::rc::Rc::new(|_| {
                             crate::tr(
-                                "Nothing is sent until you continue. Change it any time in Settings › Telemetry.",
+                                "Choose what you share to help improve u0. Nothing is sent until you continue, and you can change it any time in Settings › Telemetry.",
                             )
                         }),
                         slider: crate::tr("Telemetry"),
@@ -460,13 +448,16 @@ impl Desk {
                             crate::tr("Usage, plus startup timing, memory and models."),
                         ],
                         share_nothing: crate::tr("Keep telemetry off"),
-                        proceed: std::rc::Rc::new(|_| crate::tr("Continue")),
+                        proceed: std::rc::Rc::new(|lvl| {
+                            crate::tr_with("Continue with %{level}", &[("level", &lvl)])
+                        }),
                     };
                     ConsentSheet::new("first-run-telemetry")
                         .app_name("u0")
                         .default_level(1)
                         .actions(ConsentActions::Dialog)
                         .texts(texts)
+                        .telemetry_texts(preview_texts())
                         .payload(move |lvl| {
                             sent.get(lvl).cloned().flatten().map_or_else(
                                 || Payload::String(reading.clone()),

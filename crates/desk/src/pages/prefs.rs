@@ -109,10 +109,10 @@ impl Desk {
                     ("editor", "Files open in"),
                     ("language", "Language"),
                     ("twelve", "Time format"),
-                    ("confirm-unpin", "Unpin confirmation"),
-                    ("confirm-archive", "Archive confirmation"),
+                    ("confirm.unpin", "Unpin confirmation"),
+                    ("confirm.archive", "Archive confirmation"),
                     ("confirm.delete", "Delete confirmation"),
-                    ("confirm-terminal", "Terminal close confirmation"),
+                    ("confirm.terminal", "Terminal close confirmation"),
                     ("confirm.quit", "Quit shortcut"),
                 ]
                 .into_iter()
@@ -346,35 +346,35 @@ impl Desk {
                         crate::tr("Confirmations"),
                         vec![
                             self.asks_srow(
-                                "confirm-unpin",
+                                "confirm.unpin",
                                 "Unpin confirmation",
                                 "Ask before a thread is unpinned.",
                                 |c| &mut c.unpin,
                                 cx,
                             ),
                             self.asks_srow(
-                                "confirm-archive",
+                                "confirm.archive",
                                 "Archive confirmation",
                                 "Ask before a thread is archived.",
                                 |c| &mut c.archive,
                                 cx,
                             ),
                             self.asks_srow(
-                                "confirm-delete",
+                                "confirm.delete",
                                 "Delete confirmation",
                                 "Ask before a thread and what was said in it are deleted.",
                                 |c| &mut c.delete,
                                 cx,
                             ),
                             self.asks_srow(
-                                "confirm-terminal",
+                                "confirm.terminal",
                                 "Terminal close confirmation",
                                 "Ask when a terminal still has a running process.",
                                 |c| &mut c.terminal,
                                 cx,
                             ),
                             self.global_select_srow(
-                                "confirm-quit",
+                                "confirm.quit",
                                 "Quit shortcut",
                                 "What ⌘Q does while agents are working.",
                                 [
@@ -416,7 +416,7 @@ impl Desk {
             Tab::SourceControl => self.source_control_tab(query, faces, cx),
             Tab::Diagnostics => self.diagnostics_tab(query, faces, cx),
             Tab::Devices => self.devices_tab(query, faces, cx),
-            Tab::Tasks => self.tasks_tab(query, faces, cx),
+            Tab::Tasks => self.tasks_tab(query, faces, window, cx),
             Tab::Workflows => self.workflows_settings_tab(query, faces, window, cx),
             Tab::Usage => div()
                 .id(self.page_id("settings-usage"))

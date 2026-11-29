@@ -1982,6 +1982,8 @@ impl Desk {
         }
         self.pages.tab = tab;
         self.pages.agent = None;
+        self.pages.scroll_gen = self.pages.scroll_gen.wrapping_add(1);
+        self.pages.nav_scroll_to_active.set(true);
         self.pages
             .settings_search
             .update(cx, |i, cx| i.set_value("", window, cx));
@@ -2048,6 +2050,8 @@ impl Desk {
         }
         self.settings_of(host, window, cx);
         self.pages.agent = Some(id.to_owned());
+        self.pages.scroll_gen = self.pages.scroll_gen.wrapping_add(1);
+        self.pages.nav_scroll_to_active.set(true);
     }
 
     /// What a tab shows, measured afresh as it is shown: Sessions and
@@ -2058,7 +2062,6 @@ impl Desk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.pages.agents.shown(tab);
         let on = self.pages.on;
         let page = format!("settings/{tab:?}").to_lowercase();
         self.call(on, Call::Telemetry(crate::telemetry::Ask::Opened(page)));
@@ -2068,8 +2071,7 @@ impl Desk {
                     .settings_on(on)
                     .telemetry
                     .unwrap_or(crate::telemetry::Level::Usage);
-                let at = f32::from(u8::from(level));
-                (self.pages.level).update(cx, |s, cx| s.set_value(at, window, cx));
+                self.pages.telemetry_level = level;
                 self.pages.sent = Default::default();
             }
             crate::pages::Tab::Appearance => self.read_themes(cx),

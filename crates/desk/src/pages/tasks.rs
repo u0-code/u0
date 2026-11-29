@@ -4,11 +4,11 @@
 
 use std::time::SystemTime;
 
-use gpui::component::time_field::TimeFieldState;
-use gpui::{AnyElement, Context, Div, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, SharedString, Window, div, prelude::*, px};
 use u0ui::{
     components::{
         alert::{Alert, AlertAction, AlertVariant},
+        alert_dialog::AlertDialog,
         button::{Button as CarbonButton, ButtonSize, ButtonVariant},
         checkbox::Checkbox,
         empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle},
@@ -27,19 +27,20 @@ use u0ui::{
     tokens::{ColorRole, TypeStyle},
     typography::TypeStyled as _,
     u0::{
-        primitives::{CopyField, Stepper, TimeField},
+        primitives::{CopyField, SecretField, SecretSource, Stepper, TimeField},
         tasks::{TaskRow, TaskRowTexts, TaskStatus},
     },
 };
 
 use super::Tab;
-use super::srow::{SGroup, carbon_page, whole_row};
+use super::srow::{SGroup, carbon_page};
 use crate::{
     desk::{Desk, Place},
     fonts::{Faces, Weighted as _},
     store,
     tasks::{Moment, Overlap, Schedule, Task},
     theme, ui, when,
+    workflows::Step,
 };
 
 const DAYS_MON_FIRST: [(u8, &str, &str); 7] = [
@@ -94,8 +95,15 @@ impl Desk {
             .map(|r| SharedString::from(when::ago(store::time(r.at), now)));
 
         let schedule_text = task.schedule.said(twelve);
-        let agent_name = self.name_of(&task.agent);
-        let project_name = self.project_name(&Place::new(self.pages.on, task.project.clone()));
+        let agent_name = match &task.workflow {
+            Some(wf) => wf.clone(),
+            None => self.name_of(&task.agent),
+        };
+        let project_name = if task.project.as_os_str().is_empty() {
+            crate::tr("Workflow").to_string()
+        } else {
+            self.project_name(&Place::new(self.pages.on, task.project.clone()))
+        };
 
         let desk_click = cx.entity();
         let desk_run = cx.entity();
@@ -153,12 +161,13 @@ impl Desk {
     }
 
     /// The Scheduled tasks tab (`SetScheduled`): intro with `Maintenance` link,
-    /// `TaskRow` list, `New scheduled task +` below the card, and `TaskEditor`
-    /// below that.
+    /// `TaskRow` list, `New scheduled task +` directly on `Background`, and
+    /// `TaskEditor` directly on `Background` below that.
     pub(super) fn tasks_tab(
         &self,
         query: &str,
         faces: &Faces,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let host = self.pages.on;
@@ -167,52 +176,52 @@ impl Desk {
             .machine(host)
             .map_or_else(|| crate::tr("This Mac").to_string(), |m| m.name.clone());
 
-        let intro = whole_row(
-            "tasks-intro-row",
-            "scheduled tasks webhook background service",
-            div()
-                .flex()
-                .flex_wrap()
-                .items_baseline()
-                .gap(px(4.))
-                .type_style(TypeStyle::Body01)
-                .text_color(theme::role(ColorRole::TextSecondary))
-                .child(crate::tr(
-                    "Start a thread on a schedule or when a webhook arrives. With Background service on (under",
-                ))
-                .child(
-                    div()
-                        .id("tasks-go-maintenance")
-                        .cursor_pointer()
-                        .text_color(theme::role(ColorRole::LinkPrimary))
-                        .hover(gpui::Styled::underline)
-                        .child(crate::tr("Maintenance"))
-                        .on_click(move |_, window, cx| {
-                            desk_maint.update(cx, |this, cx| {
-                                this.pick_settings_tab(Tab::Diagnostics, window, cx);
-                            });
-                        }),
-                )
-                .child(crate::tr_with(
-                    "), tasks start while the window is closed on %{machine}.",
-                    &[("machine", &mname)],
-                )),
-        );
+        let intro = div()
+            .flex()
+            .flex_wrap()
+            .items_baseline()
+            .gap(px(4.))
+            .type_style(TypeStyle::Body01)
+            .text_color(theme::role(ColorRole::TextSecondary))
+            .child(crate::tr(
+                "Start a thread on a schedule or when a webhook arrives. With Background service on (under",
+            ))
+            .child(
+                div()
+                    .id("tasks-go-maintenance")
+                    .cursor_pointer()
+                    .text_color(theme::role(ColorRole::LinkPrimary))
+                    .hover(gpui::Styled::underline)
+                    .child(crate::tr("Maintenance"))
+                    .on_click(move |_, window, cx| {
+                        desk_maint.update(cx, |this, cx| {
+                            this.pick_settings_tab(Tab::Diagnostics, window, cx);
+                        });
+                    }),
+            )
+            .child(crate::tr_with(
+                "), tasks start while the window is closed on %{machine}.",
+                &[("machine", &mname)],
+            ))
+            .into_any_element();
 
-        let mut list_items: Vec<(SharedString, AnyElement)> = Vec::new();
+        let mut groups: Vec<SGroup> = vec![SGroup::bare(vec![(
+            "scheduled tasks webhook background service".into(),
+            intro,
+        )])];
+
         let has_tasks = matches!(self.tasks_on(host), Some(Ok(t)) if !t.is_empty());
         match self.tasks_on(host) {
-            None => list_items.push(whole_row(
-                "tasks-reading-row",
-                "",
+            None => groups.push(SGroup::bare(vec![(
+                "reading".into(),
                 u0ui::components::spinner::Spinner::new("tasks-reading")
                     .size(u0ui::components::spinner::SpinnerSize::Inline)
-                    .description(crate::tr("Reading…")),
-            )),
+                    .description(crate::tr("Reading…"))
+                    .into_any_element(),
+            )])),
             Some(Err(why)) => {
-                list_items.push(whole_row(
-                    "tasks-bad-file-row",
-                    "",
+                groups.push(SGroup::bare(vec![(
+                    "tasks.json error".into(),
                     crate::desk::banners::banner(
                         "tasks-bad-file",
                         AlertVariant::Error,
@@ -220,14 +229,14 @@ impl Desk {
                         self.tidy_why(why),
                         None,
                         None,
-                    ),
-                ));
+                    )
+                    .into_any_element(),
+                )]));
             }
             Some(Ok(tasks)) if tasks.is_empty() => {
                 let writing = self.tasks.draft.is_some();
-                list_items.push(whole_row(
-                    "tasks-empty-row",
-                    "",
+                groups.push(SGroup::bare(vec![(
+                    "no tasks yet new scheduled task".into(),
                     Empty::new()
                         .child(
                             EmptyHeader::new()
@@ -239,64 +248,69 @@ impl Desk {
                         .when(!writing, |e| {
                             e.child(
                                 EmptyContent::new().child(
-                                    CarbonButton::new("empty-new-task", crate::tr("New task"))
-                                        .variant(ButtonVariant::Tertiary)
-                                        .size(ButtonSize::Sm)
-                                        .icon(CarbonIcon::Add)
-                                        .on_click(cx.listener(|this, _, window, cx| {
+                                    CarbonButton::new(
+                                        "empty-new-task",
+                                        crate::tr("New scheduled task"),
+                                    )
+                                    .variant(ButtonVariant::Tertiary)
+                                    .size(ButtonSize::Sm)
+                                    .icon(CarbonIcon::Add)
+                                    .disabled(self.edited_offline())
+                                    .on_click(cx.listener(
+                                        |this, _, window, cx| {
                                             this.new_task(window, cx);
-                                        })),
+                                        },
+                                    )),
                                 ),
                             )
-                        }),
-                ));
+                        })
+                        .into_any_element(),
+                )]));
             }
             Some(Ok(tasks)) => {
-                for task in tasks {
-                    list_items.push((
-                        SharedString::from(format!(
-                            "{} {} {}",
-                            task.title,
-                            task.agent,
-                            task.project.display()
-                        )),
-                        self.task_row(task, cx),
-                    ));
-                }
+                let rows: Vec<(SharedString, AnyElement)> = tasks
+                    .iter()
+                    .map(|task| {
+                        (
+                            SharedString::from(format!(
+                                "{} {} {}",
+                                task.title,
+                                task.agent,
+                                task.project.display()
+                            )),
+                            self.task_row(task, cx),
+                        )
+                    })
+                    .collect();
+                groups.push(SGroup::of("", rows));
             }
         }
 
-        let mut groups: Vec<SGroup> = vec![SGroup::of("", vec![intro]), SGroup::of("", list_items)];
-
         if self.tasks.draft.is_none() && has_tasks {
             let desk_new = cx.entity();
-            groups.push(SGroup::of(
-                "",
-                vec![whole_row(
-                    "tasks-new-btn-row",
-                    "new scheduled task",
-                    div().flex().child(
+            groups.push(SGroup::bare(vec![(
+                "new scheduled task".into(),
+                div()
+                    .flex()
+                    .child(
                         CarbonButton::new("new-task", crate::tr("New scheduled task"))
                             .variant(ButtonVariant::Tertiary)
                             .size(ButtonSize::Sm)
                             .icon(CarbonIcon::Add)
+                            .disabled(self.edited_offline())
                             .on_click(move |_, window, cx| {
                                 desk_new.update(cx, |this, cx| this.new_task(window, cx));
                             }),
-                    ),
-                )],
-            ));
+                    )
+                    .into_any_element(),
+            )]));
         }
 
-        if let Some(editor) = self.task_editor(faces, cx) {
-            groups.push(SGroup::of(
-                "",
-                vec![whole_row(
-                    "task-editor-row",
-                    "edit task prompt trigger",
-                    editor,
-                )],
-            ));
+        if let Some(editor) = self.task_editor(faces, window, cx) {
+            groups.push(SGroup::bare(vec![(
+                "edit task new task prompt workflow schedule webhook limits".into(),
+                editor.into_any_element(),
+            )]));
         }
 
         carbon_page(
@@ -311,13 +325,21 @@ impl Desk {
     }
 
     /// Carbon `Edit task` / `New task` card (`TaskEditor.dc.html` & `SetScheduled.dc.html`).
-    fn task_editor(&self, faces: &Faces, cx: &mut Context<Self>) -> Option<Div> {
+    fn task_editor(
+        &self,
+        faces: &Faces,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         let draft = self.tasks.draft.as_ref()?;
         let task = &draft.task;
         let is_new = task.id == 0;
+        let is_flow = task.workflow.is_some();
         let host = self.pages.on;
         let now = SystemTime::now();
         let twelve = self.settings.twelve;
+        let policy_blocked = matches!(task.schedule, Schedule::Hook(_))
+            && crate::policy::allows(crate::policy::Limit::Webhooks).is_err();
 
         // Top failure alert if editing a task whose last run failed.
         let last_fail_alert = task.last.as_ref().and_then(|r| {
@@ -382,103 +404,109 @@ impl Desk {
                     }),
             );
 
-        // Agent & Project 2-column row.
-        let mut agent_items: Vec<ListItem> = Vec::new();
-        for slot in self.slots_on(host) {
-            let aid = slot.entry.id.clone();
-            let aname = self.name_of(&aid);
-            agent_items.push(ListItem::labeled(
-                format!("{aid}::"),
-                crate::tr_with("%{agent} · default", &[("agent", &aname)]),
-            ));
-            for (mid, mname) in self.option_values(
-                host,
-                &aid,
-                &agent_client_protocol::v1::schema::SessionConfigOptionCategory::Model,
-            ) {
+        // Agent & Project 2-column row (only for prompt-backed tasks).
+        let agent_proj_row = (!is_flow).then(|| {
+            let mut agent_items: Vec<ListItem> = Vec::new();
+            for slot in self.slots_on(host) {
+                let aid = slot.entry.id.clone();
+                let aname = self.name_of(&aid);
                 agent_items.push(ListItem::labeled(
-                    format!("{aid}::{mid}"),
-                    format!("{aname} · {mname}"),
+                    format!("{aid}::"),
+                    crate::tr_with("%{agent} · default", &[("agent", &aname)]),
                 ));
+                for (mid, mname) in self.option_values(
+                    host,
+                    &aid,
+                    &agent_client_protocol::v1::schema::SessionConfigOptionCategory::Model,
+                ) {
+                    agent_items.push(ListItem::labeled(
+                        format!("{aid}::{mid}"),
+                        format!("{aname} · {mname}"),
+                    ));
+                }
             }
-        }
-        let current_agent_val = (!task.agent.is_empty()).then(|| {
-            SharedString::from(format!(
-                "{}::{}",
-                task.agent,
-                task.model.as_deref().unwrap_or("")
-            ))
-        });
-        let desk_ag = cx.entity();
-        let agent_select = Select::new("ed-task-agent")
-            .label(crate::tr("Agent"))
-            .size(FieldSize::Sm)
-            .layer(LayerLevel::Two)
-            .items(agent_items)
-            .value(current_agent_val)
-            .on_value_change(move |val, _, cx| {
-                if let Some(raw) = val
-                    && let Some((aid, mid)) = raw.split_once("::")
-                {
-                    let (aid, model) = (aid.to_owned(), (!mid.is_empty()).then(|| mid.to_owned()));
-                    desk_ag.update(cx, |this, cx| {
-                        if let Some(d) = &mut this.tasks.draft {
-                            if d.task.agent != aid {
-                                d.task.mode = None;
+            let current_agent_val = (!task.agent.is_empty()).then(|| {
+                SharedString::from(format!(
+                    "{}::{}",
+                    task.agent,
+                    task.model.as_deref().unwrap_or("")
+                ))
+            });
+            let desk_ag = cx.entity();
+            let agent_select = Select::new("ed-task-agent")
+                .label(crate::tr("Agent"))
+                .size(FieldSize::Sm)
+                .layer(LayerLevel::Two)
+                .items(agent_items)
+                .value(current_agent_val)
+                .on_value_change(move |val, _, cx| {
+                    if let Some(raw) = val
+                        && let Some((aid, mid)) = raw.split_once("::")
+                    {
+                        let (aid, model) =
+                            (aid.to_owned(), (!mid.is_empty()).then(|| mid.to_owned()));
+                        desk_ag.update(cx, |this, cx| {
+                            if let Some(d) = &mut this.tasks.draft {
+                                if d.task.agent != aid {
+                                    d.task.mode = None;
+                                }
+                                d.task.agent = aid;
+                                d.task.model = model;
                             }
-                            d.task.agent = aid;
-                            d.task.model = model;
-                        }
-                        cx.notify();
-                    });
-                }
-            });
+                            cx.notify();
+                        });
+                    }
+                });
 
-        let proj_items: Vec<ListItem> = self
-            .edited()
-            .folders
-            .iter()
-            .map(|f| {
-                ListItem::labeled(
-                    f.display().to_string(),
-                    self.project_name(&Place::new(host, f.clone())),
-                )
-            })
-            .collect();
-        let current_proj = (!task.project.as_os_str().is_empty())
-            .then(|| SharedString::from(task.project.display().to_string()));
-        let desk_proj = cx.entity();
-        let proj_select = Select::new("ed-task-project")
-            .label(crate::tr("Project"))
-            .size(FieldSize::Sm)
-            .layer(LayerLevel::Two)
-            .items(proj_items)
-            .value(current_proj)
-            .on_value_change(move |val, _, cx| {
-                if let Some(p) = val {
-                    let path = std::path::PathBuf::from(p.as_ref());
-                    desk_proj.update(cx, |this, cx| {
-                        if let Some(d) = &mut this.tasks.draft {
-                            d.task.project = path;
-                        }
-                        cx.notify();
-                    });
-                }
-            });
+            let proj_items: Vec<ListItem> = self
+                .edited()
+                .folders
+                .iter()
+                .map(|f| {
+                    ListItem::labeled(
+                        f.display().to_string(),
+                        self.project_name(&Place::new(host, f.clone())),
+                    )
+                })
+                .collect();
+            let current_proj = (!task.project.as_os_str().is_empty())
+                .then(|| SharedString::from(task.project.display().to_string()));
+            let desk_proj = cx.entity();
+            let proj_select = Select::new("ed-task-project")
+                .label(crate::tr("Project"))
+                .size(FieldSize::Sm)
+                .layer(LayerLevel::Two)
+                .items(proj_items)
+                .value(current_proj)
+                .on_value_change(move |val, _, cx| {
+                    if let Some(p) = val {
+                        let path = std::path::PathBuf::from(p.as_ref());
+                        desk_proj.update(cx, |this, cx| {
+                            if let Some(d) = &mut this.tasks.draft {
+                                d.task.project = path;
+                            }
+                            cx.notify();
+                        });
+                    }
+                });
+
+            div()
+                .flex()
+                .gap(px(12.))
+                .child(div().flex_1().min_w(px(0.)).child(agent_select))
+                .child(div().flex_1().min_w(px(0.)).child(proj_select))
+        });
 
         // Each run: prompt vs workflow.
-        let run_kind_val = if task.workflow.is_some() {
-            "flow"
-        } else {
-            "say"
-        };
+        let run_kind_val = if is_flow { "flow" } else { "say" };
         let first_flow = self
             .flows
             .list
             .iter()
             .flatten()
             .next()
-            .map(|f| f.name.clone());
+            .map(|f| f.name.clone())
+            .unwrap_or_default();
         let desk_rk = cx.entity();
         let each_run_radio = RadioGroup::new("ed-task-each-run")
             .legend(crate::tr("Each run"))
@@ -491,13 +519,17 @@ impl Desk {
                 let fallback = first_flow.clone();
                 desk_rk.update(cx, |this, cx| {
                     if let Some(d) = &mut this.tasks.draft {
-                        d.task.workflow = if want_flow { fallback.clone() } else { None };
+                        d.task.workflow = if want_flow {
+                            Some(fallback.clone())
+                        } else {
+                            None
+                        };
                     }
                     cx.notify();
                 });
             });
 
-        let flow_picker = task.workflow.as_ref().map(|wf_name| {
+        let flow_fields = task.workflow.as_ref().map(|wf_name| {
             let flow_items: Vec<ListItem> = self
                 .flows
                 .list
@@ -512,24 +544,65 @@ impl Desk {
                     ListItem::labeled(f.name.clone(), label)
                 })
                 .collect();
-            let desk_fl = cx.entity();
-            Select::new("ed-task-workflow")
-                .label(crate::tr("Workflow"))
-                .size(FieldSize::Sm)
-                .layer(LayerLevel::Two)
-                .items(flow_items)
-                .value(Some(SharedString::from(wf_name.clone())))
-                .on_value_change(move |val, _, cx| {
-                    if let Some(v) = val {
-                        let name = v.to_string();
-                        desk_fl.update(cx, |this, cx| {
-                            if let Some(d) = &mut this.tasks.draft {
-                                d.task.workflow = Some(name);
+            let summary_note = self
+                .flows
+                .list
+                .iter()
+                .flatten()
+                .find(|f| f.name == *wf_name)
+                .map(|flow| {
+                    let steps = flow
+                        .steps
+                        .iter()
+                        .map(|s| match s {
+                            Step::Agent { name, agent, .. } => {
+                                let who = agent.as_deref().or(flow.agent.as_deref()).map_or_else(
+                                    || crate::tr("Agent").to_string(),
+                                    |a| self.name_of(a),
+                                );
+                                format!("{name} ({who})")
                             }
-                            cx.notify();
-                        });
-                    }
-                })
+                            Step::Run { name, command, .. } => format!("{name} (runs {command})"),
+                            Step::Ask { name, .. } => format!("{name}? (asks you)"),
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" → ");
+                    format!("{wf_name}: {steps}")
+                });
+            let desk_fl = cx.entity();
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .child(
+                    Select::new("ed-task-workflow")
+                        .label(crate::tr("Workflow"))
+                        .size(FieldSize::Sm)
+                        .layer(LayerLevel::Two)
+                        .items(flow_items)
+                        .value(Some(SharedString::from(wf_name.clone())))
+                        .on_value_change(move |val, _, cx| {
+                            if let Some(v) = val {
+                                let name = v.to_string();
+                                desk_fl.update(cx, |this, cx| {
+                                    if let Some(d) = &mut this.tasks.draft {
+                                        d.task.workflow = Some(name);
+                                    }
+                                    cx.notify();
+                                });
+                            }
+                        }),
+                )
+                .child(
+                    CarbonInput::new("ed-task-flow-input", &draft.flow_input)
+                        .label(crate::tr("Input"))
+                        .helper_text(crate::tr(
+                            "Passed as {{input}} to the workflow's steps (optional).",
+                        ))
+                        .size(FieldSize::Sm)
+                        .layer(LayerLevel::Two),
+                )
+                .children(summary_note.map(|s| ui::fine(faces, s)))
         });
 
         // Limits for unattended runs.
@@ -610,7 +683,7 @@ impl Desk {
                 ui::text(faces, crate::tr("Limits for unattended runs"))
                     .weight(gpui::FontWeight::SEMIBOLD),
             )
-            .child(mode_select)
+            .when(!is_flow, |d| d.child(mode_select))
             .child(overlap_select)
             .child(
                 div()
@@ -656,7 +729,7 @@ impl Desk {
                             }),
                     ),
             )
-            .when(task.workflow.is_none(), |d| {
+            .when(!is_flow, |d| {
                 d.child(
                     RadioGroup::new("ed-task-thread")
                         .legend(crate::tr("Thread"))
@@ -739,8 +812,20 @@ impl Desk {
                     ),
             );
 
-        // Footer.
+        // Footer with Carbon `AlertDialog` confirmation for `Delete task`.
         let task_id = task.id;
+        let task_title = if task.title.is_empty() {
+            crate::tr("Scheduled task").to_string()
+        } else {
+            task.title.clone()
+        };
+        let confirm_open = window.use_keyed_state(
+            SharedString::from(format!("task-del-open-{task_id}")),
+            cx,
+            |_, _| false,
+        );
+        let confirm_open_set = confirm_open.clone();
+        let confirm_open_act = confirm_open.clone();
         let desk_del = cx.entity();
         let desk_cancel = cx.entity();
         let desk_run_now = cx.entity();
@@ -755,10 +840,32 @@ impl Desk {
             .border_color(theme::role(ColorRole::BorderSubtle01))
             .when(!is_new, |d| {
                 d.child(
-                    CarbonButton::new("ed-task-delete", crate::tr("Delete task"))
-                        .variant(ButtonVariant::DangerGhost)
-                        .size(ButtonSize::Sm)
-                        .on_click(move |_, _, cx| {
+                    AlertDialog::new(SharedString::from(format!("ed-task-del-dlg-{task_id}")))
+                        .open(*confirm_open.read(cx))
+                        .on_open_change(move |open, _, cx| {
+                            confirm_open_set.update(cx, |s, cx| {
+                                *s = open;
+                                cx.notify();
+                            });
+                        })
+                        .trigger(
+                            CarbonButton::new("ed-task-delete", crate::tr("Delete task"))
+                                .variant(ButtonVariant::DangerGhost)
+                                .size(ButtonSize::Sm)
+                                .disabled(self.edited_offline()),
+                        )
+                        .title(crate::tr_with(
+                            "Delete “%{title}”?",
+                            &[("title", &task_title)],
+                        ))
+                        .description(crate::tr(
+                            "The scheduled task is removed; past threads it ran stay in your history.",
+                        ))
+                        .action_text(crate::tr("Delete task"))
+                        .cancel_text(crate::tr("Cancel"))
+                        .close_label(crate::tr("Close"))
+                        .on_action(move |_, cx| {
+                            confirm_open_act.update(cx, |s, _| *s = false);
                             desk_del.update(cx, |this, cx| {
                                 this.drop_task(task_id);
                                 this.tasks.draft = None;
@@ -784,6 +891,7 @@ impl Desk {
                     CarbonButton::new("ed-task-run-now", crate::tr("Run now"))
                         .variant(ButtonVariant::Ghost)
                         .size(ButtonSize::Sm)
+                        .disabled(self.edited_offline())
                         .on_click(move |_, _, cx| {
                             desk_run_now.update(cx, |this, cx| {
                                 this.run_task(task_id);
@@ -799,6 +907,7 @@ impl Desk {
                 )
                 .variant(ButtonVariant::Primary)
                 .size(ButtonSize::Sm)
+                .disabled(policy_blocked || self.edited_offline())
                 .on_click(move |_, _, cx| {
                     desk_save.update(cx, Desk::save_task);
                 }),
@@ -835,21 +944,17 @@ impl Desk {
                                 .size(FieldSize::Sm)
                                 .layer(LayerLevel::Two),
                         )
-                        .child(
-                            CarbonTextarea::new("ed-task-prompt", &draft.prompt)
-                                .label(crate::tr("Prompt"))
-                                .rows(3)
-                                .layer(LayerLevel::Two),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .gap(px(12.))
-                                .child(div().flex_1().min_w(px(0.)).child(agent_select))
-                                .child(div().flex_1().min_w(px(0.)).child(proj_select)),
-                        )
                         .child(each_run_radio)
-                        .children(flow_picker)
+                        .when(!is_flow, |d| {
+                            d.child(
+                                CarbonTextarea::new("ed-task-prompt", &draft.prompt)
+                                    .label(crate::tr("Prompt"))
+                                    .rows(3)
+                                    .layer(LayerLevel::Two),
+                            )
+                        })
+                        .children(agent_proj_row)
+                        .children(flow_fields)
                         .child(self.task_trigger_group(faces, cx))
                         .child(limits_group),
                 )
@@ -908,27 +1013,14 @@ impl Desk {
         let body: Div = match &task.schedule {
             Schedule::Daily { minute, days } => {
                 let hm = format!("{:02}:{:02}", minute / 60, minute % 60);
-                let time_state: gpui::Entity<TimeFieldState> = draft.time.clone();
                 let desk_t = cx.entity();
                 let time_field = TimeField::new("ed-task-daily-time")
                     .label(crate::tr("At"))
                     .value(hm)
                     .hour12(self.settings.twelve)
                     .level(LayerLevel::Two)
-                    .on_value_change(move |val, window, cx| {
+                    .on_value_change(move |val, _, cx| {
                         let (h, m) = u0ui::u0::primitives::time_field::parse_hm(val.as_ref());
-                        time_state.update(cx, |s, cx| {
-                            if let Ok(t) = s
-                                .time()
-                                .with()
-                                .hour(i8::try_from(h).unwrap_or(9))
-                                .minute(i8::try_from(m).unwrap_or(0))
-                                .second(0)
-                                .build()
-                            {
-                                s.set_time(t, window, cx);
-                            }
-                        });
                         desk_t.update(cx, |this, cx| {
                             if let Some(Schedule::Daily { minute, .. }) =
                                 this.tasks.draft.as_mut().map(|d| &mut d.task.schedule)
@@ -1215,11 +1307,35 @@ impl Desk {
             );
 
         if signed {
+            let desk_sec = cx.entity();
+            let initial_sec = if !draft.secret.is_empty() {
+                draft.secret.clone()
+            } else if task_id != 0 {
+                "••••••••".into()
+            } else {
+                String::new()
+            };
             out = out.child(
-                CarbonInput::new("ed-hook-secret", &draft.secret)
+                SecretField::new(SharedString::from(format!("ed-hook-secret-{task_id}")))
                     .label(crate::tr("Secret, as the sender has it"))
-                    .size(FieldSize::Sm)
-                    .layer(LayerLevel::Two),
+                    .level(LayerLevel::Two)
+                    .source(if task_id != 0 && draft.secret.is_empty() {
+                        SecretSource::Keychain
+                    } else {
+                        SecretSource::Plain
+                    })
+                    .sources([SecretSource::Plain, SecretSource::Keychain])
+                    .value(initial_sec)
+                    .placeholder(crate::tr("Its secret, as the sender has it"))
+                    .show_labels(crate::tr("Show value"), crate::tr("Hide value"))
+                    .on_change(move |val, _, cx| {
+                        let s = val.to_string();
+                        desk_sec.update(cx, |this, _| {
+                            if let Some(d) = &mut this.tasks.draft {
+                                d.secret = s;
+                            }
+                        });
+                    }),
             );
         } else {
             out = out.child(
@@ -1233,6 +1349,17 @@ impl Desk {
             );
         }
 
+        let status_rows = [
+            ("202", crate::tr("it runs")),
+            ("204", crate::tr("a rule of Only when does not hold")),
+            ("200", crate::tr("a delivery heard before")),
+            ("401", crate::tr("not signed as it must be")),
+            (
+                "404",
+                crate::tr("unknown address, task paused, or webhooks forbidden"),
+            ),
+        ];
+
         out.child(
             CarbonInput::new("ed-hook-only", &draft.only)
                 .label(crate::tr("Only when"))
@@ -1240,9 +1367,24 @@ impl Desk {
                 .size(FieldSize::Sm)
                 .layer(LayerLevel::Two),
         )
-        .child(ui::fine(
-            faces,
-            crate::tr("202 runs · 204 rule skipped · 200 duplicate · 401 bad signature · 404 off or unknown"),
-        ))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .children(status_rows.into_iter().map(|(code, meaning)| {
+                    div()
+                        .flex()
+                        .items_baseline()
+                        .gap(px(12.))
+                        .child(
+                            ui::fine_mono(faces, code)
+                                .w(px(28.))
+                                .flex_none()
+                                .text_color(theme::text()),
+                        )
+                        .child(ui::fine(faces, meaning))
+                })),
+        )
     }
 }

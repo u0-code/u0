@@ -48,7 +48,7 @@ impl Desk {
                         "One of your agents. The thread's agent: whoever the thread is with writes its title and commit.",
                     ),
                 )
-                .policy_key("writer")
+                .policy_key("writer.agent")
                 .keywords(["agent", "titles", "commit"])
                 .control(self.writer_pick(cx)),
                 self.local_srow(
@@ -56,7 +56,7 @@ impl Desk {
                     crate::tr("Model"),
                     crate::tr("The writer's model, as its agent lists them."),
                 )
-                .policy_key("writer")
+                .policy_key("writer.model")
                 .disabled(self.settings.writer.agent.is_none())
                 .control(self.writer_model(cx)),
                 self.local_srow(
@@ -66,7 +66,7 @@ impl Desk {
                         "After each turn, in the empty composer: Tab takes it, Esc lets it go.",
                     ),
                 )
-                .policy_key("writer")
+                .policy_key("writer.suggest")
                 .keywords(["Tab"])
                 .modified(suggest_now != suggest_def, move |_, cx| {
                     desk_suggest_reset.update(cx, |this, cx| {

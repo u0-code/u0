@@ -5,7 +5,6 @@
 use std::time::SystemTime;
 
 use gpui::component::input::{InputState, TextareaState};
-use gpui::component::time_field::{HourCycle, TimeFieldState};
 use gpui::{AppContext as _, Context, Entity, Window};
 
 use super::Desk;
@@ -29,16 +28,15 @@ pub struct Draft {
     pub task: Task,
     pub title: Entity<InputState>,
     pub prompt: Entity<TextareaState>,
+    /// Optional input passed as `{{input}}` when `task.workflow.is_some()`.
+    pub flow_input: Entity<InputState>,
     /// How often, in minutes or as a while ("2h"), for one run every so
     /// often.
     pub every: Entity<InputState>,
     /// For one run, when ("tomorrow", "5pm", "in 3h").
     pub at: Entity<InputState>,
-    /// The time of day of a daily one: gpui-kit's time field, on the
-    /// clock your settings show.
-    pub time: Entity<TimeFieldState>,
     /// A webhook task's secret, as typed: kept on its server once saved.
-    pub secret: Entity<InputState>,
+    pub secret: String,
     /// What a webhook call must be to run it: `at = a, b; at = c`.
     pub only: Entity<InputState>,
     /// Why it was not kept.
@@ -141,41 +139,25 @@ impl Desk {
                     .default_value(text)
             })
         };
-        let (every, at, minute) = match &task.schedule {
-            Schedule::Every(m) => (m.to_string(), "09:00".to_owned(), 9 * 60),
-            Schedule::Daily { minute, .. } => ("60".to_owned(), "09:00".to_owned(), *minute),
+        let (every, at) = match &task.schedule {
+            Schedule::Every(m) => (m.to_string(), "09:00".to_owned()),
             Schedule::Once(at) => (
                 "60".to_owned(),
                 when::said_at(store::time(*at), SystemTime::now(), false),
-                9 * 60,
             ),
-            Schedule::Hook(_) | Schedule::On { .. } => {
-                ("60".to_owned(), "09:00".to_owned(), 9 * 60)
+            Schedule::Daily { .. } | Schedule::Hook(_) | Schedule::On { .. } => {
+                ("60".to_owned(), "09:00".to_owned())
             }
         };
         let only = match &task.schedule {
             Schedule::Hook(hook) => only_said(&hook.only),
             _ => String::new(),
         };
-        let cycle = if self.settings.twelve {
-            HourCycle::H12
+        let flow_initial = if task.workflow.is_some() {
+            task.prompt.clone()
         } else {
-            HourCycle::H23
+            String::new()
         };
-        let time = cx.new(|cx| {
-            let mut state = TimeFieldState::new(window, cx).hour_cycle(cycle);
-            let of_day = state
-                .time()
-                .with()
-                .hour(i8::try_from(minute / 60).unwrap_or(9))
-                .minute(i8::try_from(minute % 60).unwrap_or(0))
-                .second(0)
-                .build();
-            if let Ok(t) = of_day {
-                state.set_time(t, window, cx);
-            }
-            state
-        });
         let draft = Draft {
             title: field(task.title.clone(), crate::tr("Morning triage"), window, cx),
             prompt: cx.new(|cx| {
@@ -184,14 +166,10 @@ impl Desk {
                     .placeholder(crate::tr("What to say to the agent each time"))
                     .default_value(task.prompt.clone())
             }),
+            flow_input: field(flow_initial, crate::tr("Input (optional)"), window, cx),
             every: field(every, crate::tr("Minutes, or 2h"), window, cx),
             at: field(at, "tomorrow, 5pm, in 3h".into(), window, cx),
-            time,
-            secret: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .masked(true)
-                    .placeholder(crate::tr("Its secret, as the sender has it"))
-            }),
+            secret: String::new(),
             only: field(
                 only,
                 "body.action = opened; header.x-github-event = pull_request".into(),
@@ -215,14 +193,19 @@ impl Desk {
         };
         let mut task = draft.task.clone();
         task.title = read(&draft.title, cx);
-        draft
-            .prompt
-            .read(cx)
-            .value()
-            .trim()
-            .clone_into(&mut task.prompt);
+        let is_flow = task.workflow.is_some();
+        if is_flow {
+            task.prompt = read(&draft.flow_input, cx);
+        } else {
+            draft
+                .prompt
+                .read(cx)
+                .value()
+                .trim()
+                .clone_into(&mut task.prompt);
+        }
         let (every, at) = (read(&draft.every, cx), read(&draft.at, cx));
-        let secret = read(&draft.secret, cx);
+        let secret = draft.secret.trim().to_owned();
         let only = match only_read(&read(&draft.only, cx)) {
             Ok(only) => only,
             Err(why) => {
@@ -231,13 +214,24 @@ impl Desk {
                 return;
             }
         };
+        if matches!(task.schedule, Schedule::Hook(_))
+            && let Err(why) = crate::policy::allows(crate::policy::Limit::Webhooks)
+        {
+            draft.wrong = Some(why);
+            cx.notify();
+            return;
+        }
         // Signed before, its secret is kept already.
-        let was_signed = matches!(&draft.task.schedule, Schedule::Hook(h) if h.signed);
+        let was_signed =
+            draft.task.id != 0 && matches!(&draft.task.schedule, Schedule::Hook(h) if h.signed);
         let now = SystemTime::now();
         let mut keep = None;
         let wrong = match &mut task.schedule {
-            _ if task.prompt.is_empty() => Some("Say what to ask the agent."),
-            _ if task.agent.is_empty() || task.project.as_os_str().is_empty() => {
+            _ if is_flow && task.workflow.as_deref().is_none_or(str::is_empty) => {
+                Some("Choose a workflow.")
+            }
+            _ if !is_flow && task.prompt.is_empty() => Some("Say what to ask the agent."),
+            _ if !is_flow && (task.agent.is_empty() || task.project.as_os_str().is_empty()) => {
                 Some("Choose an agent and a project.")
             }
             Schedule::Every(minutes) => match every.parse::<u32>().ok().or_else(|| {
@@ -249,12 +243,7 @@ impl Desk {
                 }
                 _ => Some("Say how often: minutes, or a while such as 2h."),
             },
-            Schedule::Daily { minute, .. } => {
-                let t = draft.time.read(cx).time();
-                *minute = u16::try_from(t.hour()).unwrap_or(0) * 60
-                    + u16::try_from(t.minute()).unwrap_or(0);
-                None
-            }
+            Schedule::Daily { .. } | Schedule::On { .. } => None,
             Schedule::Once(secs) => match when::ahead(&at, now) {
                 Some(t) => {
                     *secs = store::secs(t);
@@ -262,13 +251,16 @@ impl Desk {
                 }
                 None => Some("Say when, such as tomorrow, 5pm or in 3h."),
             },
-            Schedule::Hook(hook) if hook.signed && secret.is_empty() && !was_signed => {
+            Schedule::Hook(hook)
+                if hook.signed
+                    && (secret.is_empty() || secret.chars().all(|c| c == '•'))
+                    && !was_signed =>
+            {
                 Some("Give its secret, or turn signing off.")
             }
-            Schedule::On { .. } => None,
             Schedule::Hook(hook) => {
                 hook.only = only;
-                keep = (hook.signed && !secret.is_empty())
+                keep = (hook.signed && !secret.is_empty() && !secret.chars().all(|c| c == '•'))
                     .then(|| (crate::tasks::Hook::secret(&hook.token), secret));
                 None
             }
@@ -279,7 +271,11 @@ impl Desk {
             return;
         }
         if task.title.is_empty() {
-            task.title = crate::ui::fit(task.prompt.lines().next().unwrap_or_default(), 40);
+            task.title = if let Some(wf) = &task.workflow {
+                wf.clone()
+            } else {
+                crate::ui::fit(task.prompt.lines().next().unwrap_or_default(), 40)
+            };
         }
         if let Some((account, value)) = keep {
             let value = Some(value);

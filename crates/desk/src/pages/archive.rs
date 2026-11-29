@@ -297,7 +297,7 @@ impl Desk {
         )];
 
         carbon_page(
-            "settings-archive",
+            self.page_id("settings-archive"),
             Tab::Archive.title(),
             crate::tr(
                 "Threads and projects put away across all machines. Restore one to return it to the sidebar.",

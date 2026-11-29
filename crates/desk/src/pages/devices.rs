@@ -121,7 +121,7 @@ impl Desk {
         }
 
         carbon_page(
-            "settings-devices",
+            self.page_id("settings-devices"),
             Tab::Devices.title(),
             crate::tr("Use u0 from another Mac. Each pairs with its own key, kept on it."),
             self.carbon_settings_banner(Tab::Devices, cx),
@@ -177,7 +177,7 @@ impl Desk {
             crate::tr_with("Let other devices control %{on}", &[("on", &on)]),
         )
         .description(about)
-        .disabled(!known || (forbidden && !asked))
+        .disabled(!known || self.edited_offline() || (forbidden && !asked))
         .switch(listening, move |_, _, cx| {
             desk_serve.update(cx, |this, _| {
                 this.share(Share::Serve(!asked));
@@ -231,6 +231,7 @@ impl Desk {
                     .description(crate::tr(
                         "Also on Tailscale or every network, with TLS on the next port.",
                     ))
+                    .disabled(self.edited_offline())
                     .segmented(
                         [
                             (crate::tr("This Mac"), Bind::Here),
@@ -270,6 +271,7 @@ impl Desk {
                 .description(crate::tr(
                     "So that it can be reached with its lid open and no one at it.",
                 ))
+                .disabled(self.edited_offline())
                 .switch(awake, move |on, _, cx| {
                     desk_awake.update(cx, |this, _| this.share(Share::Awake(on)));
                 })
@@ -283,6 +285,7 @@ impl Desk {
                     .description(crate::tr(
                         "Icon shown for this Mac in Devices and the sidebar.",
                     ))
+                    .disabled(self.edited_offline())
                     .select(
                         [
                             (crate::tr("Laptop"), MachineIcon::Laptop),
@@ -418,6 +421,7 @@ impl Desk {
                     } else {
                         "Off: this Mac controls only itself."
                     }))
+                    .unreadable(self.pages.servers_refused.is_some())
                     .switch(control, move |_, window, cx| {
                         desk_ctl.update(cx, |this, cx| this.set_control(!control, window, cx));
                     }),
@@ -472,6 +476,8 @@ impl Desk {
                     SharedString::from(format!("sidebar-mac-vis-{ix}")),
                     crate::tr_with("Show %{name} in sidebar", &[("name", &name)]),
                 )
+                .policy_key("hidden_servers")
+                .unreadable(self.settings_refused.is_some())
                 .switch(shown, move |on, _, cx| {
                     let n = n_vis.clone();
                     d_vis.update(cx, |this, cx| {

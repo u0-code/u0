@@ -141,50 +141,63 @@ impl Desk {
             || crate::tr("Hardware keyboard on iPad (later)")
                 .to_lowercase()
                 .contains(&q);
-        let tail = div()
-            .flex()
-            .flex_col()
-            .gap(px(16.))
-            .children(Self::clash_alert(&all, cx))
-            .child(self.keys_toolbar(cx))
-            .child(
+        let show_table = q.is_empty() || !shown.is_empty() || !show_ipad;
+        let tail = (!q.is_empty() && shown.is_empty() && !show_ipad)
+            .then_some(())
+            .is_none()
+            .then(|| {
                 div()
                     .flex()
                     .flex_col()
-                    .bg(theme::role(ColorRole::Layer01))
-                    .children(rows),
-            )
-            .child(
-                div().flex().justify_end().child(
-                    Button::new("keys-reset-all", crate::tr("Reset all keybindings…"))
-                        .variant(ButtonVariant::DangerGhost)
-                        .size(ButtonSize::Sm)
-                        .disabled(self.keys_yours.is_empty())
-                        .on_click(move |_, window, cx| {
-                            let desk = desk.clone();
-                            window.open_alert_dialog(cx, move |alert, _, _| {
-                                let desk = desk.clone();
-                                alert
-                                    .title(crate::tr("Reset all keybindings?"))
-                                    .description(crate::tr(
-                                        "Every action gets u0's keys back; keybindings.json is emptied.",
-                                    ))
-                                    .ok_text(crate::tr("Reset all"))
-                                    .show_cancel(true)
-                                    .on_ok(move |_, _, cx| {
-                                        desk.update(cx, |d, cx| {
-                                            d.pages.editing_keys = None;
-                                            d.forget_keys();
-                                            cx.notify();
+                    .gap(px(16.))
+                    .when(show_table, |d| {
+                        d.children(Self::clash_alert(&all, cx))
+                            .child(self.keys_toolbar(cx))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .bg(theme::role(ColorRole::Layer01))
+                                    .children(rows),
+                            )
+                            .child(
+                                div().flex().justify_end().child(
+                                    Button::new(
+                                        "keys-reset-all",
+                                        crate::tr("Reset all keybindings…"),
+                                    )
+                                    .variant(ButtonVariant::DangerGhost)
+                                    .size(ButtonSize::Sm)
+                                    .disabled(self.keys_yours.is_empty())
+                                    .on_click(move |_, window, cx| {
+                                        let desk = desk.clone();
+                                        window.open_alert_dialog(cx, move |alert, _, _| {
+                                            let desk = desk.clone();
+                                            alert
+                                                .title(crate::tr("Reset all keybindings?"))
+                                                .description(crate::tr(
+                                                    "Every action gets u0's keys back; keybindings.json is emptied.",
+                                                ))
+                                                .ok_text(crate::tr("Reset all"))
+                                                .show_cancel(true)
+                                                .on_ok(move |_, _, cx| {
+                                                    desk.update(cx, |d, cx| {
+                                                        d.pages.editing_keys = None;
+                                                        d.forget_keys();
+                                                        cx.notify();
+                                                    });
+                                                    true
+                                                })
                                         });
-                                        true
-                                    })
-                            });
-                        }),
-                ),
-            )
-            .when(show_ipad, |d| {
-                d.pt(px(24.)).children(ipad_group.into_section(""))
+                                    }),
+                                ),
+                            )
+                    })
+                    .when(show_ipad, |d| {
+                        d.when(show_table, |d| d.pt(px(24.)))
+                            .children(ipad_group.into_section(""))
+                    })
+                    .into_any_element()
             });
         carbon_page_with_tail(
             self.page_id("settings-keybindings"),
@@ -192,8 +205,8 @@ impl Desk {
             crate::tr("Every shortcut, where it works, and your own in keybindings.json."),
             self.carbon_settings_banner(super::Tab::Keybindings, cx),
             Vec::new(),
-            Some(tail.into_any_element()),
-            "",
+            tail,
+            query,
             faces,
         )
     }

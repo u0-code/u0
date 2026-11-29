@@ -146,10 +146,15 @@ impl Desk {
 
         let (d1, d2, d3, d4) = (cx.entity(), cx.entity(), cx.entity(), cx.entity());
         let (sc1, sc2) = (scope.clone(), scope.clone());
-        let auto_settle_row = SRow::new("auto_settle", crate::tr("Auto-settle inactive threads"))
-            .description(crate::tr(
-                "Move idle threads to Settled in the sidebar; anything said brings them back.",
-            ))
+        let auto_settle_row = self
+            .srow(
+                "auto_settle",
+                crate::tr("Auto-settle inactive threads"),
+                crate::tr(
+                    "Move idle threads to Settled in the sidebar; anything said brings them back.",
+                ),
+            )
+            .policy_key("settle_days")
             .project_override(
                 settle_overridden,
                 scope_name.clone(),
@@ -194,99 +199,111 @@ impl Desk {
                 });
             });
 
-        let settle_days_row = SRow::new("settle_days", crate::tr("Auto-settle days"))
-            .description(crate::tr("Days without activity before a thread settles."))
-            .disabled(!settle_on)
-            .control(
-                u0ui::u0::primitives::Stepper::new("settle-days-stepper")
-                    .value(f64::from(settle_days_val))
-                    .min(1.)
-                    .max(90.)
-                    .step(1.)
-                    .unit(crate::tr("days"))
-                    .level(LayerLevel::Two)
-                    .disabled(!settle_on)
-                    .on_value_change(move |v, _, cx| {
-                        #[allow(
-                            clippy::cast_possible_truncation,
-                            clippy::cast_sign_loss,
-                            reason = "clamped positive stepper range 1..=90 fits u32"
-                        )]
-                        let days = (v.round().clamp(1., 90.)) as u32;
-                        d4.update(cx, |this, cx| {
-                            match &sc2 {
-                                Some(p) => {
-                                    this.edited_mut().hold(p, |s| s.settle_days = Some(days));
-                                }
-                                None => this.edited_mut().settle_days = Some(days),
+        let mut settle_days_row = self
+            .srow(
+                "settle_days",
+                crate::tr("Auto-settle days"),
+                crate::tr("Days without activity before a thread settles."),
+            )
+            .disabled(self.edited_offline() || !settle_on);
+        let settle_days_locked = settle_days_row.is_locked();
+        settle_days_row = settle_days_row.control(
+            u0ui::u0::primitives::Stepper::new("settle-days-stepper")
+                .value(f64::from(settle_days_val))
+                .min(1.)
+                .max(90.)
+                .step(1.)
+                .unit(crate::tr("days"))
+                .level(LayerLevel::Two)
+                .disabled(settle_days_locked)
+                .on_value_change(move |v, _, cx| {
+                    #[allow(
+                        clippy::cast_possible_truncation,
+                        clippy::cast_sign_loss,
+                        reason = "clamped positive stepper range 1..=90 fits u32"
+                    )]
+                    let days = (v.round().clamp(1., 90.)) as u32;
+                    d4.update(cx, |this, cx| {
+                        match &sc2 {
+                            Some(p) => {
+                                this.edited_mut().hold(p, |s| s.settle_days = Some(days));
                             }
-                            this.save_edited();
-                            this.settings_took(cx);
-                            cx.notify();
-                        });
-                    }),
-            );
+                            None => this.edited_mut().settle_days = Some(days),
+                        }
+                        this.save_edited();
+                        this.settings_took(cx);
+                        cx.notify();
+                    });
+                }),
+        );
 
         let archive_on = global.archive_after.is_some();
         let archive_days_val = global.archive_after.unwrap_or(30);
         let (a1, a2, a3) = (cx.entity(), cx.entity(), cx.entity());
-        let auto_archive_row = SRow::new(
-            "auto_archive",
-            crate::tr("Auto-archive settled threads"),
-        )
-        .description(crate::tr(
-            "Remove settled threads from the sidebar automatically; restore anytime from Archive.",
-        ))
-        .disabled(scoped)
-        .modified(
-            !scoped && global.archive_after != defaults.archive_after,
-            move |_, cx| {
-                a1.update(cx, |this, cx| {
-                    this.edited_mut().archive_after = defaults.archive_after;
+        let auto_archive_row = self
+            .srow(
+                "auto_archive",
+                crate::tr("Auto-archive settled threads"),
+                crate::tr(
+                    "Remove settled threads from the sidebar automatically; restore anytime from Archive.",
+                ),
+            )
+            .policy_key("archive_after")
+            .disabled(self.edited_offline() || scoped)
+            .modified(
+                !scoped && global.archive_after != defaults.archive_after,
+                move |_, cx| {
+                    a1.update(cx, |this, cx| {
+                        this.edited_mut().archive_after = defaults.archive_after;
+                        this.save_edited();
+                        cx.notify();
+                    });
+                },
+            )
+            .switch(archive_on, move |on, _, cx| {
+                let next = if on {
+                    Some(archive_days_val.max(1))
+                } else {
+                    None
+                };
+                a2.update(cx, |this, cx| {
+                    this.edited_mut().archive_after = next;
                     this.save_edited();
                     cx.notify();
                 });
-            },
-        )
-        .switch(archive_on, move |on, _, cx| {
-            let next = if on {
-                Some(archive_days_val.max(1))
-            } else {
-                None
-            };
-            a2.update(cx, |this, cx| {
-                this.edited_mut().archive_after = next;
-                this.save_edited();
-                cx.notify();
             });
-        });
 
-        let archive_days_row = SRow::new("archive_after", crate::tr("Archive after settling"))
-            .description(crate::tr("Days after settling before archiving."))
-            .disabled(scoped || !archive_on)
-            .control(
-                u0ui::u0::primitives::Stepper::new("archive-after-stepper")
-                    .value(f64::from(archive_days_val))
-                    .min(1.)
-                    .max(365.)
-                    .step(1.)
-                    .unit(crate::tr("days"))
-                    .level(LayerLevel::Two)
-                    .disabled(scoped || !archive_on)
-                    .on_value_change(move |v, _, cx| {
-                        #[allow(
-                            clippy::cast_possible_truncation,
-                            clippy::cast_sign_loss,
-                            reason = "clamped positive stepper range 1..=365 fits u32"
-                        )]
-                        let days = (v.round().clamp(1., 365.)) as u32;
-                        a3.update(cx, |this, cx| {
-                            this.edited_mut().archive_after = Some(days);
-                            this.save_edited();
-                            cx.notify();
-                        });
-                    }),
-            );
+        let mut archive_days_row = self
+            .srow(
+                "archive_after",
+                crate::tr("Archive after settling"),
+                crate::tr("Days after settling before archiving."),
+            )
+            .disabled(self.edited_offline() || scoped || !archive_on);
+        let archive_days_locked = archive_days_row.is_locked();
+        archive_days_row = archive_days_row.control(
+            u0ui::u0::primitives::Stepper::new("archive-after-stepper")
+                .value(f64::from(archive_days_val))
+                .min(1.)
+                .max(365.)
+                .step(1.)
+                .unit(crate::tr("days"))
+                .level(LayerLevel::Two)
+                .disabled(archive_days_locked)
+                .on_value_change(move |v, _, cx| {
+                    #[allow(
+                        clippy::cast_possible_truncation,
+                        clippy::cast_sign_loss,
+                        reason = "clamped positive stepper range 1..=365 fits u32"
+                    )]
+                    let days = (v.round().clamp(1., 365.)) as u32;
+                    a3.update(cx, |this, cx| {
+                        this.edited_mut().archive_after = Some(days);
+                        this.save_edited();
+                        cx.notify();
+                    });
+                }),
+        );
 
         let settle_hook_cmd = scope
             .as_ref()
@@ -414,10 +431,14 @@ impl Desk {
         let resume_overridden = scoped && effective.resume_at_reset != global.resume_at_reset;
         let (r1, r2, r3) = (cx.entity(), cx.entity(), cx.entity());
         let sc_resume = scope.clone();
-        let resume_row = SRow::new("resume_at_reset", crate::tr("Resume when limits reset"))
-            .description(crate::tr(
-                "Automatically continue a turn stopped by a usage limit once the limit resets.",
-            ))
+        let resume_row = self
+            .srow(
+                "resume_at_reset",
+                crate::tr("Resume when limits reset"),
+                crate::tr(
+                    "Automatically continue a turn stopped by a usage limit once the limit resets.",
+                ),
+            )
             .project_override(
                 resume_overridden,
                 scope_name,
@@ -479,7 +500,7 @@ impl Desk {
         let overrides = SGroup::of(crate::tr("Project overrides"), override_rows);
 
         carbon_page(
-            "settings-threads",
+            self.page_id("settings-threads"),
             Tab::Threads.title(),
             crate::tr("When threads settle, archive and pause. A project can hold its own."),
             Some(

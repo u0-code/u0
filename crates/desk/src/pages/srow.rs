@@ -107,20 +107,36 @@ impl SRow {
     }
 
     /// Check organization policy for `key` (`settings.json` top-level key, or
-    /// prefix before `-`): when locked, marks the row `managed` and records who
-    /// locked it; when defaulted, shows who set the policy default.
+    /// prefix before `-`/`.`): when locked, marks the row `managed` and records
+    /// who locked it; when defaulted, shows who set the policy default.
     pub fn policy_key(mut self, key: &str) -> Self {
+        self.managed = false;
+        self.policy = None;
+        self.add_policy_key(key)
+    }
+
+    /// Also check organization policy for an additional `key` controlled by the
+    /// same row (such as `diff_theme_colors` alongside `blue_orange`).
+    pub fn also_policy_key(self, key: &str) -> Self {
+        if self.managed {
+            return self;
+        }
+        self.add_policy_key(key)
+    }
+
+    fn add_policy_key(mut self, key: &str) -> Self {
         let dotted = key.replace('-', ".");
-        let prefix = key.split_once('-').map_or(key, |(k, _)| k);
+        let outer = dotted.split_once('.').map_or(key, |(k, _)| k);
         if let Some(by) = crate::policy::locked(key)
             .or_else(|| crate::policy::locked(&dotted))
-            .or_else(|| crate::policy::locked(prefix))
+            .or_else(|| crate::policy::locked(outer))
         {
             self.managed = true;
             self.policy = Some(crate::tr_with("Managed by %{by}", &[("by", &by)]));
-        } else if let Some((by, _)) = crate::policy::default_of(key)
-            .or_else(|| crate::policy::default_of(&dotted))
-            .or_else(|| crate::policy::default_of(prefix))
+        } else if self.policy.is_none()
+            && let Some((by, _)) = crate::policy::default_of(key)
+                .or_else(|| crate::policy::default_of(&dotted))
+                .or_else(|| crate::policy::default_of(outer))
         {
             self.policy = Some(crate::tr_with(
                 "Default from %{by}’s policy",
@@ -258,12 +274,12 @@ impl SRow {
         self
     }
 
-    /// `240px` `field-02` text input (`mono: true` for paths, prefixes and
+    /// `300px` `field-02` text input (`mono: true` for paths, prefixes and
     /// commands).
     pub fn text_input(mut self, state: &Entity<InputState>, faces: &Faces, mono: bool) -> Self {
         let locked = self.is_locked();
         let field = div()
-            .w(px(240.))
+            .w(px(300.))
             .when(mono, |d| d.font_family(faces.mono.clone()))
             .child(
                 CarbonInput::new((self.id.clone(), "input"), state)
@@ -622,6 +638,7 @@ pub fn whole_row(
 pub struct SGroup {
     title: SharedString,
     desc: Option<SharedString>,
+    bare: bool,
     rows: Vec<(SharedString, AnyElement)>,
 }
 
@@ -635,6 +652,17 @@ impl SGroup {
         Self {
             title: title.into(),
             desc: None,
+            bare: false,
+            rows,
+        }
+    }
+
+    /// Unboxed elements placed directly on `Background`, each indexed by search words.
+    pub fn bare(rows: Vec<(SharedString, AnyElement)>) -> Self {
+        Self {
+            title: SharedString::default(),
+            desc: None,
+            bare: true,
             rows,
         }
     }
@@ -667,6 +695,17 @@ impl SGroup {
             .collect();
         if rows.is_empty() {
             return None;
+        }
+        if self.bare {
+            return Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(16.))
+                    .w_full()
+                    .children(rows)
+                    .into_any_element(),
+            );
         }
         if self.title.is_empty() {
             // A section with no heading is its rows alone, on the same layer.

@@ -133,56 +133,55 @@ impl Desk {
                 self.project_name(&crate::desk::Place::new(self.pages.on, p.clone())),
             )
         });
-        let keep_dirty_row = SRow::new(
-            "keep_dirty_worktrees",
-            crate::tr("Keep worktrees with local changes"),
-        )
-        .description(crate::tr(
-            "Never remove a worktree that still holds uncommitted edits.",
-        ))
-        .project_override(
-            scoped && effective.keep_dirty_worktrees != global.keep_dirty_worktrees,
-            scope_name,
-            crate::tr(if global.keep_dirty_worktrees {
-                "On"
-            } else {
-                "Off"
-            }),
-            move |_, cx| {
-                d_keep1.update(cx, |this, cx| {
-                    if let Some(p) = this.pages.scope.clone() {
-                        let g = this.edited().keep_dirty_worktrees;
-                        this.edited_mut().hold(&p, |s| s.keep_dirty_worktrees = g);
+        let keep_dirty_row = self
+            .srow(
+                "keep_dirty_worktrees",
+                crate::tr("Keep worktrees with local changes"),
+                crate::tr("Never remove a worktree that still holds uncommitted edits."),
+            )
+            .project_override(
+                scoped && effective.keep_dirty_worktrees != global.keep_dirty_worktrees,
+                scope_name,
+                crate::tr(if global.keep_dirty_worktrees {
+                    "On"
+                } else {
+                    "Off"
+                }),
+                move |_, cx| {
+                    d_keep1.update(cx, |this, cx| {
+                        if let Some(p) = this.pages.scope.clone() {
+                            let g = this.edited().keep_dirty_worktrees;
+                            this.edited_mut().hold(&p, |s| s.keep_dirty_worktrees = g);
+                            this.save_edited();
+                            this.settings_took(cx);
+                        }
+                        cx.notify();
+                    });
+                },
+            )
+            .modified(
+                !scoped && global.keep_dirty_worktrees != defaults.keep_dirty_worktrees,
+                move |_, cx| {
+                    d_keep2.update(cx, |this, cx| {
+                        this.edited_mut().keep_dirty_worktrees = defaults.keep_dirty_worktrees;
                         this.save_edited();
                         this.settings_took(cx);
+                        cx.notify();
+                    });
+                },
+            )
+            .switch(effective.keep_dirty_worktrees, move |on, _, cx| {
+                let sc = scope.clone();
+                d_keep3.update(cx, |this, cx| {
+                    match &sc {
+                        Some(p) => this.edited_mut().hold(p, |s| s.keep_dirty_worktrees = on),
+                        None => this.edited_mut().keep_dirty_worktrees = on,
                     }
-                    cx.notify();
-                });
-            },
-        )
-        .modified(
-            !scoped && global.keep_dirty_worktrees != defaults.keep_dirty_worktrees,
-            move |_, cx| {
-                d_keep2.update(cx, |this, cx| {
-                    this.edited_mut().keep_dirty_worktrees = defaults.keep_dirty_worktrees;
                     this.save_edited();
                     this.settings_took(cx);
                     cx.notify();
                 });
-            },
-        )
-        .switch(effective.keep_dirty_worktrees, move |on, _, cx| {
-            let sc = scope.clone();
-            d_keep3.update(cx, |this, cx| {
-                match &sc {
-                    Some(p) => this.edited_mut().hold(p, |s| s.keep_dirty_worktrees = on),
-                    None => this.edited_mut().keep_dirty_worktrees = on,
-                }
-                this.save_edited();
-                this.settings_took(cx);
-                cx.notify();
             });
-        });
 
         let cleanup = SGroup::new(
             crate::tr("Cleanup"),
@@ -211,7 +210,7 @@ impl Desk {
         let wt_table = self.worktrees_table_group(&mname, cx);
 
         carbon_page(
-            "settings-worktrees",
+            self.page_id("settings-worktrees"),
             Tab::Worktrees.title(),
             crate::tr(
                 "A thread can work in a worktree of its own and leave your checkout as it is.",
@@ -339,12 +338,16 @@ impl Desk {
         let desk_reset = cx.entity();
         let custom = self.edited().worktrees.is_some();
 
-        SRow::new("worktrees", crate::tr("Worktree location"))
-            .description(crate::tr_with(
-                "New worktrees go in %{folder}.",
-                &[("folder", &Desk::shown(folder))],
-            ))
-            .disabled(scoped)
+        let row = self
+            .srow(
+                "worktrees",
+                crate::tr("Worktree location"),
+                crate::tr_with(
+                    "New worktrees go in %{folder}.",
+                    &[("folder", &Desk::shown(folder))],
+                ),
+            )
+            .disabled(self.edited_offline() || scoped)
             .modified(custom, move |window, cx| {
                 desk_reset.update(cx, |this, cx| {
                     this.edited_mut().worktrees = None;
@@ -356,41 +359,42 @@ impl Desk {
                     cx.notify();
                 });
             })
-            .error(missing_err)
-            .control(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        div().w(px(200.)).font_family(faces.mono.clone()).child(
-                            CarbonInput::new("worktrees-dir-input", &self.pages.worktree_dir_input)
-                                .layer(LayerLevel::Two)
-                                .size(FieldSize::Sm)
-                                .disabled(scoped),
-                        ),
+            .error(missing_err);
+        let locked = row.is_locked();
+        row.control(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div().w(px(220.)).font_family(faces.mono.clone()).child(
+                        CarbonInput::new("worktrees-dir-input", &self.pages.worktree_dir_input)
+                            .layer(LayerLevel::Two)
+                            .size(FieldSize::Sm)
+                            .disabled(locked),
+                    ),
+                )
+                .when(here, |d| {
+                    d.child(
+                        CarbonButton::new("worktrees-choose", crate::tr("Choose…"))
+                            .variant(ButtonVariant::Tertiary)
+                            .size(ButtonSize::Sm)
+                            .disabled(locked)
+                            .on_click(move |_, _, cx| {
+                                desk_choose.update(cx, |_, cx| {
+                                    Desk::ask_folder(
+                                        &crate::tr("Make worktrees here"),
+                                        |d, f| {
+                                            d.edited_mut().worktrees = Some(f);
+                                            d.save_edited();
+                                        },
+                                        cx,
+                                    );
+                                });
+                            }),
                     )
-                    .when(here, |d| {
-                        d.child(
-                            CarbonButton::new("worktrees-choose", crate::tr("Choose…"))
-                                .variant(ButtonVariant::Tertiary)
-                                .size(ButtonSize::Sm)
-                                .disabled(scoped)
-                                .on_click(move |_, _, cx| {
-                                    desk_choose.update(cx, |_, cx| {
-                                        Desk::ask_folder(
-                                            &crate::tr("Make worktrees here"),
-                                            |d, f| {
-                                                d.edited_mut().worktrees = Some(f);
-                                                d.save_edited();
-                                            },
-                                            cx,
-                                        );
-                                    });
-                                }),
-                        )
-                    }),
-            )
+                }),
+        )
     }
 
     fn worktrees_table_group(&self, machine: &str, cx: &mut Context<Self>) -> SGroup {
