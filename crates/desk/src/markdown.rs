@@ -294,27 +294,29 @@ pub fn render_highlighted(
                 });
             })
         })
-        .child(
+        .child({
+            let block_key = view_id.clone();
             view.style(style)
                 .selectable(true)
                 .markdown_extensions(extensions())
                 .when(came.is_some(), |v| v.image_source(fetched))
-                .plugin(Paths(desk, session))
+                .plugin(Paths(desk, session, view_id))
                 .plugin(figures::Figures(figures::math()))
                 .when(figures::math(), |v| v.plugin(figures::Formulas))
                 .on_link_click(move |to, click, window, cx| {
-                    follow(&links, to, click.modifiers().platform, window, cx);
+                    follow(&links, session, to, click.modifiers().platform, window, cx);
                 })
                 .code_block_actions(move |block, _, cx| {
                     code_actions(
                         &blocks,
                         session,
+                        &block_key,
                         &block.lang().unwrap_or_default(),
                         &block.code(),
                         cx,
                     )
-                }),
-        )
+                })
+        })
         .children(sel_overlay)
 }
 
@@ -529,6 +531,7 @@ fn bulleted(text: &str) -> SharedString {
 /// browser, a file of the thread's in u0's viewer, nothing else.
 fn follow(
     desk: &WeakEntity<Desk>,
+    session: Option<u64>,
     to: &str,
     outside: bool,
     window: &mut gpui::Window,
@@ -536,16 +539,24 @@ fn follow(
 ) {
     let here = !outside
         && desk
-            .update(cx, |d, cx| match (commit_of(to), pull_of(to)) {
-                (Some(id), _) => d.show_commit(id, cx),
-                (_, Some(n)) => d.show_pr(n, window, cx),
-                _ => false,
+            .update(cx, |d, cx| {
+                if commit_of(to).is_none() && pull_of(to).is_none() {
+                    return false;
+                }
+                if let Some(sk) = session {
+                    d.focus_session(sk, window, cx);
+                }
+                match (commit_of(to), pull_of(to)) {
+                    (Some(id), _) => d.show_commit(id, cx),
+                    (_, Some(n)) => d.show_pr(n, window, cx),
+                    _ => false,
+                }
             })
             .unwrap_or(false);
     if here {
         return;
     }
-    let _ = desk.update(cx, |d, cx| d.follow_link(to, cx));
+    let _ = desk.update(cx, |d, cx| d.follow_link_in(session, to, Some(window), cx));
 }
 
 /// The commit a host's commit link names (`…/commit/<sha>`), as its first
@@ -602,7 +613,7 @@ fn markdown_host(d: &Desk, session: Option<u64>) -> crate::hub::Host {
 /// Inline code that names a file, which a click opens in your editor. The
 /// kit's inline code is not clickable, so such code is drawn here: in mono
 /// on the shade the kit gives code, one piece that does not break.
-struct Paths(WeakEntity<Desk>, Option<u64>);
+struct Paths(WeakEntity<Desk>, Option<u64>, String);
 
 impl MarkdownPlugin for Paths {
     fn name(&self) -> &'static str {
@@ -619,7 +630,8 @@ impl MarkdownPlugin for Paths {
     }
 
     fn render(&self, node: &MarkdownNode, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (desk, session, path) = (self.0.clone(), self.1, node.as_text().to_owned());
+        let (desk, session, scope, path) =
+            (self.0.clone(), self.1, &self.2, node.as_text().to_owned());
         let (full, remote) = (desk.upgrade())
             .map(|d| {
                 let d = d.read(cx);
@@ -629,7 +641,7 @@ impl MarkdownPlugin for Paths {
             .unwrap_or_default();
         let (opens, written) = (desk.clone(), path.clone());
         div()
-            .id(SharedString::from(format!("path-{path}")))
+            .id(SharedString::from(format!("path-{scope}-{path}")))
             .px(px(3.))
             .rounded(px(0.))
             // The shade the kit sets code on: its accent (`theme::kit`).
@@ -685,6 +697,7 @@ impl MarkdownPlugin for Paths {
 fn code_actions(
     desk: &WeakEntity<Desk>,
     session: Option<u64>,
+    scope: &str,
     lang: &str,
     code: &str,
     cx: &App,
@@ -692,6 +705,9 @@ fn code_actions(
     let shell = matches!(lang, "bash" | "sh" | "zsh" | "shell" | "console" | "fish")
         && desk.upgrade().is_some_and(|d| {
             let d = d.read(cx);
+            if session.is_none() && d.page != crate::desk::Page::Thread {
+                return false;
+            }
             let target = session
                 .and_then(|sk| d.sessions.at(sk))
                 .or_else(|| d.session());
@@ -703,27 +719,23 @@ fn code_actions(
         .collect::<Vec<_>>()
         .join("\n");
     let (desk, copy) = (desk.clone(), code.to_owned());
+    let code_hash = hash(code);
+    let run_id = SharedString::from(format!("run-{scope}-{code_hash:x}"));
+    let copy_id = SharedString::from(format!("copy-{scope}-{code_hash:x}"));
     div()
         .flex()
         .gap(px(2.))
         .when(shell, |d| {
             d.child(
-                u0ui::components::Button::new("run", crate::tr("Run it in a terminal of yours"))
+                u0ui::components::Button::new(run_id, crate::tr("Run it in a terminal of yours"))
                     .variant(u0ui::components::ButtonVariant::Ghost)
                     .size(u0ui::components::ButtonSize::Sm)
                     .icon(u0ui::icons::CarbonIcon::Play)
                     .icon_only(true)
                     .on_click(move |_, window, cx| {
                         let _ = desk.update(cx, |d, cx| {
-                            if let Some(sk) = session
-                                && d.current != Some(sk)
-                                && d.sessions.at(sk).is_some()
-                            {
-                                if d.split.is_some_and(|sp| sp.other == sk) {
-                                    d.focus_split_other(window, cx);
-                                } else {
-                                    d.bring(sk, window, cx);
-                                }
+                            if let Some(sk) = session {
+                                d.focus_session(sk, window, cx);
                             }
                             d.open_terminal(Some(&command), window, cx);
                         });
@@ -731,7 +743,7 @@ fn code_actions(
             )
         })
         .child(
-            u0ui::components::Button::new("copy", crate::tr("Copy"))
+            u0ui::components::Button::new(copy_id, crate::tr("Copy"))
                 .variant(u0ui::components::ButtonVariant::Ghost)
                 .size(u0ui::components::ButtonSize::Sm)
                 .icon(u0ui::icons::CarbonIcon::Copy)

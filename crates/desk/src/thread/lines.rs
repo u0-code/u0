@@ -104,10 +104,37 @@ impl Desk {
         let place = crate::desk::Place::project_of(s);
         let streaming = self.settings_in(Some(&place)).streaming;
         let view = self.settings.view;
+        let telling = self
+            .telling
+            .filter(|(k, _, _)| *k == s.key)
+            .map(|(_, req, rev)| (req, rev));
+        let resuming_task = self
+            .tasks_on(s.host)
+            .and_then(|r| r.as_ref().ok())
+            .and_then(|list| {
+                list.iter().find_map(|t| {
+                    (t.same
+                        && t.session == s.meta.id
+                        && t.prompt == "Continue"
+                        && matches!(t.schedule, crate::tasks::Schedule::Once(_))
+                        && t.next.is_some())
+                    .then_some((t.id, t.next))
+                })
+            });
         let lines = self.session_lines(s);
         let stamps = lines
             .iter()
-            .map(|l| line_stamp(s, l, &self.expanded, view, streaming))
+            .map(|l| {
+                line_stamp(
+                    s,
+                    l,
+                    &self.expanded,
+                    view,
+                    streaming,
+                    telling,
+                    resuming_task,
+                )
+            })
             .collect();
         (lines, stamps)
     }
@@ -540,7 +567,10 @@ impl Desk {
                             .flex()
                             .items_center()
                             .gap(px(8.))
-                            .child(Spin::new("opening-load-spin"))
+                            .child(Spin::new(SharedString::from(format!(
+                                "opening-load-spin-{}",
+                                s.key
+                            ))))
                             .child(
                                 div()
                                     .type_style(TypeStyle::BodyCompact01)
@@ -567,7 +597,10 @@ impl Desk {
                     .items_center()
                     .gap(px(8.))
                     .min_h(px(32.))
-                    .child(Spin::new("opening-state-spin"))
+                    .child(Spin::new(SharedString::from(format!(
+                        "opening-state-spin-{}",
+                        s.key
+                    ))))
                     .child(
                         div()
                             .type_style(TypeStyle::BodyCompact01)
@@ -797,11 +830,17 @@ fn state_stamp(state: &State, h: &mut impl std::hash::Hasher) {
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "hashes deterministic row state across streaming, permission tell editor, and resume tasks"
+)]
 fn item_stamp(
     s: &Session,
     ix: usize,
     item: &Item,
     streaming: bool,
+    telling: Option<(u64, bool)>,
+    resuming_task: Option<(u64, Option<u64>)>,
     h: &mut impl std::hash::Hasher,
 ) {
     use std::hash::Hash as _;
@@ -849,6 +888,7 @@ fn item_stamp(
             asked.id.hash(h);
             asked.chosen.as_ref().map(|(n, _)| n).hash(h);
             asked.noted.hash(h);
+            telling.filter(|(req, _)| *req == asked.id).hash(h);
         }
         Item::Elicited(elicit) => {
             5u8.hash(h);
@@ -885,6 +925,7 @@ fn item_stamp(
                     .iter()
                     .any(|x| matches!(x, Item::You(_)));
                 latest.hash(h);
+                resuming_task.hash(h);
             }
         }
         Item::Image { image, yours } => {
@@ -943,12 +984,18 @@ fn item_stamp(
 
 /// Deterministic content fingerprint for one projected `Line` of `s` so
 /// in-place item mutations invalidate cached row heights without polling clocks.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "forwards view, streaming, tell-editor, and resume-task state into item_stamp"
+)]
 fn line_stamp(
     s: &Session,
     line: &Line,
     expanded: &HashSet<String>,
     view: View,
     streaming: bool,
+    telling: Option<(u64, bool)>,
+    resuming_task: Option<(u64, Option<u64>)>,
 ) -> u64 {
     use std::hash::{DefaultHasher, Hash as _, Hasher as _};
     let mut h = DefaultHasher::new();
@@ -991,7 +1038,7 @@ fn line_stamp(
                 .hash(&mut h);
             for &idx in &w.steps {
                 if let Some(it) = s.items.get(idx) {
-                    item_stamp(s, idx, it, streaming, &mut h);
+                    item_stamp(s, idx, it, streaming, telling, resuming_task, &mut h);
                     if let Item::Tool(t) = it {
                         let tk = super::tool_key(s.key, t);
                         expanded.contains(&tk).hash(&mut h);
@@ -1003,7 +1050,7 @@ fn line_stamp(
             }
             for &idx in &w.children {
                 if let Some(it) = s.items.get(idx) {
-                    item_stamp(s, idx, it, streaming, &mut h);
+                    item_stamp(s, idx, it, streaming, telling, resuming_task, &mut h);
                 }
             }
             if let Some(&first_child) = w.children.first() {
@@ -1017,7 +1064,7 @@ fn line_stamp(
             i.hash(&mut h);
             expanded.contains(&format!("{}-{i}", s.key)).hash(&mut h);
             if let Some(it) = s.items.get(*i) {
-                item_stamp(s, *i, it, streaming, &mut h);
+                item_stamp(s, *i, it, streaming, telling, resuming_task, &mut h);
                 if let Item::Tool(t) = it {
                     let tk = super::tool_key(s.key, t);
                     expanded.contains(&tk).hash(&mut h);
@@ -1064,23 +1111,26 @@ mod tests {
         });
         let mut expanded = HashSet::new();
         let line = Line::Item(1);
-        let before = line_stamp(&s, &line, &expanded, View::Thinking, true);
+        let before = line_stamp(&s, &line, &expanded, View::Thinking, true, None, None);
         s.items[1] = Item::Agent("first line\nsecond line\nthird line".into());
-        let after = line_stamp(&s, &line, &expanded, View::Thinking, true);
+        let after = line_stamp(&s, &line, &expanded, View::Thinking, true, None, None);
         assert_ne!(before, after);
         assert_eq!(
             after,
-            line_stamp(&s, &line, &expanded, View::Thinking, true)
+            line_stamp(&s, &line, &expanded, View::Thinking, true, None, None)
         );
         // View::Thinking -> View::Verbose must invalidate surviving rows.
-        assert_ne!(after, line_stamp(&s, &line, &expanded, View::Verbose, true));
+        assert_ne!(
+            after,
+            line_stamp(&s, &line, &expanded, View::Verbose, true, None, None)
+        );
         // Expanding a Compacted divider summary must invalidate Line::Item(2).
         let compact = Line::Item(2);
-        let c_closed = line_stamp(&s, &compact, &expanded, View::Normal, true);
+        let c_closed = line_stamp(&s, &compact, &expanded, View::Normal, true, None, None);
         expanded.insert("1-2".into());
         assert_ne!(
             c_closed,
-            line_stamp(&s, &compact, &expanded, View::Normal, true)
+            line_stamp(&s, &compact, &expanded, View::Normal, true, None, None)
         );
     }
 }

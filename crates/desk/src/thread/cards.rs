@@ -80,36 +80,38 @@ impl Desk {
         } else {
             "Restore to before"
         });
+        let key = s.key;
         let (review, open) = (cx.entity(), cx.entity());
-        let mut card =
-            TurnChanges::new(SharedString::from(format!("changes-{}-{i}", s.key)), files)
-                .review_variant(ButtonVariant::Ghost)
-                .texts(TurnChangesTexts {
-                    changed: std::rc::Rc::new(|n| {
-                        if n == 1 {
-                            crate::tr("1 file changed")
-                        } else {
-                            crate::tr_with("%{n} files changed", &[("n", &n)])
-                        }
-                    }),
-                    review: crate::tr("Show in diff"),
-                    undo,
-                })
-                .on_review(move |_, cx| {
-                    review.update(cx, |this, cx| {
-                        this.show_changes(crate::git::Scope::Turn(turn), cx);
-                    });
-                })
-                .on_open_file(move |path, _, cx| {
-                    open.update(cx, |this, cx| {
-                        this.show_changes(crate::git::Scope::Turn(turn), cx);
-                        this.reveal_in_diff(std::path::Path::new(path.as_ref()), cx);
-                    });
+        let mut card = TurnChanges::new(SharedString::from(format!("changes-{key}-{i}")), files)
+            .review_variant(ButtonVariant::Ghost)
+            .texts(TurnChangesTexts {
+                changed: std::rc::Rc::new(|n| {
+                    if n == 1 {
+                        crate::tr("1 file changed")
+                    } else {
+                        crate::tr_with("%{n} files changed", &[("n", &n)])
+                    }
+                }),
+                review: crate::tr("Show in diff"),
+                undo,
+            })
+            .on_review(move |window, cx| {
+                review.update(cx, |this, cx| {
+                    this.focus_session(key, window, cx);
+                    this.show_changes(crate::git::Scope::Turn(turn), cx);
                 });
+            })
+            .on_open_file(move |path, window, cx| {
+                open.update(cx, |this, cx| {
+                    this.focus_session(key, window, cx);
+                    this.show_changes(crate::git::Scope::Turn(turn), cx);
+                    this.reveal_in_diff(std::path::Path::new(path.as_ref()), cx);
+                });
+            });
         if idle && !self.is_read_only_host(s.host) {
             let desk = cx.entity();
             card = card.on_undo(move |window, cx| {
-                desk.update(cx, |this, cx| this.ask_undo(turn, window, cx));
+                desk.update(cx, |this, cx| this.ask_undo_in(key, turn, window, cx));
             });
         }
         Some(card)
@@ -179,6 +181,7 @@ impl Desk {
                 let desk_reply = cx.entity();
                 head = head.on_reply(move |window, cx| {
                     desk_reply.update(cx, |this, cx| {
+                        this.focus_session(key, window, cx);
                         this.quote(&quoted, Some((key, at)), window, cx);
                     });
                 });
@@ -271,21 +274,25 @@ impl Desk {
                 });
                 let mut line = NoteLine::new(NoteKind::Limit, words);
                 if !is_guest {
-                    let go = div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(2.))
-                        .child(
-                            CarbonButton::new(
-                                SharedString::from(format!("continue-{i}")),
-                                crate::tr("Continue"),
+                    let key = s.key;
+                    let go =
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(2.))
+                            .child(
+                                CarbonButton::new(
+                                    SharedString::from(format!("continue-{key}-{i}")),
+                                    crate::tr("Continue"),
+                                )
+                                .variant(ButtonVariant::Ghost)
+                                .size(ButtonSize::Sm)
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| this.send_in(key, "Continue", cx),
+                                )),
                             )
-                            .variant(ButtonVariant::Ghost)
-                            .size(ButtonSize::Sm)
-                            .on_click(cx.listener(|this, _, _, cx| this.say("Continue", cx))),
-                        )
-                        .children(self.handoff_menu(s, &format!("continue-{i}"), cx));
+                            .children(self.handoff_menu(s, &format!("continue-{key}-{i}"), cx));
                     line = line.action(go);
                 }
                 line.into_any_element()
@@ -321,9 +328,10 @@ impl Desk {
                     marker = marker.time(when::clock(t, self.settings.twelve));
                 }
                 if idle && !is_guest {
+                    let key = s.key;
                     let desk = cx.entity();
                     marker = marker.on_restore(move |window, cx| {
-                        desk.update(cx, |this, cx| this.ask_undo(turn, window, cx));
+                        desk.update(cx, |this, cx| this.ask_undo_in(key, turn, window, cx));
                     });
                 }
                 marker
@@ -402,7 +410,7 @@ impl Desk {
                     ThreadErrorBanner::new(ThreadBannerKind::Warning, title)
                         .body(msg)
                         .action(copy_button(
-                            SharedString::from(format!("ckpt-copy-{i}")),
+                            SharedString::from(format!("ckpt-copy-{}-{i}", s.key)),
                             copy,
                         )),
                 )
@@ -467,10 +475,11 @@ impl Desk {
                 .title(title)
                 .words(goes);
             if !is_guest {
+                let host = s.host;
                 let desk = cx.entity();
                 alert = alert.action(AlertAction::new(crate::tr("Don’t go on")).on_click(
                     move |_, cx| {
-                        desk.update(cx, |this, _| this.drop_task(task_id));
+                        desk.update(cx, |this, _| this.drop_task_on(host, task_id));
                     },
                 ));
             }
@@ -496,8 +505,9 @@ impl Desk {
         }
         let desk_retry = cx.entity();
         alert = alert.action(
-            AlertAction::new(crate::tr("Try again"))
-                .on_click(move |_, cx| desk_retry.update(cx, |this, cx| this.say("Continue", cx))),
+            AlertAction::new(crate::tr("Try again")).on_click(move |_, cx| {
+                desk_retry.update(cx, |this, cx| this.send_in(key, "Continue", cx));
+            }),
         );
         let mut extra = div().flex().flex_wrap().items_center().gap(px(4.));
         let mut has_extra = false;
@@ -507,7 +517,7 @@ impl Desk {
             extra = extra
                 .child(
                     CarbonButton::new(
-                        "limit-later",
+                        SharedString::from(format!("limit-later-{key}-{i}")),
                         crate::tr_with("Try again at %{clock}", &[("clock", &clock)]),
                     )
                     .variant(ButtonVariant::Ghost)
@@ -516,7 +526,7 @@ impl Desk {
                 )
                 .child(
                     CarbonButton::new(
-                        "limit-snooze",
+                        SharedString::from(format!("limit-snooze-{key}-{i}")),
                         crate::tr_with("Snooze till %{clock}", &[("clock", &clock)]),
                     )
                     .variant(ButtonVariant::Ghost)
@@ -526,7 +536,7 @@ impl Desk {
                     })),
                 );
         }
-        if let Some(menu) = self.handoff_menu(s, "limit", cx) {
+        if let Some(menu) = self.handoff_menu(s, &format!("limit-{key}-{i}"), cx) {
             has_extra = true;
             extra = extra.child(menu);
         }
@@ -632,23 +642,29 @@ impl Desk {
                     )),
             )
             .when(!is_guest, |d| {
+                let key = s.key;
                 d.child(
                     div()
                         .flex()
                         .items_center()
                         .gap(px(8.))
                         .child(
-                            CarbonButton::new("restart", crate::tr("Try again"))
-                                .variant(ButtonVariant::Secondary)
-                                .size(ButtonSize::Sm)
-                                .icon(CarbonIcon::Renew)
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.restart(window, cx)),
-                                ),
+                            CarbonButton::new(
+                                SharedString::from(format!("restart-{key}")),
+                                crate::tr("Try again"),
+                            )
+                            .variant(ButtonVariant::Secondary)
+                            .size(ButtonSize::Sm)
+                            .icon(CarbonIcon::Renew)
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.restart_in(key, window, cx);
+                                },
+                            )),
                         )
                         .child(
                             div()
-                                .id("diagnose")
+                                .id(SharedString::from(format!("diagnose-{key}")))
                                 .flex()
                                 .items_center()
                                 .h(px(32.))
@@ -702,13 +718,17 @@ impl Desk {
             .collect();
         let busy = (self.signing.as_ref()).is_some_and(|(h, a)| s.of(*h, a));
         let mut buttons = div().flex().flex_wrap().items_center().gap(px(8.));
+        let key = s.key;
         if busy {
             buttons = buttons.child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(Spin::new("signing-in").color(theme::role(ColorRole::Interactive)))
+                    .child(
+                        Spin::new(SharedString::from(format!("signing-in-{key}")))
+                            .color(theme::role(ColorRole::Interactive)),
+                    )
                     .child(
                         div()
                             .type_style(TypeStyle::BodyCompact01)
@@ -725,16 +745,17 @@ impl Desk {
                 } else {
                     label
                 };
-                let mut btn = CarbonButton::new(SharedString::from(format!("auth-{n}")), btn_label)
-                    .variant(if n == 0 {
-                        ButtonVariant::Primary
-                    } else {
-                        ButtonVariant::Secondary
-                    })
-                    .size(ButtonSize::Sm)
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.sign_in(host, &agent, &id, cx)),
-                    );
+                let mut btn =
+                    CarbonButton::new(SharedString::from(format!("auth-{key}-{n}")), btn_label)
+                        .variant(if n == 0 {
+                            ButtonVariant::Primary
+                        } else {
+                            ButtonVariant::Secondary
+                        })
+                        .size(ButtonSize::Sm)
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.sign_in(host, &agent, &id, cx)),
+                        );
                 if n == 0 {
                     btn = btn.icon(CarbonIcon::Launch);
                 }
@@ -743,12 +764,15 @@ impl Desk {
         }
         let (host, agent) = (s.host, s.meta.agent.clone());
         buttons = buttons.child(
-            CarbonButton::new("auth-retry", crate::tr("I’ve signed in"))
-                .variant(ButtonVariant::Secondary)
-                .size(ButtonSize::Sm)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.retry_open(host, &agent, cx);
-                })),
+            CarbonButton::new(
+                SharedString::from(format!("auth-retry-{key}")),
+                crate::tr("I’ve signed in"),
+            )
+            .variant(ButtonVariant::Secondary)
+            .size(ButtonSize::Sm)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.retry_open(host, &agent, cx);
+            })),
         );
         div()
             .flex()

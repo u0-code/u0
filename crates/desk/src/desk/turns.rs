@@ -16,8 +16,12 @@ impl Desk {
     /// Whether the draft on screen works in a worktree of its own; the
     /// choice is remembered for the next on its server.
     pub fn set_worktree(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.set_worktree_in(self.current, on, cx);
+    }
+
+    pub fn set_worktree_in(&mut self, session: Option<u64>, on: bool, cx: &mut Context<Self>) {
         let mut host = crate::hub::Host::HERE;
-        if let Some(key) = self.current
+        if let Some(key) = session
             && let Some(s) = self.sessions.at(key)
         {
             host = s.host;
@@ -28,7 +32,9 @@ impl Desk {
                 && s.state == State::Draft
             {
                 s.wants_worktree = on && s.git_dir().is_some();
-                self.composer.draft.keep_apart(s.wants_worktree);
+                if self.current == Some(key) {
+                    self.composer.draft.keep_apart(s.wants_worktree);
+                }
             }
         } else if let Some(s) = self.unbegun() {
             host = s.host;
@@ -259,8 +265,10 @@ impl Desk {
 
     /// Put the files back as they were before turn `turn`, or, after that,
     /// as they were again.
-    pub fn undo(&mut self, turn: usize, cx: &mut Context<Self>) {
-        let Some(s) = self.session() else { return };
+    pub fn undo_in(&mut self, key: u64, turn: usize, cx: &mut Context<Self>) {
+        let Some(s) = self.sessions.at(key) else {
+            return;
+        };
         let target = match &s.redo {
             Some((t, back)) if *t == turn => Some((back.clone(), false)),
             _ => s

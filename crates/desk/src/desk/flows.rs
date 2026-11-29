@@ -12,6 +12,8 @@ use crate::{
 
 /// The workflows as the desk has them.
 pub struct Flows {
+    /// Host whose workflows and runs are currently held in `list` and `runs`.
+    pub host: Option<crate::hub::Host>,
     /// Each workflow, or why its file does not read (by name).
     pub list: Vec<Result<Workflow, (String, String)>>,
     /// The runs, or why they do not read.
@@ -29,6 +31,7 @@ pub struct Flows {
 impl Default for Flows {
     fn default() -> Self {
         Self {
+            host: None,
             list: Vec::new(),
             runs: Ok(Vec::new()),
             input: None,
@@ -64,7 +67,16 @@ impl Desk {
                 InputState::new(window, cx).placeholder(crate::tr("Input, such as 1.4.0"))
             }));
         }
-        self.call(self.flows_host(), Call::Workflows);
+        let host = self.flows_host();
+        if self.flows.host != Some(host) {
+            self.flows.host = Some(host);
+            self.flows.list.clear();
+            self.flows.runs = Ok(Vec::new());
+            self.flows.selected = None;
+            self.flows.selected_run = None;
+            self.flows.full_log = None;
+        }
+        self.call(host, Call::Workflows);
     }
 
     /// Begin a run of `workflow` with what is typed as its input.
@@ -114,12 +126,31 @@ impl Desk {
             .iter()
             .flatten()
             .find(|f| f.name == run.workflow);
+        let step_folder = flow.and_then(|f| {
+            let step = f.steps.iter().find(|s| s.name() == step_title)?;
+            match step {
+                crate::workflows::Step::Agent { project, .. } => project.clone(),
+                crate::workflows::Step::Run { dir, .. } => dir.clone(),
+                crate::workflows::Step::Ask { .. } => None,
+            }
+        });
         let folder = run
             .worktree
             .as_ref()
             .map(|w| w.path.clone())
+            .or(step_folder)
             .or_else(|| flow.and_then(|f| f.project.clone()))
-            .or_else(|| self.chosen_project().map(|p| p.folder));
+            .or_else(|| {
+                self.chosen_project()
+                    .filter(|p| p.host == host)
+                    .map(|p| p.folder)
+            })
+            .or_else(|| {
+                self.projects()
+                    .into_iter()
+                    .find(|p| p.host == host && !self.is_scratch(p))
+                    .map(|p| p.folder)
+            });
         let Some(folder) = folder else {
             self.open_page(Page::Thread, window, cx);
             return;

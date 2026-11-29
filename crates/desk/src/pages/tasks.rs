@@ -363,7 +363,11 @@ impl Desk {
                 self.sessions
                     .all
                     .iter()
-                    .find(|s| s.meta.agent == task.agent && s.meta.id.as_ref() == Some(sid))
+                    .find(|s| {
+                        s.host == host
+                            && s.meta.agent == task.agent
+                            && s.meta.id.as_ref() == Some(sid)
+                    })
                     .map(|s| s.key)
             });
             let desk_open = cx.entity();

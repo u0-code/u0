@@ -76,19 +76,22 @@ pub fn only_read(text: &str) -> Result<Vec<Only>, String> {
 }
 
 impl Desk {
-    /// Write a new task: for the project and agent on screen, or the first.
+    /// Write a new task: for the project and agent on screen (when on this
+    /// page's server), or the first on this page's server.
     pub(crate) fn new_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let host = self.pages.on;
         let on = self
             .session()
+            .filter(|s| s.host == host)
             .map(|s| (s.meta.agent.clone(), s.meta.project.clone()));
         let agent = on
             .as_ref()
             .map(|(a, _)| a.clone())
-            .or_else(|| self.slots.first().map(|s| s.entry.id.clone()))
+            .or_else(|| self.slots_on(host).next().map(|s| s.entry.id.clone()))
             .unwrap_or_default();
         let project = on
             .map(|(_, p)| p)
-            .or_else(|| self.settings.folders.first().cloned())
+            .or_else(|| self.edited().folders.first().cloned())
             .unwrap_or_default();
         let task = Task {
             id: 0,
@@ -304,7 +307,11 @@ impl Desk {
     }
 
     pub(crate) fn drop_task(&self, id: u64) {
-        self.call(self.pages.on, Call::DropTask(id));
+        self.drop_task_on(self.pages.on, id);
+    }
+
+    pub(crate) fn drop_task_on(&self, host: crate::hub::Host, id: u64) {
+        self.call(host, Call::DropTask(id));
     }
 
     /// A task's turn in the session `meta` begins (with what was said in it

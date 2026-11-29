@@ -120,8 +120,21 @@ impl Desk {
 
     /// Confirm before restoring files to before `turn` when `turn` changed
     /// files; Redo runs immediately.
-    pub fn ask_undo(&mut self, turn: usize, _window: &mut Window, cx: &mut Context<Self>) {
-        let Some(s) = self.session() else { return };
+    pub fn ask_undo(&mut self, turn: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(key) = self.current else { return };
+        self.ask_undo_in(key, turn, window, cx);
+    }
+
+    pub fn ask_undo_in(
+        &mut self,
+        key: u64,
+        turn: usize,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(s) = self.sessions.at(key) else {
+            return;
+        };
         let undone = s.redo.as_ref().is_some_and(|(t, _)| *t == turn);
         let has_files = s
             .turns
@@ -129,10 +142,10 @@ impl Desk {
             .and_then(|t| t.diff.as_ref())
             .is_some_and(|d| !d.is_empty());
         if undone || !has_files {
-            self.undo(turn, cx);
+            self.undo_in(key, turn, cx);
             return;
         }
-        self.dialogs.undo_turn = Some((s.key, turn));
+        self.dialogs.undo_turn = Some((key, turn));
         self.dialogs.active = Some(ActiveDialog::Undo);
         cx.notify();
     }
@@ -184,8 +197,9 @@ impl Desk {
                     })
                     .cursor_pointer()
                     .hover(|st| st.bg(theme::role(ColorRole::LayerHover02)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         this.dialogs.active = None;
+                        this.focus_session(key, window, cx);
                         this.show_changes(Scope::Turn(turn), cx);
                     }))
                     .child(
@@ -243,8 +257,7 @@ impl Desk {
                 .on_primary(move |_, cx| {
                     desk_ok.update(cx, |d, cx| {
                         d.dialogs.active = None;
-                        d.current = Some(key);
-                        d.undo(turn, cx);
+                        d.undo_in(key, turn, cx);
                     });
                 })
                 .child(tree)

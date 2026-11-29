@@ -572,15 +572,28 @@ impl Desk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(sk) = session
-            && self.current != Some(sk)
-            && self.sessions.at(sk).is_some()
+        if let Some(sk) = session {
+            self.focus_session(sk, window, cx);
+            self.open_file(name, window, cx);
+            return;
+        }
+        if matches!(self.page, super::Page::Forge(_))
+            && let Some(place) = self.forge.folder.clone()
         {
-            if self.split.is_some_and(|sp| sp.other == sk) {
-                self.focus_split_other(window, cx);
-            } else {
-                self.bring(sk, window, cx);
+            if place.host == crate::hub::Host::HERE {
+                self.open_named_in(None, name);
+            } else if let Some(sk) = self
+                .sessions
+                .all
+                .iter()
+                .find(|s| s.host == place.host && s.meta.project == place.folder)
+                .map(|s| s.key)
+            {
+                self.page = super::Page::Thread;
+                self.focus_session(sk, window, cx);
+                self.open_file(name, window, cx);
             }
+            return;
         }
         self.open_file(name, window, cx);
     }

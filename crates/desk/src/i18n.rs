@@ -253,23 +253,42 @@ mod tests {
         }
     }
 
-    fn extract_first_string_arg(src: &str, needle: &str, out: &mut Vec<String>) {
+    fn extract_strings_in_first_arg(src: &str, needle: &str, out: &mut Vec<String>) {
         let mut rest = src;
         while let Some(pos) = rest.find(needle) {
             let after = &rest[pos + needle.len()..];
-            let trimmed = after.trim_start();
-            if let Some(in_str) = trimmed.strip_prefix('"') {
-                let bytes = in_str.as_bytes();
-                let mut k = 0;
-                while k < bytes.len() {
-                    if bytes[k] == b'\\' {
-                        k += 2;
-                    } else if bytes[k] == b'"' {
-                        out.push(unescape_rust_lit(&in_str[..k]));
-                        break;
-                    } else {
+            let bytes = after.as_bytes();
+            let mut depth = 1usize;
+            let mut k = 0;
+            while k < bytes.len() && depth > 0 {
+                match bytes[k] {
+                    b'"' => {
+                        let start = k + 1;
+                        k += 1;
+                        while k < bytes.len() {
+                            if bytes[k] == b'\\' {
+                                k += 2;
+                            } else if bytes[k] == b'"' {
+                                if depth == 1 {
+                                    out.push(unescape_rust_lit(&after[start..k]));
+                                }
+                                k += 1;
+                                break;
+                            } else {
+                                k += 1;
+                            }
+                        }
+                    }
+                    b'(' => {
+                        depth += 1;
                         k += 1;
                     }
+                    b')' => {
+                        depth -= 1;
+                        k += 1;
+                    }
+                    b',' if depth == 1 => break,
+                    _ => k += 1,
                 }
             }
             rest = after;
@@ -294,12 +313,36 @@ mod tests {
             let prod = content.split("#[cfg(test)]").next().unwrap_or(&content);
             let mut found = Vec::new();
             for pat in ["crate::tr(", "crate::tr_with(", "SGroup::new("] {
-                extract_first_string_arg(prod, pat, &mut found);
+                extract_strings_in_first_arg(prod, pat, &mut found);
             }
             for item in found {
                 if !item.is_empty() && !keys.contains(&item) {
                     missing.push(format!("{}: {item:?}", file.display()));
                 }
+            }
+        }
+        for tab in crate::pages::Tab::NAV_ORDER {
+            let _ = tab.title();
+        }
+        for level in crate::telemetry::Level::ALL {
+            for s in [level.name(), level.about()] {
+                if !keys.contains(s) {
+                    missing.push(format!("telemetry::Level: {s:?}"));
+                }
+            }
+        }
+        for day in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"] {
+            if !keys.contains(day) {
+                missing.push(format!("tasks weekday: {day:?}"));
+            }
+        }
+        for sort in [
+            "Sort: Recently updated",
+            "Sort: Oldest first",
+            "Sort: Priority",
+        ] {
+            if !keys.contains(sort) {
+                missing.push(format!("forge sort: {sort:?}"));
             }
         }
         assert!(

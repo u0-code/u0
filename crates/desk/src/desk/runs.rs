@@ -304,16 +304,28 @@ impl Desk {
     /// folder in u0's own viewer, never the
     /// system's handler of it (`rules::within`); anything else, an app, a
     /// script, a share, another app's address, refused and said.
-    pub(crate) fn follow_link(&mut self, to: &str, cx: &mut Context<Self>) {
+    pub(crate) fn follow_link_in(
+        &mut self,
+        session: Option<u64>,
+        to: &str,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
         if crate::aside::rules::for_browser(to).is_some() {
             return self.browse(to, cx);
         }
         if crate::aside::rules::to_mail(to, cx) {
             return;
         }
-        let file = self
-            .session()
-            .and_then(|s| crate::aside::rules::within(&s.meta.folder, to));
+        if let Some(sk) = session
+            && let Some(win) = window
+        {
+            self.focus_session(sk, win, cx);
+        }
+        let s = session
+            .and_then(|k| self.sessions.at(k))
+            .or_else(|| self.session());
+        let file = s.and_then(|s| crate::aside::rules::within(&s.meta.folder, to));
         match file {
             Some(path) => self.open_surface(crate::aside::Surface::File(path), cx),
             None => self.trouble(

@@ -555,8 +555,13 @@ impl Desk {
                 missing,
                 tools,
             } => {
-                self.pages.device_tools = tools;
-                self.devices_listed(found, missing);
+                if host == self.pages.on {
+                    self.pages.device_tools = tools;
+                    self.pages.device_list.clone_from(&found);
+                }
+                if self.sims.asked_host == Some(host) {
+                    self.devices_listed(found, missing);
+                }
             }
             Event::AxeInstalled(result) => self.axe_installed(result),
             Event::Screen { id, picture } => self.device_screen(id, picture),
@@ -702,9 +707,11 @@ impl Desk {
                 batch,
                 install_id,
             } => {
-                self.pages.sent[usize::from(u8::from(level))] = Some(batch);
-                if install_id.is_some() {
-                    self.pages.install_id = install_id;
+                if host == Host::HERE {
+                    self.pages.sent[usize::from(u8::from(level))] = Some(batch);
+                    if install_id.is_some() {
+                        self.pages.install_id = install_id;
+                    }
                 }
             }
             // What the server says is here: each agent restaged, those
@@ -792,8 +799,11 @@ impl Desk {
                 cx.notify();
             }
             Event::Workflows { flows, runs } => {
-                (self.flows.list, self.flows.runs) = (flows, runs);
-                cx.notify();
+                if host == self.flows_host() {
+                    self.flows.host = Some(host);
+                    (self.flows.list, self.flows.runs) = (flows, runs);
+                    cx.notify();
+                }
             }
             Event::TaskTurn {
                 meta,
@@ -954,10 +964,8 @@ impl Desk {
                 | Event::Secrets { .. }
                 | Event::Weighed { .. }
                 | Event::Troubles(_)
-                | Event::Telemetry { .. }
                 | Event::Shared(_)
                 | Event::Offered { .. }
-                | Event::Workflows { .. }
         )
     }
 

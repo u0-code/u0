@@ -831,14 +831,18 @@ impl Desk {
             })
             .on_environment(move |chosen, window, cx| {
                 desk_env.update(cx, |this, cx| {
-                    let target = this.machines.iter().find(|m| {
-                        let label = if m.host == Host::HERE {
-                            crate::tr("This Mac")
-                        } else {
-                            SharedString::from(m.name.clone())
-                        };
-                        label == chosen
-                    });
+                    let target = this
+                        .machines
+                        .iter()
+                        .filter(|m| !this.is_read_only_host(m.host))
+                        .find(|m| {
+                            let label = if m.host == Host::HERE {
+                                crate::tr("This Mac")
+                            } else {
+                                SharedString::from(m.name.clone())
+                            };
+                            label == chosen
+                        });
                     let Some(host) = target.map(|m| m.host) else {
                         return;
                     };
@@ -1098,20 +1102,22 @@ impl Desk {
             });
             if !is_guest {
                 card = card
-                    .on_open_terminal(move |_, cx| {
+                    .on_open_terminal(move |window, cx| {
                         desk_term.update(cx, |this, cx| {
+                            this.focus_session(key, window, cx);
                             this.drawer.open = true;
                             cx.notify();
                         });
                     })
                     .on_work_locally(move |window, cx| {
                         desk_local.update(cx, |this, cx| {
+                            this.focus_session(key, window, cx);
                             this.cancel_setup(key, cx);
                             if wt_broken {
                                 this.new_in(place.clone(), window, cx);
                                 this.set_worktree(false, cx);
                             } else {
-                                this.set_worktree(false, cx);
+                                this.set_worktree_in(Some(key), false, cx);
                             }
                         });
                     });
@@ -1131,7 +1137,7 @@ impl Desk {
                 div().flex().items_center().gap(px(8.)).child({
                     let (back, here) = (o.key, s.key);
                     div()
-                        .id("from")
+                        .id(SharedString::from(format!("from-{here}")))
                         .flex()
                         .items_center()
                         .gap(px(4.))
@@ -1150,13 +1156,18 @@ impl Desk {
                         )
                         .when(!is_guest, |d| {
                             d.child(
-                                CarbonButton::new("bring-back", crate::tr("Bring it back"))
-                                    .variant(ButtonVariant::Ghost)
-                                    .size(ButtonSize::Sm)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                CarbonButton::new(
+                                    SharedString::from(format!("bring-back-{here}")),
+                                    crate::tr("Bring it back"),
+                                )
+                                .variant(ButtonVariant::Ghost)
+                                .size(ButtonSize::Sm)
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
                                         cx.stop_propagation();
                                         this.bring_back(here, window, cx);
-                                    })),
+                                    },
+                                )),
                             )
                         })
                 })
@@ -1205,8 +1216,10 @@ impl Desk {
                                     kind,
                                     name.clone(),
                                 )
-                                .on_click(move |_, cx| {
-                                    desk.update(cx, |this, cx| this.follow_link(&link, cx));
+                                .on_click(move |window, cx| {
+                                    desk.update(cx, |this, cx| {
+                                        this.follow_link_in(Some(at), &link, Some(window), cx);
+                                    });
                                 }),
                             );
                         }
@@ -1341,6 +1354,7 @@ impl Desk {
                 } else {
                     ContextChipKind::File
                 };
+                let file_session = s.key;
                 let uri = uri.clone();
                 let desk = cx.entity();
                 div()
@@ -1352,8 +1366,10 @@ impl Desk {
                             kind,
                             name.clone(),
                         )
-                        .on_click(move |_, cx| {
-                            desk.update(cx, |this, cx| this.follow_link(&uri, cx));
+                        .on_click(move |window, cx| {
+                            desk.update(cx, |this, cx| {
+                                this.follow_link_in(Some(file_session), &uri, Some(window), cx);
+                            });
                         }),
                     )
                     .into_any_element()
@@ -1559,6 +1575,7 @@ impl Desk {
                 })
                 .on_keep_planning(move |window, cx| {
                     plan_on.update(cx, |this, cx| {
+                        this.focus_session(key, window, cx);
                         let line = gpui::Focusable::focus_handle(this.composer.input.read(cx), cx);
                         window.focus(&line, cx);
                     });
@@ -2225,9 +2242,12 @@ impl Desk {
                         .variant(ButtonVariant::Ghost)
                         .size(ButtonSize::Sm)
                         .icon(CarbonIcon::Document)
-                        .on_click(cx.listener(move |this, _, _, _| {
-                            this.open_named(&path.display().to_string());
-                        })),
+                        .on_click({
+                            let sk = s.key;
+                            cx.listener(move |this, _, _, _| {
+                                this.open_named_in(Some(sk), &path.display().to_string());
+                            })
+                        }),
                     )
                     .into_any_element(),
             );

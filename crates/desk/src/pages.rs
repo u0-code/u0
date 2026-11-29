@@ -206,8 +206,9 @@ pub struct Pages {
     pub(super) workflows_run_filter: u8,
     /// Expanded run ids in Settings › Workflows.
     pub(super) workflows_expanded: std::collections::HashSet<u64>,
-    /// Helper tools reported by `Event::Devices` (`Xcode`, `AXe`, `adb`).
+    /// Helper tools and devices reported by `Event::Devices` on `self.pages.on`.
     pub(super) device_tools: Vec<crate::devices::ToolStatus>,
+    pub(super) device_list: Vec<crate::devices::Device>,
     /// Archive subtab (`0 = Threads`, `1 = Projects`) and filter (`0 = All`, `1 = Archived by you`, `2 = Not brought in`).
     pub(super) archive_subtab: u8,
     pub(super) archive_filter: u8,
@@ -492,6 +493,7 @@ impl Pages {
             workflows_run_filter: 2,
             workflows_expanded: std::collections::HashSet::new(),
             device_tools: Vec::new(),
+            device_list: Vec::new(),
             archive_subtab: 0,
             archive_filter: 0,
             worktree_dir_input,

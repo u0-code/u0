@@ -281,7 +281,10 @@ impl Desk {
             let agent = self.name_of(&s.meta.agent);
             for u in used.iter().filter(|u| u.at >= since) {
                 if let Use::Tokens(t) = &u.what {
-                    let model = t.model.clone().unwrap_or_else(|| "Unspecified".into());
+                    let model = t
+                        .model
+                        .clone()
+                        .unwrap_or_else(|| crate::tr("Unspecified").to_string());
                     by_model
                         .entry((model, agent.clone()))
                         .or_default()
@@ -528,7 +531,10 @@ impl Desk {
                         };
                         total_took.add(tk);
                         *by_agent.entry(agent_name.clone()).or_default() += tk.total();
-                        let model = t.model.clone().unwrap_or_else(|| "Unspecified".into());
+                        let model = t
+                            .model
+                            .clone()
+                            .unwrap_or_else(|| crate::tr("Unspecified").to_string());
                         by_model
                             .entry((model, agent_name.clone()))
                             .or_default()

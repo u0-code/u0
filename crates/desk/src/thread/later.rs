@@ -194,11 +194,12 @@ impl Desk {
                 ));
             }
         }
-        let waiting = self
+        let (host, waiting) = self
             .sessions
             .at(key)
-            .map(|s| self.waiting_in(s))
-            .unwrap_or_default();
+            .map_or((crate::hub::Host::HERE, Vec::new()), |s| {
+                (s.host, self.waiting_in(s))
+            });
         if !waiting.is_empty() {
             let now = std::time::SystemTime::now();
             menu = menu.separator().label(crate::tr("Waiting to be said"));
@@ -227,9 +228,9 @@ impl Desk {
                             .min_w(px(0.)),
                         )
                 };
-                let drop = SharedString::from(format!("later-drop-{id}"));
+                let drop = SharedString::from(format!("later-drop-{key}-{id}"));
                 menu = menu.item(Self::going_item(desk, drop, line, faces, move |this| {
-                    this.drop_task(id);
+                    this.drop_task_on(host, id);
                 }));
             }
         }

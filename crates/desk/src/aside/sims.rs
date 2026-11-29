@@ -164,6 +164,9 @@ impl Desk {
             return;
         }
         let host = self.device_host();
+        if self.is_read_only_host(host) {
+            return;
+        }
         if self.sims.asked_host != Some(host) {
             self.sims.asked_host = Some(host);
             self.sims.listed = None;

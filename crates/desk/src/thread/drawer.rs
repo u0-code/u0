@@ -623,7 +623,13 @@ impl Desk {
                             && crate::markdown::path_like(&t.word_text(at))
                         {
                             let named = t.word_text(at);
-                            this.open_named(&named);
+                            let (host, sess) = (t.host, t.session);
+                            let session = (sess != 0).then_some(sess);
+                            if host == crate::hub::Host::HERE {
+                                this.open_named_in(session, &named);
+                            } else {
+                                this.open_file_in(session, &named, window, cx);
+                            }
                         } else {
                             let last = t.size().1.saturating_sub(1);
                             t.selection = Some(match e.click_count {

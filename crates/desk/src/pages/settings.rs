@@ -143,7 +143,7 @@ impl Tab {
     ];
 
     /// Every tab in sidebar display order (for cross-page search auto-advance).
-    pub(super) const NAV_ORDER: [Self; 26] = [
+    pub(crate) const NAV_ORDER: [Self; 26] = [
         Self::General,
         Self::Appearance,
         Self::Chat,
@@ -1082,6 +1082,8 @@ impl Desk {
                         this.pages.agent = None;
                         this.pages.project = None;
                         this.pages.scope = None;
+                        this.tasks.draft = None;
+                        this.pages.confirm_delete_task = false;
                         this.pages.scroll_gen = this.pages.scroll_gen.wrapping_add(1);
                         this.pages.nav_scroll_to_active.set(true);
                         this.tab_shown(this.pages.tab, window, cx);

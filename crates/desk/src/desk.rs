@@ -1159,6 +1159,18 @@ impl Desk {
         window.focus(&self.composer.input.focus_handle(cx), cx);
     }
 
+    /// Focus `key` without breaking an active split pane when `key` is
+    /// `split.other`.
+    pub(crate) fn focus_session(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.current != Some(key) && self.sessions.at(key).is_some() {
+            if self.split.is_some_and(|sp| sp.other == key) {
+                self.focus_split_other(window, cx);
+            } else {
+                self.bring(key, window, cx);
+            }
+        }
+    }
+
     /// Put the session `key` on screen, opening it if it is closed.
     pub(crate) fn bring(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(sp) = self.split
@@ -1464,7 +1476,14 @@ impl Desk {
     /// Begin again where the session on screen left off: a draft with the
     /// same agent, in the same project.
     pub fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(s) = self.session() else { return };
+        let Some(key) = self.current else { return };
+        self.restart_in(key, window, cx);
+    }
+
+    pub fn restart_in(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(s) = self.sessions.at(key) else {
+            return;
+        };
         let (agent, project) = (s.meta.agent.clone(), Place::project_of(s));
         self.new_session(&agent, project, window, cx);
     }
@@ -1940,6 +1959,9 @@ impl Desk {
             cx.notify();
         } else if self.pages.open && self.pages.editing_theme.is_some() {
             self.close_theme_editor(cx);
+        } else if self.pages.open && self.tasks.draft.is_some() {
+            self.tasks.draft = None;
+            cx.notify();
         } else if self.pages.open {
             self.close_settings(window, cx);
         } else if self.panes.whole && self.page == Page::Thread {
@@ -2161,6 +2183,8 @@ impl Desk {
                 (self.pages.worktree_dir_input).update(cx, |i, cx| i.set_value(wt_loc, window, cx));
             }
             crate::pages::Tab::Simulators => {
+                self.pages.device_tools.clear();
+                self.pages.device_list.clear();
                 self.call(on, Call::Devices);
             }
             crate::pages::Tab::Secrets => {
@@ -2189,8 +2213,11 @@ impl Desk {
                 self.read_servers();
             }
             crate::pages::Tab::Workflows => self.read_flows(window, cx),
-            // Where a webhook task is called from.
-            crate::pages::Tab::Tasks => self.call(on, Call::Share(crate::share::Share::Look)),
+            // Where a webhook task is called from, and the workflows it can start.
+            crate::pages::Tab::Tasks => {
+                self.call(on, Call::Share(crate::share::Share::Look));
+                self.read_flows(window, cx);
+            }
             crate::pages::Tab::Keybindings => self.reload_keys(cx),
             _ => {}
         }
@@ -2235,6 +2262,7 @@ impl Desk {
         self.pages.open = false;
         self.pages.editing_keys = None;
         self.pages.editing_theme = None;
+        self.tasks.draft = None;
         self.pages.confirm_reset_keys = false;
         self.pages.confirm_clear_website_data = false;
         self.pages.confirm_delete_task = false;
@@ -2909,17 +2937,27 @@ impl Desk {
         self.full_path_in(self.current, named)
     }
 
-    /// Where the file `named` is relative to `session` (or the active session
-    /// when `None`).
+    /// Where the file `named` is relative to `session` (or the active forge
+    /// repository / active session when `None`).
     pub fn full_path_in(&self, session: Option<u64>, named: &str) -> PathBuf {
         let name = named.split(':').next().unwrap_or(named);
         let path = Path::new(name);
-        let s = session
-            .and_then(|k| self.sessions.at(k))
-            .or_else(|| self.session());
-        match s {
-            Some(s) if path.is_relative() => s.meta.folder.join(path),
-            _ => path.to_path_buf(),
+        if !path.is_relative() {
+            return path.to_path_buf();
+        }
+        if let Some(sk) = session
+            && let Some(s) = self.sessions.at(sk)
+        {
+            return s.meta.folder.join(path);
+        }
+        if matches!(self.page, Page::Forge(_))
+            && let Some(place) = &self.forge.folder
+        {
+            return place.folder.join(path);
+        }
+        match self.session() {
+            Some(s) => s.meta.folder.join(path),
+            None => path.to_path_buf(),
         }
     }
 

@@ -148,14 +148,11 @@ impl Desk {
 
         // ── 2. Device sources ─────────────────────────────────────────────
         let host = self.pages.on;
+        let offline = self.edited_offline();
         let machine_name = self
             .machine(host)
             .map_or_else(|| crate::tr("This Mac").to_string(), |m| m.name.clone());
-        let devs = self
-            .sims
-            .listed
-            .as_ref()
-            .map_or(&[][..], |(d, _)| d.as_slice());
+        let devs = self.pages.device_list.as_slice();
         let ios_count = devs.iter().filter(|d| !d.android).count();
         let android_count = devs.iter().filter(|d| d.android).count();
         let running_count = devs.iter().filter(|d| d.running).count();
@@ -185,9 +182,13 @@ impl Desk {
             } else {
                 tools_summary.into()
             })
-            .status(ConnectionStatus::Connected)
+            .status(if offline {
+                ConnectionStatus::Offline
+            } else {
+                ConnectionStatus::Connected
+            })
             .detail(detail)
-            .current(true)
+            .current(host == crate::hub::Host::HERE)
             .texts(EnvironmentRowTexts {
                 current: crate::tr("This computer"),
                 options: crate::tr("Refresh"),
@@ -196,7 +197,7 @@ impl Desk {
                 CarbonButton::new("sim-sources-refresh", crate::tr("Refresh"))
                     .variant(ButtonVariant::Ghost)
                     .size(ButtonSize::Sm)
-                    .disabled(self.edited_offline())
+                    .disabled(offline)
                     .on_click(move |_, _, cx| {
                         d_refresh.update(cx, |this, _| {
                             this.call(this.pages.on, Call::Devices);
@@ -250,12 +251,9 @@ impl Desk {
     }
 
     fn device_tools_table(&self, _faces: &Faces, cx: &mut Context<Self>) -> AnyElement {
-        let tools: Vec<crate::devices::ToolStatus> = if self.pages.device_tools.is_empty() {
-            crate::devices::tools()
-        } else {
-            self.pages.device_tools.clone()
-        };
-        let rows: Vec<DataTableRow> = tools
+        let rows: Vec<DataTableRow> = self
+            .pages
+            .device_tools
             .iter()
             .enumerate()
             .map(|(ix, t)| {
