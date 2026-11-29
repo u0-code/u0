@@ -215,13 +215,22 @@ impl Desk {
         let is_flow = task.workflow.is_some();
         if let Some(wf_name) = &task.workflow {
             task.prompt = read(&draft.flow_input, cx);
-            task.project = self
+            let matched = self
                 .flows
                 .list
                 .iter()
-                .find_map(|e| e.as_ref().ok().filter(|f| &f.name == wf_name))
-                .and_then(|f| f.project.clone())
-                .unwrap_or_default();
+                .find_map(|e| e.as_ref().ok().filter(|f| &f.name == wf_name));
+            task.project = matched.and_then(|f| f.project.clone()).unwrap_or_default();
+            if let Some(agent) = matched.and_then(|f| {
+                f.agent.clone().or_else(|| {
+                    f.steps.iter().find_map(|s| match s {
+                        crate::workflows::Step::Agent { agent: Some(a), .. } => Some(a.clone()),
+                        _ => None,
+                    })
+                })
+            }) {
+                task.agent = agent;
+            }
         } else {
             draft
                 .prompt

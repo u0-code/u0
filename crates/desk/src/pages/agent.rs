@@ -919,7 +919,7 @@ impl Desk {
                     Some(v) if v.starts_with("op://") => SecretSource::OnePassword,
                     _ => SecretSource::Keychain,
                 };
-                let shown_val = value.clone().unwrap_or_else(|| "••••••••".into());
+                let shown_val = value.clone().unwrap_or_default();
                 let (desk_c, desk_s) = (cx.entity(), cx.entity());
                 let (a_c, v_c) = (agent.clone(), var.clone());
                 let (a_s, v_s) = (agent.clone(), var.clone());
@@ -930,6 +930,10 @@ impl Desk {
                 .level(LayerLevel::Two)
                 .source(source)
                 .value(shown_val)
+                .placeholder(match source {
+                    SecretSource::OnePassword => "op://Vault/Item/field",
+                    _ => "••••••••",
+                })
                 .show_labels(crate::tr("Show value"), crate::tr("Hide value"));
                 if !held {
                     field = field

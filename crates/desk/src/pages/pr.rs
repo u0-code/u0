@@ -605,7 +605,7 @@ impl Desk {
         body: &str,
         cx: &mut Context<Self>,
     ) {
-        let lines = std::mem::take(&mut self.forge.pr.lines);
+        let lines = self.forge.pr.lines.clone();
         let body = body.trim().to_owned();
         let act = match (verdict, lines.is_empty()) {
             (ReviewVerdict::Comment, true) if body.is_empty() => return,
@@ -621,6 +621,7 @@ impl Desk {
                 lines,
             },
         };
+        self.forge.pr.reviewing = matches!(&act, Act::Review { .. });
         self.act_forge(act, cx);
     }
 
@@ -859,7 +860,11 @@ impl Desk {
                     &self.settings,
                     split,
                     true,
-                    !readonly,
+                    if readonly {
+                        crate::aside::diff::DiffCommentMode::Off
+                    } else {
+                        crate::aside::diff::DiffCommentMode::AddedOnly
+                    },
                     move |ln, window, cx| {
                         let p = c_path.clone();
                         d_comment.update(cx, |this, cx| this.begin_line(p, ln, window, cx));
@@ -868,37 +873,43 @@ impl Desk {
                 ));
                 continue;
             }
-            let line_numbers: Vec<Vec<u64>> = hunks
+            let comment_lines: Vec<Vec<u64>> = hunks
                 .iter()
                 .map(|h| {
                     h.lines
                         .iter()
-                        .map(|l| u64::from(l.new.or(l.old).unwrap_or(0)))
+                        .map(|l| u64::from(l.new.unwrap_or(0)))
                         .collect()
                 })
                 .collect();
             let mut view = DiffView::new(SharedString::from(format!("pr-dfv-{fix}-{path}")))
                 .comment_label(crate::tr("Comment on this line"));
             let mut seen_annos = std::collections::HashSet::<u64>::new();
-            for (hi, lines) in line_numbers.iter().enumerate() {
-                for (li, &line_no) in lines.iter().enumerate() {
-                    if line_no == 0 || seen_annos.contains(&line_no) {
-                        continue;
-                    }
-                    let mut annos = build_annos(hi, li, line_no);
-                    if !annos.is_empty() {
-                        seen_annos.insert(line_no);
-                        let content = if annos.len() == 1 {
-                            annos.pop().expect("len == 1")
-                        } else {
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(8.))
-                                .children(annos)
-                                .into_any_element()
-                        };
-                        view = view.annotation(hi, li, content);
+            for (hi, hunk) in hunks.iter().enumerate() {
+                for pass_new_only in [true, false] {
+                    for (li, l) in hunk.lines.iter().enumerate() {
+                        if pass_new_only && l.new.is_none() {
+                            continue;
+                        }
+                        let line_no = u64::from(l.new.or(l.old).unwrap_or(0));
+                        if line_no == 0 || seen_annos.contains(&line_no) {
+                            continue;
+                        }
+                        let mut annos = build_annos(hi, li, line_no);
+                        if !annos.is_empty() {
+                            seen_annos.insert(line_no);
+                            let content = if annos.len() == 1 {
+                                annos.pop().expect("len == 1")
+                            } else {
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(8.))
+                                    .children(annos)
+                                    .into_any_element()
+                            };
+                            view = view.annotation(hi, li, content);
+                        }
                     }
                 }
             }
@@ -907,7 +918,7 @@ impl Desk {
             view = view.hunks(hunks);
             if !readonly {
                 view = view.on_comment(move |hi, li, window, cx| {
-                    if let Some(&line_no) = line_numbers.get(hi).and_then(|v| v.get(li))
+                    if let Some(&line_no) = comment_lines.get(hi).and_then(|v| v.get(li))
                         && line_no > 0
                     {
                         let p = c_path.clone();
@@ -1224,12 +1235,14 @@ impl Desk {
                             "Next stop",
                             (at + 1 < stops.len()).then_some(at + 1),
                         ))
-                        .children(file.map(|_| {
+                        .children(file.map(|stop_file| {
+                            let target_file = stop_file.clone();
                             Button::new("guide-code", crate::tr("Its code"))
                                 .variant(ButtonVariant::Ghost)
                                 .size(ButtonSize::Sm)
                                 .icon(CarbonIcon::Code)
-                                .on_click(cx.listener(|this, _, _, cx| {
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.forge.pr.collapsed.remove(&target_file);
                                     this.forge.tab = Tab::Code;
                                     cx.notify();
                                 }))

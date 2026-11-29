@@ -46,6 +46,8 @@ pub struct Review {
     pub method: MergeMethod,
     /// Viewer reaction toggles `(place, pr_number, event_ix, emoji)` on timeline items.
     pub local_reactions: BTreeSet<(super::Place, u64, usize, String)>,
+    /// Whether an in-flight `Act::Review` carries `lines` to clear on `Ok`.
+    pub reviewing: bool,
 }
 
 /// One structured stop parsed from a writer's Markdown review guide: its
@@ -147,6 +149,7 @@ impl Review {
             stop: 0,
             method: MergeMethod::Squash,
             local_reactions: BTreeSet::new(),
+            reviewing: false,
         }
     }
 }
@@ -233,6 +236,7 @@ impl Desk {
         r.lines.clear();
         r.line_times.clear();
         r.commenting = None;
+        r.reviewing = false;
         r.stop = 0;
     }
 

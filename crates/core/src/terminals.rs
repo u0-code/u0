@@ -39,6 +39,7 @@ impl Terminals {
         (dir, shell): (PathBuf, Option<String>),
         first: Option<String>,
         size: (u16, u16),
+        home: PathBuf,
         send: Arc<dyn Fn(Event) + Send + Sync>,
     ) {
         if let Some(t) = self.0.lock().expect("terminals").get(&id) {
@@ -61,8 +62,10 @@ impl Terminals {
         let all = self.0.clone();
         // Opening starts a process, and reading waits: a thread of its own.
         std::thread::spawn(move || {
+            let settings = crate::settings::Settings::load(&home).0;
+            let extra_env = crate::secrets::project_env(&home, &settings, Some(&dir));
             let (pty, title, mut from) =
-                match Pty::open(&dir, shell.as_deref(), first.as_deref(), size) {
+                match Pty::open(&dir, shell.as_deref(), first.as_deref(), size, &extra_env) {
                     Ok(opened) => opened,
                     Err(why) => {
                         send(Event::TermOpened {

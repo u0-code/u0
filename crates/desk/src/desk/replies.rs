@@ -697,7 +697,7 @@ impl Desk {
                 key,
                 action,
                 result,
-            } => self.gitted(key, &action, result),
+            } => self.gitted(host, key, &action, result),
             Event::Notice(Ok(text)) => self.done(text, None),
             Event::Notice(Err((text, why))) => self.trouble(text, Some(why), None),
             // The registry is this Mac's: each server installs from it.

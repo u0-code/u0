@@ -1187,7 +1187,7 @@ impl Desk {
             let settle_days = if s.meta.project.as_os_str().is_empty() {
                 ms.settle_days
             } else {
-                ms.of(&s.meta.project).settle_days
+                ms.of_at(&s.meta.project).settle_days
             };
             let resting = matches!(s.state, State::Closed | State::Idle);
             if resting
@@ -1274,15 +1274,6 @@ impl Status {
             Self::Plan => "Plan",
             Self::Done => "Done",
             Self::Woke => "Woke",
-        }
-    }
-
-    pub fn color(self) -> gpui::Hsla {
-        match self {
-            Self::Working | Self::Plan | Self::Woke => crate::theme::link(),
-            Self::Approval | Self::SignIn | Self::Limited => crate::theme::accent(),
-            Self::Failed => crate::theme::coral(),
-            Self::Done => crate::theme::ok(),
         }
     }
 }

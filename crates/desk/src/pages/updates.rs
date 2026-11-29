@@ -25,7 +25,7 @@ const LICENSES: [(&str, &str, &str); 17] = [
         "Apache-2.0",
     ),
     ("gpui-kit (gpui-component)", "0.11.0", "Apache-2.0"),
-    ("u0ui (Carbon on gpui-kit)", "0.3.13", "Apache-2.0"),
+    ("u0ui (Carbon on gpui-kit)", "0.3.14", "Apache-2.0"),
     ("agent-client-protocol", "5.6.0", "Apache-2.0"),
     ("rmcp", "3.11.0", "Apache-2.0"),
     ("vt100 (the terminal's screen)", "0.18.1", "MIT"),

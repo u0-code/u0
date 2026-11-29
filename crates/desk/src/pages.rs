@@ -311,7 +311,7 @@ impl Pages {
                 let next = input.read(cx).value().trim().to_owned();
                 let current = this.pages.scope.as_ref().map_or_else(
                     || this.edited().copy_untracked.clone(),
-                    |p| this.edited().of(p).copy_untracked,
+                    |p| this.edited().of_at(p).copy_untracked,
                 );
                 if next != current {
                     match this.pages.scope.clone() {
@@ -432,7 +432,7 @@ impl Pages {
                 let next = input.read(cx).value().trim().to_owned();
                 let current = this.pages.scope.as_ref().map_or_else(
                     || this.edited().branch_template.clone(),
-                    |p| this.edited().of(p).branch_template,
+                    |p| this.edited().of_at(p).branch_template,
                 );
                 if !next.is_empty() && next != current {
                     match this.pages.scope.clone() {

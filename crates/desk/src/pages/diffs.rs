@@ -164,7 +164,7 @@ impl Desk {
                     &self.settings,
                     use_split,
                     false,
-                    false,
+                    crate::aside::diff::DiffCommentMode::Off,
                     |_, _, _| {},
                     |_, _, _| Vec::new(),
                 )

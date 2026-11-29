@@ -83,19 +83,53 @@ impl Tools {
         &self,
         Parameters(ask): Parameters<RemoveWorktree>,
     ) -> Result<String, String> {
-        let in_use = (self.shared.index.lock().expect("index").as_ref())
-            .is_ok_and(|i| i.sessions.iter().any(|m| m.folder.starts_with(&ask.path)));
+        let home = self.shared.home.clone();
+        let path = ask.path.clone();
+        let under = Settings::load(&home).0.worktree_folders(&home);
+        let wt_matches = |w: &git::Worktree| {
+            w.path.starts_with(&ask.path)
+                || ask.path.starts_with(&w.path)
+                || w.repos
+                    .iter()
+                    .any(|s| s.path.starts_with(&ask.path) || ask.path.starts_with(&s.path))
+        };
+        let in_use = (self.shared.index.lock().expect("index").as_ref()).is_ok_and(|i| {
+            i.sessions.iter().any(|m| {
+                m.folder.starts_with(&ask.path)
+                    || (under.iter().any(|u| m.folder.starts_with(u))
+                        && ask.path.starts_with(&m.folder))
+                    || m.worktree.as_ref().is_some_and(wt_matches)
+            })
+        }) || (self.shared.runs.lock().expect("runs").as_ref()).is_ok_and(|r| {
+            r.runs
+                .iter()
+                .any(|run| !run.over() && run.worktree.as_ref().is_some_and(wt_matches))
+        });
         if in_use {
             return Err("A thread of u0's works in it: archive and tidy it instead".into());
         }
-        let home = self.shared.home.clone();
-        let path = ask.path.clone();
         let found = off(move || {
             let settings = Settings::load(&home).0;
             let under = settings.worktree_folders(&home);
-            repo_worktrees(&settings.folders, &under)
-                .into_iter()
-                .find(|wt| wt.path == path)
+            let all = repo_worktrees(&settings.folders, &under);
+            if let Some(exact) = all.iter().find(|wt| wt.path == path).cloned() {
+                return Some(exact);
+            }
+            if under.iter().any(|u| path.starts_with(u) && path != *u) {
+                let sub: Vec<git::Worktree> = all
+                    .into_iter()
+                    .filter(|wt| wt.path.starts_with(&path))
+                    .collect();
+                if let Some(first) = sub.first() {
+                    return Some(git::Worktree {
+                        repo: git::main_project_root(&path).unwrap_or_else(|| path.clone()),
+                        path,
+                        branch: first.branch.clone(),
+                        repos: sub,
+                    });
+                }
+            }
+            None
         })
         .await?
         .ok_or("No worktree u0 made of a project of yours is there")?;

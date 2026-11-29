@@ -26,6 +26,7 @@ impl Pty {
         shell: Option<&str>,
         first: Option<&str>,
         (rows, cols): (u16, u16),
+        extra_env: &[(String, String)],
     ) -> Result<(Self, String, Box<dyn std::io::Read + Send>), String> {
         let pty = portable_pty::native_pty_system()
             .openpty(PtySize {
@@ -50,6 +51,9 @@ impl Pty {
         // macOS's bash would otherwise open every terminal with a notice
         // that zsh is the default now.
         command.env("BASH_SILENCE_DEPRECATION_WARNING", "1");
+        for (k, v) in extra_env {
+            command.env(k, v);
+        }
         let child = pty
             .slave
             .spawn_command(command)
@@ -139,6 +143,7 @@ mod tests {
             // Raw, so that its input fills rather than being dropped.
             Some("stty raw -echo; sleep 10"),
             (6, 40),
+            &[],
         )
         .expect("a terminal opens");
         // What it prints is read, as the desk reads it, so that the shell

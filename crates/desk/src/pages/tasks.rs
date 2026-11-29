@@ -972,7 +972,7 @@ impl Desk {
                         .children(agent_proj_row)
                         .children(flow_fields)
                         .child(self.task_trigger_group(faces, cx))
-                        .child(limits_group),
+                        .when(!is_flow, |d| d.child(limits_group)),
                 )
                 .child(footer),
         )

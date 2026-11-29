@@ -229,7 +229,10 @@ pub fn scope_diff(
 /// the settings in `home` hold for that project (`new_worktree`).
 pub fn make_worktree(dir: &Path, about: &str, from: Option<Begin>, home: &Path, key: u64) -> Event {
     let result = new_worktree(dir, about, from, home).map(|wt| {
-        let scripts = scripts::config(&wt.path).scripts;
+        let mut scripts = scripts::config(&wt.path).scripts;
+        if scripts.is_empty() {
+            scripts = scripts::config(dir).scripts;
+        }
         (wt, scripts)
     });
     Event::Worktree { key, result }

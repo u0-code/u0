@@ -67,11 +67,10 @@ struct SetIssueState {
 /// The Linear team the project `folder` is in reads its issues from, where
 /// it is bound to one: the nearest project holding it.
 fn team(home: &Path, folder: &Path) -> Option<String> {
-    let settings = Settings::load(home).0;
-    (settings.prefs.iter())
-        .filter(|(project, _)| folder.starts_with(project))
-        .max_by_key(|(project, _)| project.as_os_str().len())
-        .and_then(|(_, prefs)| prefs.linear.clone())
+    Settings::load(home)
+        .0
+        .prefs_of(folder)
+        .and_then(|prefs| prefs.linear.clone())
 }
 
 /// The issue `number` of the project `folder`, as it is now: what its card

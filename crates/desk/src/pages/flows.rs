@@ -670,20 +670,14 @@ impl Desk {
         let offline = self.flows_offline();
         let total_steps = flow.steps.len().max(run.done.len());
         // Determine which step index failed or stopped.
-        let last_done_failed = matches!(run.state, State::Paused(_))
-            && run
-                .done
-                .last()
-                .is_some_and(|d| d.exit_code.is_some_and(|c| c != 0));
-        let failed_idx = match &run.state {
-            State::Paused(_) if last_done_failed => Some(run.done.len().saturating_sub(1)),
-            State::Paused(_) => Some(run.done.len()),
-            _ => None,
-        };
+        let failed_idx = matches!(run.state, State::Paused(_)).then_some(run.done.len());
         let stopped_idx = match &run.state {
-            State::Stopped(_) if total_steps > 0 => {
-                Some(run.done.len().min(total_steps.saturating_sub(1)))
-            }
+            State::Stopped(_) if total_steps > 0 => Some(
+                run.done
+                    .len()
+                    .saturating_sub(1)
+                    .min(total_steps.saturating_sub(1)),
+            ),
             _ => None,
         };
 
@@ -1196,10 +1190,7 @@ impl Desk {
             );
         }
 
-        let active_run = !matches!(
-            run.state,
-            State::Done | State::Stopped(_) | State::Cancelled
-        );
+        let active_run = !run.over();
         let rid = run.id;
         let desk_cancel = cx.entity();
 

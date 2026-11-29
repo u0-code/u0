@@ -57,7 +57,7 @@ impl Desk {
         let Some(origin) = self.sessions.at(key) else {
             return;
         };
-        let (project, shared, wants_wt, begin, repo, repos, chosen_repo) = (
+        let (project, shared, wants_wt, begin, repo, repos, chosen_repo, meta_git_repo) = (
             Place::project_of(origin),
             origin.attached.clone(),
             origin.wants_worktree,
@@ -65,6 +65,7 @@ impl Desk {
             origin.repo,
             origin.git.repos.clone(),
             origin.git.repo.clone(),
+            origin.meta.git_repo.clone(),
         );
         for (other, model) in targets {
             let new = self.sessions.take_key();
@@ -74,6 +75,7 @@ impl Desk {
             s.repo = repo;
             s.git.repos.clone_from(&repos);
             s.git.repo.clone_from(&chosen_repo);
+            s.meta.git_repo.clone_from(&meta_git_repo);
             if let Some(model) = model {
                 let config = s
                     .options
@@ -209,22 +211,26 @@ impl Desk {
             if !session.recorded {
                 session.forget();
             }
-            let text = if session.meta.queued.is_empty() {
+            let attached = if with_composer {
+                self.attach(key, &text)
+            } else {
+                Vec::new()
+            };
+            let session = self.sessions.at_mut(key).expect("found above");
+            session.meta.unsent.clear();
+            session.meta.flags.settled = None;
+            session.meta.flags.snoozed = None;
+            session.attached.extend(attached);
+            let next = if session.meta.queued.is_empty() {
                 text
             } else {
                 session.meta.queued.push(text);
                 session.meta.queued.remove(0)
             };
-            session.pending = Some(text.clone());
+            session.pending = Some(next);
             session.state = State::Opening;
             let (host, agent) = (session.host, session.meta.agent.clone());
-            // What goes with it (images, files named) goes with it.
-            if with_composer {
-                let attached = self.attach(key, &text);
-                if let Some(s) = self.sessions.at_mut(key) {
-                    s.attached.extend(attached);
-                }
-            }
+            self.save_index();
             self.open_when_running(host, &agent, key);
             cx.notify();
             return;

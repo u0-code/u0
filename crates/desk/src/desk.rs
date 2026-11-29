@@ -837,7 +837,7 @@ impl Desk {
     /// What a branch made for the session `s` begins with: its project's
     /// prefix, as its server's settings hold it.
     pub fn branch_prefix(&self, s: &Session) -> String {
-        (self.settings_on(s.host).of(&s.meta.project)).branch_prefix
+        (self.settings_on(s.host).of_at(&s.meta.project)).branch_prefix
     }
 
     /// What of each agent the registry lists is on the server `host`.
@@ -941,17 +941,17 @@ impl Desk {
 
     /// What you set for the project `p`, as its server keeps it.
     pub fn prefs(&self, p: &Place) -> settings::Prefs {
-        (self.settings_on(p.host).prefs.get(&p.folder))
+        (self.settings_on(p.host).prefs_at(&p.folder))
             .cloned()
             .unwrap_or_default()
     }
 
-    /// The settings as they hold in `project` (`Settings::of`); none,
+    /// The settings as they hold in `project` (`Settings::of_at`); none,
     /// everywhere's on this Mac.
     pub fn settings_in(&self, project: Option<&Place>) -> settings::Settings {
         project.map_or_else(
             || self.settings.clone(),
-            |p| self.settings_on(p.host).of(&p.folder),
+            |p| self.settings_on(p.host).of_at(&p.folder),
         )
     }
 
@@ -1517,6 +1517,7 @@ impl Desk {
             return;
         };
         let s = self.sessions.all.remove(at);
+        let prefix = self.branch_prefix(&s);
         if let Some(id) = s.meta.id.clone() {
             self.unkeep(s.host, s.meta.agent.clone(), id, keep_out);
         }
@@ -1531,17 +1532,24 @@ impl Desk {
             );
             self.call(s.host, Call::DropCheckpoints { dir, uid });
         }
-        // Its worktree goes too, unless another session works in it (a
-        // fork, or a new session begun there), or you kept it.
+        // Its worktree goes too, unless another session or workflow run works
+        // in it, or you kept it.
         if let Some(wt) = s.meta.worktree
             && !self.keep_worktree.remove(&key)
-            && !self
-                .sessions
-                .all
-                .iter()
-                .any(|o| o.meta.worktree.as_ref().is_some_and(|w| w.path == wt.path))
+            && !self.sessions.all.iter().any(|o| {
+                o.host == s.host
+                    && (o.meta.folder.starts_with(&wt.path)
+                        || o.meta.worktree.as_ref().is_some_and(|w| w.path == wt.path))
+            })
+            && !(s.host == self.flows_host()
+                && self
+                    .flows
+                    .runs
+                    .iter()
+                    .flatten()
+                    .any(|r| !r.over() && r.worktree.as_ref().is_some_and(|w| w.path == wt.path)))
         {
-            self.remove_checkout(wt, key);
+            self.remove_checkout_on(s.host, prefix, wt, key);
         }
         self.clean_split(key);
         cx.notify();
@@ -2098,11 +2106,33 @@ impl Desk {
             if right_shown && !right_beside {
                 self.panes.right = false;
                 cx.notify();
+            } else if self.composer.noting.take().is_some()
+                || self.composer.previewing_chip.take().is_some()
+            {
+                if self.has_writable_composer() {
+                    window.focus(&self.composer.input.focus_handle(cx), cx);
+                }
+                cx.notify();
+            } else if !contexts
+                .iter()
+                .any(|c| c.contains(crate::desk::runs::CONTEXT) || c.contains("Input"))
+                && self.can_interrupt_current()
+            {
+                self.stop(cx);
             } else {
                 return false;
             }
         }
         true
+    }
+
+    pub(crate) fn can_interrupt_current(&self) -> bool {
+        self.session().is_some_and(|s| {
+            !self.session_shut(s)
+                && matches!(s.state, State::Working | State::Opening)
+                && s.waiting().is_none()
+                && s.eliciting().is_none()
+        })
     }
 
     fn composer_has_escape_target(
@@ -2119,6 +2149,10 @@ impl Desk {
         if editing_cur && contexts.iter().any(|c| c.contains("Input")) {
             return true;
         }
+        if self.composer.noting.is_some() && self.composer.note.focus_handle(cx).is_focused(window)
+        {
+            return true;
+        }
         self.composer.input.focus_handle(cx).is_focused(window)
             && (self.current_dictation().is_some()
                 || self.active_offers(cx).is_some()
@@ -2126,7 +2160,8 @@ impl Desk {
                 || self.composer.noting.is_some()
                 || self.composer.previewing_chip.is_some()
                 || self.composer.held.is_some()
-                || self.current.and_then(|k| self.suggestion(k, cx)).is_some())
+                || self.current.and_then(|k| self.suggestion(k, cx)).is_some()
+                || self.can_interrupt_current())
     }
 
     /// Close the menu open; the keys its search had go back to the
@@ -2458,7 +2493,7 @@ impl Desk {
         let on = self.pages.on;
         let shown = self.pages.scope.as_ref().map_or_else(
             || self.settings_on(on).clone(),
-            |p| self.settings_on(on).of(p),
+            |p| self.settings_on(on).of_at(p),
         );
         let (copy, tpl) = (shown.copy_untracked, shown.branch_template);
         let wt_loc = Desk::shown(&self.worktree_folders(on)[0]);
@@ -2778,6 +2813,7 @@ impl Render for Desk {
                     lights,
                     left_beside,
                     pane,
+                    right_beside,
                     right_shown,
                     cell,
                     window,
@@ -2831,7 +2867,7 @@ impl Render for Desk {
                         }
                         Page::Forge(_) => middle.child(self.forge_page(&faces, cx)),
                         Page::Workflows => middle.child(self.workflows_page(window, cx)),
-                        Page::Usage => middle.child(self.usage_page(cx)),
+                        Page::Usage => middle.child(self.usage_page(false, "", cx)),
                     }
                 });
                 Some(

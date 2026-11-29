@@ -3,9 +3,7 @@
 //! right column is open over the split.
 
 use gpui::component::scroll::ScrollableElement as _;
-use gpui::{
-    BoxShadow, Context, Div, FontWeight, MouseButton, SharedString, Window, div, prelude::*, px,
-};
+use gpui::{BoxShadow, Context, Div, SharedString, Window, div, prelude::*, px};
 use u0ui::{
     components::{Button, ButtonSize, ButtonVariant},
     icons::{CarbonIcon, Icon, IconSize},
@@ -199,16 +197,20 @@ impl Desk {
     }
 
     /// Header bar for one split pane (`ph` / `ph--focus` in `SplitSideChat`).
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "split pane header takes session, focus state, left inset, pane width, right column visibility, window, and context"
+    )]
     fn split_pane_header(
         &self,
-        faces: &Faces,
         s: &Session,
         focused: bool,
         left_inset: f32,
+        header_width: f32,
+        right_shown: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let project = self.project_name(&Place::project_of(s));
-        let status = lists::status(s);
         let border_bottom = if focused {
             theme::role(ColorRole::BorderInteractive)
         } else {
@@ -234,82 +236,60 @@ impl Desk {
         if left_inset > 20. && !self.left_shown {
             bar = bar.child(Self::sidebar_folded(cx));
         }
-        let title_color = if focused {
-            theme::role(ColorRole::TextPrimary)
-        } else {
-            theme::role(ColorRole::TextSecondary)
-        };
+        let narrow_head = header_width < 460.;
+        let narrow_box = header_width < 560.;
+        let terminal_open = self.drawer.open && self.has_writable_composer();
         bar.child(
             div()
-                .id(SharedString::from(format!("split-head-{}", s.key)))
                 .flex()
                 .flex_1()
                 .min_w(px(0.))
+                .overflow_hidden()
                 .items_center()
-                .gap(px(8.))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .when(!focused, |d| {
-                    d.cursor_pointer()
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.focus_split_other(window, cx);
-                        }))
-                })
-                .child(
-                    div()
-                        .min_w(px(0.))
-                        .truncate()
-                        .type_style(TypeStyle::HeadingCompact01)
-                        .font_weight(if focused {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::NORMAL
-                        })
-                        .text_color(title_color)
-                        .child(s.shown_title().to_owned()),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .type_style(TypeStyle::Label01)
-                        .text_color(theme::role(ColorRole::TextSecondary))
-                        .child(project),
-                )
-                .when_some(s.branch.as_deref(), |d, b| {
-                    d.child(
-                        div()
-                            .flex_none()
-                            .max_w(px(140.))
-                            .truncate()
-                            .font_family(faces.mono.clone())
-                            .type_style(TypeStyle::Code01)
-                            .text_color(theme::role(ColorRole::TextHelper))
-                            .child(b.to_owned()),
-                    )
-                })
-                .when_some(status, |d, st| {
-                    d.child(
-                        div()
-                            .flex_none()
-                            .type_style(TypeStyle::Label01)
-                            .text_color(st.color())
-                            .child(crate::tr(st.word())),
-                    )
-                }),
+                .when(!focused, |d| d.opacity(0.85))
+                .child(self.chat_header_for(
+                    "split-chat-head",
+                    s,
+                    narrow_head,
+                    focused,
+                    window,
+                    cx,
+                )),
         )
-        .when(focused && !self.is_read_only_host(s.host), |d| {
+        .when(focused, |d| {
+            let least = super::topbar::COMMAND_BOX_LEAST;
             d.child(
-                Button::new(
-                    "split-toggle-drawer",
-                    crate::keys::hint(cx, &crate::tr("Terminal"), "drawer"),
-                )
-                .variant(ButtonVariant::Ghost)
-                .size(ButtonSize::Sm)
-                .icon(CarbonIcon::Terminal)
-                .icon_only(true)
-                .on_click(cx.listener(|this, _, window, cx| this.toggle_drawer(window, cx))),
+                div()
+                    .flex()
+                    .items_center()
+                    .map(|c| {
+                        if narrow_box {
+                            c.flex_none().w(px(least))
+                        } else {
+                            c.flex_shrink(1000.).flex_basis(px(280.)).min_w(px(least))
+                        }
+                    })
+                    .child(self.command_box(cx)),
             )
         })
-        .when(focused, |d| {
+        .when(
+            focused && !right_shown && !self.is_read_only_host(s.host),
+            |d| {
+                d.child(
+                    Button::new(
+                        "split-toggle-drawer",
+                        crate::keys::hint(cx, &crate::tr("Terminal"), "drawer"),
+                    )
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Sm)
+                    .icon(CarbonIcon::Terminal)
+                    .icon_only(true)
+                    .selected(terminal_open)
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_drawer(window, cx))),
+                )
+            },
+        )
+        .when(focused && !right_shown, |d| {
             d.child(
                 Button::new(
                     "split-toggle-aside",
@@ -323,6 +303,7 @@ impl Desk {
                 .size(ButtonSize::Sm)
                 .icon(CarbonIcon::RightPanelOpen)
                 .icon_only(true)
+                .selected(right_shown)
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_aside(window, cx))),
             )
         })
@@ -342,12 +323,18 @@ impl Desk {
     }
 
     /// Unfocused split pane: scrollable conversation + click-to-focus composer.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "unfocused split pane takes font faces, session, left inset, pane width, right column visibility, window, and context"
+    )]
     fn split_other_pane(
         &self,
         faces: &Faces,
         s: &Session,
         left_inset: f32,
         pane_width: f32,
+        right_shown: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let is_guest = self.is_read_only_host(s.host);
@@ -407,7 +394,15 @@ impl Desk {
             .min_w(px(0.))
             .h_full()
             .overflow_hidden()
-            .child(self.split_pane_header(faces, s, false, left_inset, cx))
+            .child(self.split_pane_header(
+                s,
+                false,
+                left_inset,
+                pane_width,
+                right_shown,
+                window,
+                cx,
+            ))
             .child(
                 div()
                     .id("split-other-scroll")
@@ -475,6 +470,7 @@ impl Desk {
         lights: f32,
         left_beside: bool,
         pane_width: f32,
+        right_beside: bool,
         right_shown: bool,
         cell: Grid,
         window: &mut Window,
@@ -485,7 +481,7 @@ impl Desk {
         let cur_guest = self.is_read_only_host(cur.host);
         let other = self.sessions.at(sp.other)?;
         let first_inset = if left_beside { 16. } else { lights };
-        if right_shown {
+        if right_beside {
             let col = self.settings.width.column(pane_width);
             return Some(
                 div()
@@ -498,7 +494,15 @@ impl Desk {
                     .overflow_hidden()
                     .border_r_1()
                     .border_color(theme::role(ColorRole::BorderSubtle01))
-                    .child(self.split_pane_header(faces, cur, true, first_inset, cx))
+                    .child(self.split_pane_header(
+                        cur,
+                        true,
+                        first_inset,
+                        pane_width,
+                        right_shown,
+                        window,
+                        cx,
+                    ))
                     .children(self.thread_banners(faces, cx))
                     .children(
                         cur_guest
@@ -526,7 +530,7 @@ impl Desk {
                 d.border_r_1()
                     .border_color(theme::role(ColorRole::BorderSubtle01))
             })
-            .child(self.split_pane_header(faces, cur, true, focused_inset, cx))
+            .child(self.split_pane_header(cur, true, focused_inset, half, right_shown, window, cx))
             .children(self.thread_banners(faces, cx))
             .children(
                 cur_guest
@@ -537,7 +541,7 @@ impl Desk {
             .child(self.composer(faces, col, window, cx))
             .children(self.drawer(faces, cell, window, cx));
         let other_pane = self
-            .split_other_pane(faces, other, other_inset, half, cx)
+            .split_other_pane(faces, other, other_inset, half, right_shown, window, cx)
             .when(sp.other_left, |d| {
                 d.border_r_1()
                     .border_color(theme::role(ColorRole::BorderSubtle01))
@@ -648,7 +652,7 @@ impl Desk {
                         .child(vertical_rail_text(
                             other.shown_title(),
                             18,
-                            11.,
+                            14.,
                             theme::role(ColorRole::TextPrimary),
                         ))
                         .child(
@@ -661,7 +665,7 @@ impl Desk {
                         .child(vertical_rail_text(
                             &format!("{project} · {st_word}"),
                             12,
-                            10.,
+                            12.,
                             theme::role(ColorRole::TextHelper),
                         )),
                 ),

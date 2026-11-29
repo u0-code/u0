@@ -183,10 +183,9 @@ impl Desk {
             }
         });
         let shared_wt = run.worktree.clone();
-        let folder = shared_wt
-            .as_ref()
-            .map(|w| w.repo.clone())
-            .or(step_folder)
+        let use_shared_wt = step_folder.is_none();
+        let folder = step_folder
+            .or_else(|| shared_wt.as_ref().map(|w| w.repo.clone()))
             .or_else(|| flow.and_then(|f| f.project.clone()))
             .or_else(|| {
                 self.chosen_project()
@@ -212,7 +211,8 @@ impl Desk {
         );
         let fill = std::rc::Rc::new(
             move |d: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                if let Some(w) = &shared_wt
+                if use_shared_wt
+                    && let Some(w) = &shared_wt
                     && let Some(key) = d.current
                 {
                     if let Some(s) = d.sessions.at_mut(key) {

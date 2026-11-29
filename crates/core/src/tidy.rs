@@ -132,9 +132,19 @@ pub fn report(home: &Path, kept: &Kept) -> StorageReport {
     let mut cp_bytes = 0u64;
     let mut cp_clean = 0u64;
     for repo in &repos {
-        let refs_dir = repo.join(".git/refs/u0/checkpoints");
+        let common_git = git::common_git_dir(repo).unwrap_or_else(|| repo.join(".git"));
+        let refs_dir = common_git.join("refs/u0/checkpoints");
+        let packed = std::fs::read_to_string(common_git.join("packed-refs")).unwrap_or_default();
         for uid in git::checkpoint_owners(repo) {
-            let b = size(&refs_dir.join(&uid));
+            let mut b = size(&refs_dir.join(&uid));
+            if b == 0 && !packed.is_empty() {
+                let prefix = format!(" refs/u0/checkpoints/{uid}/");
+                b = packed
+                    .lines()
+                    .filter(|l| l.contains(&prefix))
+                    .map(|l| (l.len() + 1) as u64)
+                    .sum();
+            }
             cp_bytes += b;
             if !kept.uids.contains(&uid) {
                 cp_clean += b;

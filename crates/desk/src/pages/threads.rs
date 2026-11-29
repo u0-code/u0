@@ -37,14 +37,14 @@ impl Desk {
         let scoped = scope.is_some();
         let effective = scope
             .as_ref()
-            .map_or_else(|| self.edited().clone(), |p| self.edited().of(p));
+            .map_or_else(|| self.edited().clone(), |p| self.edited().of_at(p));
         let global = self.edited();
         let defaults = Settings::default();
 
         // ── 1. New threads summary & push confirmation ────────────────────
         let own_agent = scope
             .as_ref()
-            .and_then(|p| global.prefs.get(p))
+            .and_then(|p| global.prefs_at(p))
             .and_then(|pr| pr.agent.as_deref());
         let agent_label = own_agent.or(global.default_agent.as_deref()).map_or_else(
             || crate::tr("The thread on screen").to_string(),

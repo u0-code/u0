@@ -316,13 +316,14 @@ impl Desk {
         let working_indicator = working.then(|| {
             let secs = s.since.map_or(0, |t| t.elapsed().as_secs());
             let (st, label) = active_work_label(s);
-            let mut ind =
-                WorkingIndicator::new(SharedString::from(format!("working-{}", s.key)), st, secs)
-                    .hint(crate::tr("Esc"), crate::tr("to interrupt"));
-            if let Some(lbl) = label {
-                ind = ind.label(lbl);
-            }
-            ind
+            let default_label = match st {
+                WorkingState::Thinking => crate::tr("Thinking"),
+                _ => crate::tr("Working"),
+            };
+            let text = label.unwrap_or_else(|| default_label.to_string());
+            WorkingIndicator::new(SharedString::from(format!("working-{}", s.key)), st, secs)
+                .label(text)
+                .hint(crate::tr("Esc"), crate::tr("to interrupt"))
         });
 
         div()
@@ -586,6 +587,9 @@ impl Desk {
                     this.composer.suggested = None;
                     cx.notify();
                     cx.stop_propagation();
+                } else if this.can_interrupt_current() {
+                    this.stop(cx);
+                    cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
@@ -680,15 +684,18 @@ impl Desk {
         let working_row = working.then(|| {
             let secs = s.since.map_or(0, |t| t.elapsed().as_secs());
             let (st, label) = active_work_label(s);
-            let mut ind = WorkingIndicator::new(
+            let default_label = match st {
+                WorkingState::Thinking => crate::tr("Thinking"),
+                _ => crate::tr("Working"),
+            };
+            let text = label.unwrap_or_else(|| default_label.to_string());
+            WorkingIndicator::new(
                 SharedString::from(format!("guest-working-{}", s.key)),
                 st,
                 secs,
-            );
-            if let Some(lbl) = label {
-                ind = ind.label(lbl);
-            }
-            ind
+            )
+            .label(text)
+            .hint("", "")
         });
 
         let input_group = div()
@@ -1833,6 +1840,19 @@ impl Desk {
                 .gap(px(8.))
                 .px(px(16.))
                 .pt(px(10.))
+                .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                    if this.composer.noting.take().is_some()
+                        || this.composer.previewing_chip.take().is_some()
+                    {
+                        if this.has_writable_composer() {
+                            let focus =
+                                gpui::Focusable::focus_handle(this.composer.input.read(cx), cx);
+                            window.focus(&focus, cx);
+                        }
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                }))
                 .child(preview)
                 .child(footer),
         )

@@ -1721,32 +1721,44 @@ impl Settings {
         "resume_at_reset",
     ];
 
+    /// Pure in-memory lookup of the project preferences governing `project`
+    /// (direct match or longest registered ancestor folder, with zero I/O).
+    #[must_use]
+    pub fn prefs_at(&self, project: &Path) -> Option<&Prefs> {
+        if self.prefs.is_empty() {
+            return None;
+        }
+        if let Some(pref) = self.prefs.get(project) {
+            return Some(pref);
+        }
+        self.prefs
+            .iter()
+            .filter(|(k, _)| !k.as_os_str().is_empty() && project.starts_with(k))
+            .max_by_key(|(k, _)| k.as_os_str().len())
+            .map(|(_, v)| v)
+    }
+
     /// The project preferences governing `project` (matching `project`
     /// directly, its longest registered ancestor folder, or the main
     /// repository of a linked worktree).
     #[must_use]
     pub fn prefs_of(&self, project: &Path) -> Option<&Prefs> {
-        let lookup = |p: &Path| -> Option<&Prefs> {
-            if let Some(pref) = self.prefs.get(p) {
-                return Some(pref);
-            }
-            self.prefs
-                .iter()
-                .filter(|(k, _)| !k.as_os_str().is_empty() && p.starts_with(k))
-                .max_by_key(|(k, _)| k.as_os_str().len())
-                .map(|(_, v)| v)
-        };
-        if let Some(pref) = lookup(project) {
+        if self.prefs.is_empty() {
+            return None;
+        }
+        if let Some(pref) = self.prefs_at(project) {
             return Some(pref);
         }
-        let main = crate::git::common_git_dir(project)
-            .or_else(|| {
-                crate::git::repos(project)
-                    .first()
-                    .and_then(|r| crate::git::common_git_dir(r))
-            })
-            .and_then(|g| g.parent().map(Path::to_path_buf))?;
-        lookup(&main)
+        let main = crate::git::main_project_root(project)?;
+        self.prefs_at(&main)
+    }
+
+    /// Pure in-memory settings overlay for `project` (safe on the UI thread
+    /// and for remote hosts).
+    #[must_use]
+    pub fn of_at(&self, project: &Path) -> Self {
+        self.apply_pref(self.prefs_at(project))
+            .unwrap_or_else(|_| self.clone())
     }
 
     /// These settings as they hold in `project`: its own where it has them,
@@ -1757,7 +1769,11 @@ impl Settings {
     }
 
     fn overlaid(&self, project: &Path) -> Result<Self, String> {
-        let Some(pref) = self.prefs_of(project) else {
+        self.apply_pref(self.prefs_of(project))
+    }
+
+    fn apply_pref(&self, pref: Option<&Prefs>) -> Result<Self, String> {
+        let Some(pref) = pref else {
             return Ok(self.clone());
         };
         if pref.over.is_empty() && pref.worktree.is_none() {

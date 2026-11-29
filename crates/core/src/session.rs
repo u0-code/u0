@@ -27,6 +27,8 @@ use serde_json::Value;
 
 use crate::{acp::Asker, git, store};
 
+type CheckpointSource = (Option<PathBuf>, Vec<(String, String)>);
+
 /// What a session is doing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
@@ -826,6 +828,10 @@ impl Session {
     /// that folder holds; and its first turn runs on the worktree's
     /// branch, not on the one its folder was on.
     pub fn into_worktree(&mut self, wt: git::Worktree, scripts: Vec<crate::scripts::Script>) {
+        let prev = self.git.repo.take().or_else(|| self.meta.git_repo.take());
+        let prev_rel = prev
+            .as_ref()
+            .and_then(|p| p.strip_prefix(&wt.repo).ok().map(PathBuf::from));
         self.meta.folder.clone_from(&wt.path);
         self.branch = Some(wt.branch.clone());
         self.ran_on.clone_from(&self.branch);
@@ -833,7 +839,15 @@ impl Session {
         self.repo = wt.repos.is_empty();
         self.git = git::View::default();
         self.git.repos = wt.repos.iter().map(|w| w.path.clone()).collect();
-        self.git.repo = self.git.repos.first().cloned();
+        self.git.repo = prev_rel
+            .map(|rel| wt.path.join(rel))
+            .filter(|cand| self.git.repos.contains(cand))
+            .or_else(|| self.git.repos.first().cloned());
+        self.meta.git_repo = if self.repo {
+            None
+        } else {
+            self.git.repo.clone()
+        };
         self.set_total(None);
         self.meta.worktree = Some(wt);
     }
@@ -958,28 +972,25 @@ impl Session {
         if you_indices.is_empty() {
             return;
         }
-        let refs_dir = self.checkpoint_refs_dir();
-        let sub_refs = if refs_dir.is_none() {
-            self.subrepo_checkpoint_refs_dirs()
+        let single_src = self
+            .single_common_git_dir()
+            .and_then(|cg| self.checkpoint_source_in(&cg));
+        let sub_srcs = if self.single_common_git_dir().is_none() {
+            self.subrepo_checkpoint_sources()
         } else {
             Vec::new()
         };
-        let read_sha = |path: &std::path::Path| -> Option<String> {
-            let sha = std::fs::read_to_string(path).ok()?;
-            let sha = sha.trim();
-            (!sha.is_empty() && sha.bytes().all(|b| b.is_ascii_hexdigit())).then(|| sha.to_owned())
-        };
         let read_ref = |name: &str| -> Option<String> {
-            if let Some(dir) = &refs_dir {
-                return read_sha(&dir.join(name));
+            if let Some(src) = &single_src {
+                return Self::read_checkpoint_from(src, name);
             }
-            if sub_refs.is_empty() {
+            if sub_srcs.is_empty() {
                 return None;
             }
-            let lines: Vec<String> = sub_refs
+            let lines: Vec<String> = sub_srcs
                 .iter()
-                .filter_map(|(place, dir)| {
-                    read_sha(&dir.join(name)).map(|sha| format!("{sha} {place}"))
+                .filter_map(|(place, src)| {
+                    Self::read_checkpoint_from(src, name).map(|sha| format!("{sha} {place}"))
                 })
                 .collect();
             (!lines.is_empty()).then(|| lines.join("\n"))
@@ -1039,21 +1050,46 @@ impl Session {
         }
     }
 
-    fn checkpoint_refs_dir(&self) -> Option<PathBuf> {
+    fn single_common_git_dir(&self) -> Option<PathBuf> {
         if self.host != crate::servers::Host::HERE || self.meta.folder.as_os_str().is_empty() {
+            return None;
+        }
+        if self
+            .meta
+            .worktree
+            .as_ref()
+            .is_some_and(|w| !w.repos.is_empty())
+        {
             return None;
         }
         let target = self
             .meta
             .worktree
             .as_ref()
-            .filter(|w| w.repos.is_empty())
             .map_or(&self.meta.folder, |w| &w.repo);
-        let common_git = git::common_git_dir(target)?;
-        self.checkpoint_refs_dir_in(&common_git)
+        git::common_git_dir(target)
     }
 
-    fn subrepo_checkpoint_refs_dirs(&self) -> Vec<(String, PathBuf)> {
+    fn subrepo_checkpoint_sources(&self) -> Vec<(String, CheckpointSource)> {
+        fn fs_subrepos(cur: &std::path::Path, depth: usize, out: &mut Vec<PathBuf>) {
+            let Ok(entries) = std::fs::read_dir(cur) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let p = entry.path();
+                let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if name.starts_with('.') {
+                    continue;
+                }
+                if p.join(".git").exists() {
+                    out.push(p);
+                } else if depth > 0 && entry.file_type().is_ok_and(|t| t.is_dir()) {
+                    fs_subrepos(&p, depth - 1, out);
+                }
+            }
+        }
         if self.host != crate::servers::Host::HERE || self.meta.folder.as_os_str().is_empty() {
             return Vec::new();
         }
@@ -1071,11 +1107,14 @@ impl Session {
                         .display()
                         .to_string();
                     let common = git::common_git_dir(&sub.repo)?;
-                    self.checkpoint_refs_dir_in(&common).map(|d| (place, d))
+                    self.checkpoint_source_in(&common).map(|s| (place, s))
                 })
                 .collect();
         }
-        git::repos(&self.meta.folder)
+        let mut repos = Vec::new();
+        fs_subrepos(&self.meta.folder, 2, &mut repos);
+        repos.sort();
+        repos
             .into_iter()
             .filter_map(|r| {
                 let place = r
@@ -1084,9 +1123,70 @@ impl Session {
                     .display()
                     .to_string();
                 let common = git::common_git_dir(&r)?;
-                self.checkpoint_refs_dir_in(&common).map(|d| (place, d))
+                self.checkpoint_source_in(&common).map(|s| (place, s))
             })
             .collect()
+    }
+
+    fn read_checkpoint_from(src: &CheckpointSource, name: &str) -> Option<String> {
+        if let Some(dir) = &src.0
+            && let Ok(raw) = std::fs::read_to_string(dir.join(name))
+        {
+            let sha = raw.trim();
+            if !sha.is_empty() && sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Some(sha.to_owned());
+            }
+        }
+        src.1
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.clone())
+    }
+
+    fn checkpoint_source_in(&self, common_git: &std::path::Path) -> Option<CheckpointSource> {
+        let loose = self.checkpoint_refs_dir_in(common_git);
+        let mut packed = Vec::new();
+        if let Ok(text) = std::fs::read_to_string(common_git.join("packed-refs")) {
+            let uid = self.uid();
+            let exact_prefix = format!("refs/u0/checkpoints/{uid}/");
+            let secs = self
+                .meta
+                .begun
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            let time_prefix = (secs > 0).then(|| format!("refs/u0/checkpoints/{secs}-"));
+            let mut by_uid: std::collections::BTreeMap<String, Vec<(String, String)>> =
+                std::collections::BTreeMap::new();
+            for line in text.lines() {
+                let line = line.trim();
+                if line.is_empty() || line.starts_with('#') || line.starts_with('^') {
+                    continue;
+                }
+                let Some((sha, refname)) = line.split_once(' ') else {
+                    continue;
+                };
+                if sha.is_empty() || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    continue;
+                }
+                if let Some(leaf) = refname.strip_prefix(&exact_prefix) {
+                    packed.push((leaf.to_owned(), sha.to_owned()));
+                } else if packed.is_empty()
+                    && let Some(tp) = &time_prefix
+                    && refname.starts_with(tp)
+                    && let Some(rest) = refname.strip_prefix("refs/u0/checkpoints/")
+                    && let Some((owner, leaf)) = rest.split_once('/')
+                {
+                    by_uid
+                        .entry(owner.to_owned())
+                        .or_default()
+                        .push((leaf.to_owned(), sha.to_owned()));
+                }
+            }
+            if packed.is_empty() && by_uid.len() == 1 {
+                packed = by_uid.into_values().next().unwrap_or_default();
+            }
+        }
+        (loose.is_some() || !packed.is_empty()).then_some((loose, packed))
     }
 
     fn checkpoint_refs_dir_in(&self, common_git: &std::path::Path) -> Option<PathBuf> {

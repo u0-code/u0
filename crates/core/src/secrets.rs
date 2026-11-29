@@ -82,8 +82,17 @@ pub fn set_ref(home: &Path, mut entry: SecretRef, value: Option<&str>) -> Result
     }
     entry.name.clone_from(&name);
     match entry.source {
-        SecretSource::Keychain | SecretSource::Plain => {
+        SecretSource::Plain => {
             entry.reference = None;
+            if let Some(v) = value {
+                set(&ref_account(&name), Some(v))?;
+            }
+        }
+        SecretSource::Keychain => {
+            entry.reference = entry
+                .reference
+                .map(|r| r.trim().to_owned())
+                .filter(|r| !r.is_empty());
             if let Some(v) = value {
                 set(&ref_account(&name), Some(v))?;
             }
@@ -226,6 +235,81 @@ pub fn env(
             Ok((name.clone(), resolve(value)?))
         })
         .collect()
+}
+
+fn resolve_secret_ref(r: &SecretRef) -> Option<String> {
+    match r.source {
+        SecretSource::OnePassword => r.reference.clone().and_then(|v| resolve(v).ok()),
+        SecretSource::Keychain | SecretSource::Plain => {
+            if let Some(custom) = r
+                .reference
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.starts_with("u0 / "))
+                && let Some((svc, acct)) = custom.split_once('/')
+            {
+                let (svc, acct) = (svc.trim(), acct.trim());
+                if !svc.is_empty()
+                    && !acct.is_empty()
+                    && let Ok(Some(v)) = store::get(svc, acct)
+                {
+                    return Some(v);
+                }
+            }
+            get(&ref_account(&r.name)).ok().flatten()
+        }
+    }
+}
+
+/// Resolve environment variables for `dir` (`None` for global-only scope):
+/// matching `secrets.json` references plus `prefs_of(dir).env` overrides.
+pub fn project_env(
+    home: &Path,
+    settings: &crate::settings::Settings,
+    dir: Option<&Path>,
+) -> Vec<(String, String)> {
+    let refs = load_refs(home).unwrap_or_default();
+    let main_root = dir.and_then(crate::git::main_project_root);
+    let ref_allowed = |r: &SecretRef| -> bool {
+        if r.projects.is_empty() {
+            return true;
+        }
+        let Some(d) = dir else {
+            return false;
+        };
+        r.projects
+            .iter()
+            .any(|p| d.starts_with(p) || main_root.as_ref().is_some_and(|m| m.starts_with(p)))
+    };
+    let mut out = BTreeMap::new();
+    for r in refs.iter().filter(|r| ref_allowed(r)) {
+        if let Some(val) = resolve_secret_ref(r) {
+            out.insert(r.name.clone(), val);
+        }
+    }
+    if let Some(d) = dir
+        && let Some(prefs) = settings.prefs_of(d)
+    {
+        for (k, v) in &prefs.env {
+            if let Some(sec_name) = v.strip_prefix("secret:") {
+                let resolved = refs
+                    .iter()
+                    .find(|r| r.name == sec_name && ref_allowed(r))
+                    .and_then(resolve_secret_ref)
+                    .or_else(|| get(&ref_account(sec_name)).ok().flatten());
+                if let Some(val) = resolved {
+                    out.insert(k.clone(), val);
+                }
+            } else if v.starts_with("op://") {
+                if let Ok(val) = resolve(v.clone()) {
+                    out.insert(k.clone(), val);
+                }
+            } else {
+                out.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    out.into_iter().collect()
 }
 
 // A test, this crate's or the desk's (the feature `test`), never reaches

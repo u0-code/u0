@@ -179,7 +179,8 @@ impl Desk {
         cx: &mut Context<Self>,
     ) -> SRow {
         let scope = self.pages.scope.clone();
-        let shown = (scope.as_ref()).map_or_else(|| self.edited().clone(), |p| self.edited().of(p));
+        let shown =
+            (scope.as_ref()).map_or_else(|| self.edited().clone(), |p| self.edited().of_at(p));
         let now = get(&shown);
         let everywhere = get(self.edited());
         let default_val = get(&Settings::default());
@@ -259,7 +260,8 @@ impl Desk {
         cx: &mut Context<Self>,
     ) -> SRow {
         let scope = self.pages.scope.clone();
-        let shown = (scope.as_ref()).map_or_else(|| self.edited().clone(), |p| self.edited().of(p));
+        let shown =
+            (scope.as_ref()).map_or_else(|| self.edited().clone(), |p| self.edited().of_at(p));
         let now = get(&shown);
         let everywhere = get(self.edited());
         let default_val = get(&Settings::default());

@@ -1526,6 +1526,42 @@ pub fn common_git_dir(dir: &Path) -> Option<PathBuf> {
     None
 }
 
+/// Resolve the main repository or multi-repo workspace root for `dir`
+/// without spawning `git` subprocesses.
+pub fn main_project_root(dir: &Path) -> Option<PathBuf> {
+    fn first_subrepo(cur: &Path, depth: usize) -> Option<PathBuf> {
+        for entry in std::fs::read_dir(cur).ok()?.flatten() {
+            let p = entry.path();
+            let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if name.starts_with('.') {
+                continue;
+            }
+            if p.join(".git").exists() {
+                return Some(p);
+            }
+            if depth > 0
+                && entry.file_type().is_ok_and(|t| t.is_dir())
+                && let Some(found) = first_subrepo(&p, depth - 1)
+            {
+                return Some(found);
+            }
+        }
+        None
+    }
+    if let Some(common) = common_git_dir(dir) {
+        return common.parent().map(Path::to_path_buf);
+    }
+    let sub = first_subrepo(dir, 2)?;
+    let rel = sub.strip_prefix(dir).ok()?;
+    let mut main = common_git_dir(&sub)?.parent()?.to_path_buf();
+    for _ in rel.components() {
+        main = main.parent()?.to_path_buf();
+    }
+    Some(main)
+}
+
 /// Rename the branch `dir` is on to `name`, unless it has been pushed.
 pub fn rename_branch(dir: &Path, name: &str) -> Result<(), String> {
     if root(dir).is_none() {

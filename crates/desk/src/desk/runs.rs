@@ -878,14 +878,8 @@ impl Desk {
     pub fn save_script(&mut self, keep: bool, cx: &mut Context<Self>) {
         let (Some(w), Some((host, key, dir))) = (
             self.drawer.writing,
-            self.session().map(|s| {
-                let target = if s.meta.project.as_os_str().is_empty() {
-                    s.meta.folder.clone()
-                } else {
-                    s.meta.project.clone()
-                };
-                (s.host, s.key, target)
-            }),
+            self.session()
+                .map(|s| (s.host, s.key, s.meta.folder.clone())),
         ) else {
             return;
         };

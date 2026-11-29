@@ -316,8 +316,14 @@ impl Desk {
         .detach();
     }
 
-    /// Full Usage workspace page (`Usage` board).
-    pub(crate) fn usage_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Full Usage workspace page (`Usage` board) or `Settings › Usage` tab
+    /// (`in_settings` = `720px` centered settings layout scoped to `self.pages.on`).
+    pub(crate) fn usage_page(
+        &self,
+        in_settings: bool,
+        query: &str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let now = SystemTime::now();
         let now_secs = store::secs(now);
         let since = self
@@ -325,13 +331,19 @@ impl Desk {
             .period
             .map_or(0, |days| now_secs.saturating_sub(days * 86_400));
 
+        let host_filter = if in_settings {
+            Some(self.pages.on)
+        } else {
+            self.pages.usage_host
+        };
+
         // Filter sessions by selected project & machine.
         let matching_sessions: Vec<_> = self
             .sessions
             .all
             .iter()
             .filter(|s| {
-                self.pages.usage_host.is_none_or(|h| s.host == h)
+                host_filter.is_none_or(|h| s.host == h)
                     && self
                         .pages
                         .usage_project
@@ -943,8 +955,13 @@ impl Desk {
         let mut limits_card = div()
             .flex()
             .flex_col()
-            .flex_none()
-            .w(px(480.))
+            .map(|d| {
+                if in_settings {
+                    d.w_full()
+                } else {
+                    d.flex_none().w(px(480.))
+                }
+            })
             .gap(px(10.))
             .py(px(16.))
             .px(px(20.))
@@ -1085,6 +1102,29 @@ impl Desk {
             .rows(rows)
             .footer_row(footer);
 
+        let q = query.trim();
+        let parsed_q = crate::desk::rank::Query::new(q);
+        let matches_q = |text: &str| crate::desk::rank::terms(&parsed_q, text, &[], true).is_some();
+        let show_daily = !in_settings
+            || q.is_empty()
+            || matches_q("daily tokens chart graph usage")
+            || top_agents.iter().any(|(name, _, _)| matches_q(name));
+        let show_limits = !in_settings
+            || q.is_empty()
+            || matches_q("subscription limits quota accounts pace")
+            || limits
+                .iter()
+                .any(|((agent, label), _)| matches_q(&self.name_of(agent)) || matches_q(label));
+        let show_models = !in_settings
+            || q.is_empty()
+            || matches_q("by model tokens input output cache")
+            || model_rows
+                .iter()
+                .any(|((m, a), _)| matches_q(m) || matches_q(a));
+        let settings_banner = in_settings
+            .then(|| self.carbon_settings_banner(super::Tab::Usage, cx))
+            .flatten();
+
         div()
             .id("usage-workspace")
             .flex_1()
@@ -1096,10 +1136,14 @@ impl Desk {
                     .flex_col()
                     .gap(px(16.))
                     .w_full()
-                    .max_w(px(1040.))
-                    .pt(px(28.))
-                    .pb(px(32.))
-                    .px(px(40.))
+                    .map(|d| {
+                        if in_settings {
+                            d.max_w(px(720.)).mx_auto().pt(px(28.)).pb(px(48.)).px(px(32.))
+                        } else {
+                            d.max_w(px(1040.)).pt(px(28.)).pb(px(32.)).px(px(40.))
+                        }
+                    })
+                    .children(settings_banner)
                     .child(
                         div()
                             .flex()
@@ -1107,7 +1151,11 @@ impl Desk {
                             .gap(px(6.))
                             .child(
                                 div()
-                                    .type_style(TypeStyle::Heading04)
+                                    .type_style(if in_settings {
+                                        TypeStyle::Heading03
+                                    } else {
+                                        TypeStyle::Heading04
+                                    })
                                     .text_color(theme::role(ColorRole::TextPrimary))
                                     .child(crate::tr("Usage")),
                             )
@@ -1128,51 +1176,67 @@ impl Desk {
                             .gap(px(8.))
                             .child(div().flex_none().child(switcher))
                             .child(div().w(px(168.)).flex_none().child(project_select))
-                            .child(div().w(px(168.)).flex_none().child(machine_select)),
+                            .when(!in_settings, |d| {
+                                d.child(div().w(px(168.)).flex_none().child(machine_select))
+                            }),
                     )
                     .map(|col| {
                         if empty {
                             return col.child(self.usage_nothing(cx));
                         }
+                        let charts_section = if in_settings {
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(16.))
+                                .when(show_daily, |d| d.child(daily_card))
+                                .when(show_limits, |d| d.child(limits_card))
+                        } else {
+                            div()
+                                .flex()
+                                .items_stretch()
+                                .gap(px(24.))
+                                .child(daily_card)
+                                .child(limits_card)
+                        };
                         col.child(stats)
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_stretch()
-                                    .gap(px(24.))
-                                    .child(daily_card)
-                                    .child(limits_card),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(8.))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(8.))
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .type_style(TypeStyle::HeadingCompact01)
-                                                    .text_color(theme::role(ColorRole::TextPrimary))
-                                                    .child(crate::tr("By model")),
-                                            )
-                                            .child(
-                                                div()
-                                                    .type_style(TypeStyle::Label01)
-                                                    .text_color(theme::role(
-                                                        ColorRole::TextSecondary,
-                                                    ))
-                                                    .child(crate::tr(
-                                                        "Tokens each agent reported; a dash where it reports none",
-                                                    )),
-                                            ),
-                                    )
-                                    .child(table),
-                            )
+                            .when(!in_settings || show_daily || show_limits, |d| {
+                                d.child(charts_section)
+                            })
+                            .when(show_models, |c| {
+                                c.child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(8.))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(8.))
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .type_style(TypeStyle::HeadingCompact01)
+                                                        .text_color(theme::role(
+                                                            ColorRole::TextPrimary,
+                                                        ))
+                                                        .child(crate::tr("By model")),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .type_style(TypeStyle::Label01)
+                                                        .text_color(theme::role(
+                                                            ColorRole::TextSecondary,
+                                                        ))
+                                                        .child(crate::tr(
+                                                            "Tokens each agent reported; a dash where it reports none",
+                                                        )),
+                                                ),
+                                        )
+                                        .child(table),
+                                )
+                            })
                     }),
             )
     }

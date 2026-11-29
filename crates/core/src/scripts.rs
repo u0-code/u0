@@ -70,8 +70,15 @@ pub fn write_script(dir: &Path, at: Option<usize>, script: Option<Script>) -> Re
         return Err("the folder does not exist".into());
     }
     let raw_path = root.join("u0.json");
+    let main_path = crate::git::main_project_root(&root)
+        .filter(|m| m != &root && m.is_dir())
+        .map(|m| m.join("u0.json"));
     let path = if raw_path.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
         std::fs::canonicalize(&raw_path).unwrap_or(raw_path)
+    } else if !raw_path.exists()
+        && let Some(mp) = &main_path
+    {
+        mp.clone()
     } else {
         raw_path
     };
@@ -86,14 +93,31 @@ pub fn write_script(dir: &Path, at: Option<usize>, script: Option<Script>) -> Re
     }
     let mut text = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
     text.push('\n');
-    crate::whole::write(&path, text.as_bytes()).map_err(|e| e.to_string())
+    crate::whole::write(&path, text.as_bytes()).map_err(|e| e.to_string())?;
+    if let Some(mp) = main_path
+        && mp != path
+        && mp.is_file()
+    {
+        let _ = crate::whole::write(&mp, text.as_bytes());
+    }
+    Ok(())
 }
 
-/// The commands `u0.json` names in the repository whose root is `root`;
+/// The commands `u0.json` names in the repository whose root is `root`
+/// (falling back to the main project root for a linked git worktree);
 /// none where there is no such file, and none (said once in the log) where
 /// it does not read.
 pub fn config(root: &Path) -> Config {
-    crate::whole::read_json(&root.join("u0.json")).unwrap_or_else(|e| {
+    let direct = root.join("u0.json");
+    let target = if direct.is_file() {
+        direct
+    } else if let Some(main) = crate::git::main_project_root(root).filter(|m| m != root) {
+        let mp = main.join("u0.json");
+        if mp.is_file() { mp } else { direct }
+    } else {
+        direct
+    };
+    crate::whole::read_json(&target).unwrap_or_else(|e| {
         tracing::warn!("{e}");
         Config::default()
     })

@@ -199,7 +199,7 @@ impl Desk {
         let global_val = of(&mut global_copy).clone();
         let mut shown = scope
             .as_ref()
-            .map_or_else(|| self.edited().clone(), |p| self.edited().of(p));
+            .map_or_else(|| self.edited().clone(), |p| self.edited().of_at(p));
         let shown_val = of(&mut shown).clone();
         let over_by = scope.as_ref().map(|p| {
             SharedString::from(

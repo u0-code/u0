@@ -1,10 +1,9 @@
 //! The bar over the middle: the session's title and its menu, the terminal
 //! and the right column.
 
-use gpui::component::menu::{ContextMenuExt as _, PopupMenu};
+use gpui::component::menu::ContextMenuExt as _;
 use gpui::{
-    AnyElement, Context, Div, Entity, FontWeight, MouseButton, SharedString, Window, div,
-    prelude::*, px,
+    AnyElement, Context, Div, FontWeight, MouseButton, SharedString, Window, div, prelude::*, px,
 };
 use u0ui::{
     components::{
@@ -28,7 +27,7 @@ use crate::{
 /// The command box's widest (`flex: 0 1 400px`).
 const COMMAND_BOX_MOST: f32 = 400.;
 /// The command box's least: its magnifier alone.
-const COMMAND_BOX_LEAST: f32 = 32.;
+pub(crate) const COMMAND_BOX_LEAST: f32 = 32.;
 /// Below this visible bar width, secondary chips, Commit, Share and Scripts collapse.
 const NARROW_BAR_WIDTH: f32 = 640.;
 
@@ -281,11 +280,24 @@ impl Desk {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.chat_header_for("chat-head", s, narrow, true, window, cx)
+    }
+
+    /// Reusable `ChatHeader` row for the main top bar and each split pane bar.
+    pub(crate) fn chat_header_for(
+        &self,
+        id_prefix: &str,
+        s: &Session,
+        narrow: bool,
+        can_rename: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         use u0ui::t3::review::{ChatHeader, HeaderEnvironment};
         use u0ui::t3::shell::{ConnectionStatus, MachineKind};
         let key = s.key;
         let here = Renaming::Session { key, here: true };
-        if self.renaming.as_ref() == Some(&here) {
+        if can_rename && self.renaming.as_ref() == Some(&here) {
             return div()
                 .w(px(320.))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -299,11 +311,14 @@ impl Desk {
                 ))
                 .into_any_element();
         }
-        let mut head = ChatHeader::new("chat-head", s.shown_title().to_owned())
-            .inline(true)
-            .layout(None)
-            .rename_label(crate::tr("Rename thread"));
-        if self.can_organize_session(s) {
+        let mut head = ChatHeader::new(
+            SharedString::from(format!("{id_prefix}-{key}")),
+            s.shown_title().to_owned(),
+        )
+        .inline(true)
+        .layout(None)
+        .rename_label(crate::tr("Rename thread"));
+        if can_rename && self.can_organize_session(s) {
             let desk = cx.entity();
             head = head.on_rename(move |window, cx| {
                 desk.update(cx, |this, cx| {
@@ -382,17 +397,23 @@ impl Desk {
         });
         let desk = cx.entity();
         div()
-            .id("chat-head-wrap")
+            .id(SharedString::from(format!("{id_prefix}-wrap-{key}")))
             .flex()
             .flex_grow(1.)
             .flex_shrink(1.)
             .min_w(px(0.))
             .items_center()
-            // Not the bar's: a click here renames, it does not move the
-            // window.
+            // Not the bar's: a click here renames (or focuses a split pane),
+            // it does not move the window.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .when(!can_rename, |d| {
+                d.cursor_pointer()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.focus_split_other(window, cx);
+                    }))
+            })
             .when_some(hover_tip, |d, tip| d.tooltip(ui::tip(tip)))
-            .context_menu(move |menu, _, cx| desk.read(cx).title_menu(menu, &desk, cx))
+            .context_menu(move |menu, _, cx| desk.read(cx).thread_menu(key, true, menu, &desk, cx))
             .child(head)
             .into_any_element()
     }
@@ -616,7 +637,7 @@ impl Desk {
 
     /// The command box: what the palette (⌘K) looks through, and its key;
     /// a press opens the palette (⌘K).
-    fn command_box(&self, cx: &mut Context<Self>) -> gpui::Div {
+    pub(crate) fn command_box(&self, cx: &mut Context<Self>) -> gpui::Div {
         let desk = cx.entity();
         let center_cell = self.palette.box_center.clone();
         div()
@@ -647,15 +668,6 @@ impl Desk {
                     desk.update(cx, |d, cx| d.toggle_palette(window, cx));
                 }),
             )
-    }
-
-    /// Thread menu under the title's context menu (`Dialogs` board): unified
-    /// with the sidebar's thread context menu.
-    fn title_menu(&self, menu: PopupMenu, desk: &Entity<Self>, cx: &gpui::App) -> PopupMenu {
-        match self.session() {
-            Some(s) => self.thread_menu(s.key, true, menu, desk, cx),
-            None => menu,
-        }
     }
 
     /// Show the transcript as `view` says, and keep it so.

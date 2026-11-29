@@ -190,9 +190,15 @@ impl Shared {
     ) -> Result<(Arc<Agent>, Started), Error> {
         crate::policy::allows(crate::policy::Limit::Agent(agent))
             .map_err(|why| Error::internal_error().data(why))?;
-        let of = agent.to_owned();
+        let (of, home) = (agent.to_owned(), self.home.clone());
         // Read from the Keychain, or 1Password, which may ask you first.
-        let vars = tokio::task::spawn_blocking(move || crate::secrets::env(&of, &env)).await;
+        let vars = tokio::task::spawn_blocking(move || -> Result<Vec<(String, String)>, String> {
+            let settings = crate::settings::Settings::load(&home).0;
+            let mut all = crate::secrets::project_env(&home, &settings, None);
+            all.extend(crate::secrets::env(&of, &env)?);
+            Ok(all)
+        })
+        .await;
         launch.env.extend(
             vars.expect("the variables read")
                 .map_err(|why| Error::internal_error().data(why))?,
@@ -1051,7 +1057,14 @@ impl Server {
                 shell,
                 first,
                 size,
-            } => (self.terminals).open(id, (dir, shell), first, size, self.shared.send.clone()),
+            } => (self.terminals).open(
+                id,
+                (dir, shell),
+                first,
+                size,
+                self.shared.home.clone(),
+                self.shared.send.clone(),
+            ),
             Call::TermInput { id, bytes } => self.terminals.input(id, &bytes),
             Call::TermResize { id, size } => self.terminals.resize(id, size),
             Call::TermClose { id, force } => {

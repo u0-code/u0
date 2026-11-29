@@ -193,8 +193,16 @@ impl Desk {
             let remote_keychain_warn = !here && sr.source == SecretSource::Keychain;
             let val = match sr.source {
                 SecretSource::OnePassword => sr.reference.clone().unwrap_or_default(),
-                SecretSource::Keychain => format!("u0 / {}", crate::secrets::ref_account(&sr.name)),
-                SecretSource::Plain => String::new(),
+                SecretSource::Keychain | SecretSource::Plain => String::new(),
+            };
+            let placeholder: SharedString = match sr.source {
+                SecretSource::OnePassword => "op://Vault/Item/field".into(),
+                SecretSource::Keychain => sr
+                    .reference
+                    .clone()
+                    .unwrap_or_else(|| format!("u0 / {}", crate::secrets::ref_account(&sr.name)))
+                    .into(),
+                SecretSource::Plain => "••••••••".into(),
             };
             let (d_chg, d_src, d_rm) = (cx.entity(), cx.entity(), cx.entity());
             let (sr_c, sr_s, name_rm) = (sr.clone(), sr.clone(), sr.name.clone());
@@ -202,20 +210,32 @@ impl Desk {
             let mut field = SecretField::new(SharedString::from(format!("secret-field-{ix}")))
                 .level(LayerLevel::Two)
                 .value(val)
+                .placeholder(placeholder)
                 .source(to_ui_source(sr.source))
-                .sources([UiSecretSource::Keychain, UiSecretSource::OnePassword])
+                .sources(UiSecretSource::ALL)
                 .show_labels(crate::tr("Show value"), crate::tr("Hide value"));
             if !offline {
                 field = field
                     .on_change(move |text, _, cx| {
                         let mut updated = sr_c.clone();
-                        let raw = text.to_string();
+                        let raw = text.trim().to_owned();
+                        if raw.is_empty() {
+                            return;
+                        }
                         let value_opt = match updated.source {
                             SecretSource::OnePassword => {
+                                if Some(raw.as_str()) == updated.reference.as_deref() {
+                                    return;
+                                }
                                 updated.reference = Some(raw);
                                 None
                             }
-                            SecretSource::Keychain | SecretSource::Plain => Some(raw),
+                            SecretSource::Keychain | SecretSource::Plain => {
+                                if raw.chars().all(|c| c == '•') || raw.starts_with("u0 / ") {
+                                    return;
+                                }
+                                Some(raw)
+                            }
                         };
                         d_chg.update(cx, |this, _| {
                             this.call(

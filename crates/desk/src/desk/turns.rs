@@ -195,7 +195,7 @@ impl Desk {
                 let path = wt.path.clone();
                 s.into_worktree(wt, scripts);
                 let (host, agent, project) = (s.host, s.meta.agent.clone(), s.meta.project.clone());
-                let semantic = self.settings_on(host).of(&project).branch_kind;
+                let semantic = self.settings_on(host).of_at(&project).branch_kind;
                 // What the repository runs in each new worktree runs now;
                 // what it says to wait for, first.
                 if !self.run_worktree_scripts(key, &path, cx) {
@@ -420,10 +420,66 @@ impl Desk {
 
     pub(super) fn gitted(
         &mut self,
+        host: crate::hub::Host,
         key: u64,
         action: &crate::repo::GitAction,
         result: Result<String, String>,
     ) {
+        if let crate::repo::GitAction::RemoveWorktree(target_wt) = action {
+            if let Some(s) = self.sessions.at_mut(key) {
+                s.git.step = None;
+            }
+            if result.is_ok() {
+                let mut unkept = Vec::new();
+                let mut places = vec![super::Place::new(host, target_wt.path.clone())];
+                let broken_msg =
+                    crate::tr("Its worktree was removed. Start a new thread to go on.");
+                for s in &mut self.sessions.all {
+                    if s.host != host {
+                        continue;
+                    }
+                    let shares = s.key == key
+                        || s.meta.folder.starts_with(&target_wt.path)
+                        || s.meta
+                            .worktree
+                            .as_ref()
+                            .is_some_and(|w| w.path == target_wt.path);
+                    if !shares {
+                        continue;
+                    }
+                    s.git.step = None;
+                    places.push(super::Place::folder_of(s));
+                    if let Some(id) = s.meta.id.take() {
+                        unkept.push((s.meta.agent.clone(), id));
+                    }
+                    if let Some(wt) = s.meta.worktree.take() {
+                        s.branch = Some(wt.branch);
+                    }
+                    s.set_total(None);
+                    s.scripts.clear();
+                    s.state = State::Broken(broken_msg.clone().into());
+                }
+                for place in places {
+                    self.held.entry(place).or_default().missing = true;
+                }
+                self.save_index();
+                for (agent, id) in unkept {
+                    self.unkeep(host, agent, id, false);
+                }
+            }
+            match result {
+                Ok(text) => self.done(text, None),
+                Err(why) => {
+                    let what = crate::tr(&format!("Couldn't {}", action.doing()));
+                    self.trouble(what, Some(why), None);
+                }
+            }
+            if self.sessions.at(key).is_some() {
+                self.refresh_git(key);
+            }
+            return;
+        }
+
         let Some(s) = self.sessions.at_mut(key) else {
             return;
         };
@@ -464,45 +520,22 @@ impl Desk {
                 Ok(_),
             )
         );
-        let removed = matches!(action, crate::repo::GitAction::RemoveWorktree(_)) && result.is_ok();
         // With no turn of its own taken here, what it shows is what is
         // not committed: read again after a commit, and after another
         // branch is checked out once git has said which.
-        let host = s.host;
         if looks {
             let folder = s.meta.folder.clone();
             self.call(host, Call::Look { folder, key });
-        } else if !removed {
+        } else {
             self.refresh_diffs(key);
         }
         let Some(s) = self.sessions.at_mut(key) else {
             return;
         };
-        // Its worktree removed, it is not kept from now on.
-        let unkept =
-            (removed.then(|| s.meta.id.take()).flatten()).map(|id| (s.meta.agent.clone(), id));
-        let removed_place = removed.then(|| super::Place::folder_of(s));
-        if removed {
-            if let Some(wt) = s.meta.worktree.take() {
-                s.branch = Some(wt.branch);
-            }
-            s.set_total(None);
-            s.scripts.clear();
-            s.state = State::Broken(
-                crate::tr("Its worktree was removed. Start a new thread to go on.").into(),
-            );
-        }
         // A repository made here: its project is read again.
         if matches!(action, crate::repo::GitAction::Init) {
             let project = super::Place::project_of(s);
             self.held.remove(&project);
-        }
-        if let Some(place) = removed_place {
-            self.held.entry(place).or_default().missing = true;
-            self.save_index();
-        }
-        if let Some((agent, id)) = unkept {
-            self.unkeep(host, agent, id, false);
         }
         match result {
             Ok(text) if text.starts_with("https://") => {

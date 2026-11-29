@@ -430,7 +430,8 @@ impl Desk {
                 .sessions
                 .at(sess_key)
                 .map_or(self.settings.dev_server, |s| {
-                    self.settings.of(&s.meta.project).dev_server
+                    self.settings_in(Some(&crate::desk::Place::project_of(s)))
+                        .dev_server
                 });
             match mode {
                 DevServerOpen::Show => {

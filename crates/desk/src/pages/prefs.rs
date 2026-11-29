@@ -425,7 +425,7 @@ impl Desk {
                 .min_h(px(0.))
                 .flex()
                 .flex_col()
-                .child(self.usage_page(cx))
+                .child(self.usage_page(true, query, cx))
                 .into_any_element(),
             Tab::Telemetry => self.telemetry_tab(query, faces, cx),
             Tab::Labs => self.labs_tab(query, faces, cx),

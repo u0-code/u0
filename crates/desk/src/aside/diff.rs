@@ -462,6 +462,13 @@ fn styled_diff_code(line: &DiffLine, settings: &Settings) -> StyledText {
 
 /// Shared unified and side-by-side hunk renderer honoring `diff_theme_colors`,
 /// `blue_orange`, and `diff_wrap` across both the session Diff pane and PR `Code` tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DiffCommentMode {
+    Off,
+    AllLines,
+    AddedOnly,
+}
+
 #[allow(
     clippy::too_many_arguments,
     reason = "shared unified/split diff hunk renderer parameterized by layout, palette/wrap settings, comment trigger, and per-line annotations"
@@ -473,7 +480,7 @@ pub(crate) fn render_diff_hunks(
     settings: &Settings,
     split: bool,
     wide_pad: bool,
-    can_comment: bool,
+    comment_mode: DiffCommentMode,
     on_comment: impl Fn(u64, &mut gpui::Window, &mut gpui::App) + Clone + 'static,
     mut annotations_for: impl FnMut(usize, usize, u64) -> Vec<AnyElement>,
 ) -> Div {
@@ -501,8 +508,31 @@ pub(crate) fn render_diff_hunks(
                 .child(hunk.header.clone()),
         );
         if !split {
-            for (li, line) in hunk.lines.iter().enumerate() {
+            let mut line_annos: Vec<Vec<AnyElement>> =
+                (0..hunk.lines.len()).map(|_| Vec::new()).collect();
+            for pass_new_only in [true, false] {
+                for (li, line) in hunk.lines.iter().enumerate() {
+                    if pass_new_only && line.new.is_none() {
+                        continue;
+                    }
+                    let line_no = u64::from(line.new.or(line.old).unwrap_or(0));
+                    if line_no == 0 || seen_annos.contains(&line_no) {
+                        continue;
+                    }
+                    let annos = annotations_for(hi, li, line_no);
+                    if !annos.is_empty() {
+                        seen_annos.insert(line_no);
+                        line_annos[li] = annos;
+                    }
+                }
+            }
+            for (li, (line, annos)) in hunk.lines.iter().zip(line_annos).enumerate() {
                 let line_no = u64::from(line.new.or(line.old).unwrap_or(0));
+                let comment_ln = match comment_mode {
+                    DiffCommentMode::Off => 0,
+                    DiffCommentMode::AllLines => line_no,
+                    DiffCommentMode::AddedOnly => u64::from(line.new.unwrap_or(0)),
+                };
                 let (bg, ink, _) = diff_palette(settings, line.kind);
                 let num_ink = ink.unwrap_or_else(|| theme::role(ColorRole::TextHelper));
                 let mark_ink = ink.unwrap_or_else(|| theme::role(ColorRole::TextSecondary));
@@ -556,7 +586,7 @@ pub(crate) fn render_diff_hunks(
                                 .when(!wrap_code, gpui::Styled::whitespace_nowrap)
                                 .child(styled_diff_code(line, settings)),
                         )
-                        .when(can_comment && line_no > 0, |d| {
+                        .when(comment_ln > 0, |d| {
                             d.child(
                                 div()
                                     .id(add_id)
@@ -571,7 +601,7 @@ pub(crate) fn render_diff_hunks(
                                     .bg(theme::role(ColorRole::ButtonPrimary))
                                     .invisible()
                                     .group_hover(group, gpui::Styled::visible)
-                                    .on_click(move |_, window, cx| on_c(line_no, window, cx))
+                                    .on_click(move |_, window, cx| on_c(comment_ln, window, cx))
                                     .child(
                                         Icon::carbon(CarbonIcon::Add)
                                             .size_length(px(12.))
@@ -580,26 +610,22 @@ pub(crate) fn render_diff_hunks(
                             )
                         }),
                 );
-                if line_no > 0 && !seen_annos.contains(&line_no) {
-                    let annos = annotations_for(hi, li, line_no);
-                    if !annos.is_empty() {
-                        seen_annos.insert(line_no);
-                        out = out.child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(8.))
-                                .pt(px(8.))
-                                .pb(px(8.))
-                                .pr(px(16.))
-                                .pl(px(if wide_pad { 116. } else { 16. }))
-                                .bg(theme::role(ColorRole::Layer01))
-                                .border_t_1()
-                                .border_b_1()
-                                .border_color(theme::role(ColorRole::BorderSubtle01))
-                                .children(annos),
-                        );
-                    }
+                if !annos.is_empty() {
+                    out = out.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.))
+                            .pt(px(8.))
+                            .pb(px(8.))
+                            .pr(px(16.))
+                            .pl(px(if wide_pad { 116. } else { 16. }))
+                            .bg(theme::role(ColorRole::Layer01))
+                            .border_t_1()
+                            .border_b_1()
+                            .border_color(theme::role(ColorRole::BorderSubtle01))
+                            .children(annos),
+                    );
                 }
             }
             continue;
@@ -678,7 +704,12 @@ pub(crate) fn render_diff_hunks(
                             .when(!wrap_code, gpui::Styled::whitespace_nowrap)
                             .child(styled_diff_code(dl, settings)),
                     );
-                if can_comment && target_ln > 0 {
+                let cell_can_comment = match comment_mode {
+                    DiffCommentMode::Off => false,
+                    DiffCommentMode::AllLines => true,
+                    DiffCommentMode::AddedOnly => !is_left,
+                };
+                if cell_can_comment && target_ln > 0 {
                     cell = cell.child(
                         div()
                             .id(add_id)
@@ -1288,7 +1319,7 @@ impl Desk {
                             continue;
                         }
                         seen_annos.insert(line_no);
-                        let mut box_el = div().flex().flex_col();
+                        let mut box_el = div().flex().flex_col().gap(px(8.));
                         if let Some((_, said, at)) = saved {
                             box_el =
                                 box_el.child(self.comment_card(&path_buf, line_no, said, *at, cx));
@@ -1343,7 +1374,11 @@ impl Desk {
             &self.settings,
             false,
             true,
-            !guest,
+            if guest {
+                DiffCommentMode::Off
+            } else {
+                DiffCommentMode::AllLines
+            },
             move |ln, window, cx| {
                 let p = c_path.clone();
                 desk.update(cx, |d, cx| {
@@ -1352,24 +1387,23 @@ impl Desk {
             },
             |hi, li, ln| {
                 let line_no = usize::try_from(ln).unwrap_or(0);
+                let mut annos = Vec::new();
+                if let Some((_, said, at)) = file_comments.iter().find(|(n, _, _)| *n == line_no) {
+                    annos.push(
+                        self.comment_card(path_buf, line_no, said, *at, cx)
+                            .into_any_element(),
+                    );
+                }
                 if self.review.commenting.as_ref() == Some(&(path_buf.to_path_buf(), line_no)) {
-                    vec![
+                    annos.push(
                         self.draft_comment_box(
                             SharedString::from(format!("uni-draft-{fix}-{hi}-{li}")),
                             cx,
                         )
                         .into_any_element(),
-                    ]
-                } else if let Some((_, said, at)) =
-                    file_comments.iter().find(|(n, _, _)| *n == line_no)
-                {
-                    vec![
-                        self.comment_card(path_buf, line_no, said, *at, cx)
-                            .into_any_element(),
-                    ]
-                } else {
-                    Vec::new()
+                    );
                 }
+                annos
             },
         )
     }
@@ -1434,7 +1468,11 @@ impl Desk {
                 &self.settings,
                 true,
                 whole,
-                !guest,
+                if guest {
+                    DiffCommentMode::Off
+                } else {
+                    DiffCommentMode::AllLines
+                },
                 move |ln, window, cx| {
                     let p = c_path.clone();
                     d_comment.update(cx, |d, cx| {
@@ -1443,24 +1481,25 @@ impl Desk {
                 },
                 |hi, ri, ln| {
                     let line_no = usize::try_from(ln).unwrap_or(0);
+                    let mut annos = Vec::new();
+                    if let Some((_, said, at)) =
+                        file_comments.iter().find(|(n, _, _)| *n == line_no)
+                    {
+                        annos.push(
+                            self.comment_card(&path_buf, line_no, said, *at, cx)
+                                .into_any_element(),
+                        );
+                    }
                     if self.review.commenting.as_ref() == Some(&(path_buf.clone(), line_no)) {
-                        vec![
+                        annos.push(
                             self.draft_comment_box(
                                 SharedString::from(format!("split-draft-{fix}-{hi}-{ri}")),
                                 cx,
                             )
                             .into_any_element(),
-                        ]
-                    } else if let Some((_, said, at)) =
-                        file_comments.iter().find(|(n, _, _)| *n == line_no)
-                    {
-                        vec![
-                            self.comment_card(&path_buf, line_no, said, *at, cx)
-                                .into_any_element(),
-                        ]
-                    } else {
-                        Vec::new()
+                        );
                     }
+                    annos
                 },
             );
             list = list.child(file_box);
@@ -1544,8 +1583,7 @@ impl Desk {
             && has_repo
             && !origin
             && gh
-            && !(self.settings_on(s.host).prefs.get(&place.folder))
-                .is_some_and(|p| p.closed.publish)
+            && !(self.settings_on(s.host).prefs_at(&place.folder)).is_some_and(|p| p.closed.publish)
         {
             let project = s.meta.project.file_name().map_or_else(
                 || Desk::shown(&s.meta.project),

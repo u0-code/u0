@@ -36,7 +36,7 @@ impl Desk {
                     return;
                 };
                 let p = super::Place::new(host, dir.clone());
-                if !self.settings_on(p.host).of(&p.folder).review_guides {
+                if !self.settings_on(p.host).of_at(&p.folder).review_guides {
                     self.abort_writer(p.host, key, ask, None);
                     return;
                 }
@@ -301,7 +301,7 @@ impl Desk {
                 let Some(wt) = s.meta.worktree.as_ref() else {
                     return;
                 };
-                let own = self.settings_on(s.host).of(&s.meta.folder);
+                let own = self.settings_on(s.host).of_at(&s.meta.project);
                 let prefix = self.branch_prefix(s);
                 let (kind, branch_slug) = if semantic {
                     text.split_once('/')

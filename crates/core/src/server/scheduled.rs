@@ -212,7 +212,7 @@ impl Shared {
                     .iter()
                     .map(|dir| {
                         let pull =
-                            settings.auto_pull || settings.prefs.get(dir).is_some_and(|p| p.pull);
+                            settings.auto_pull || settings.prefs_of(dir).is_some_and(|p| p.pull);
                         (dir.clone(), pull)
                     })
                     .collect();
@@ -248,46 +248,83 @@ impl Shared {
         use crate::settings::WorktreeCleanup;
         let settings = crate::settings::Settings::load(&self.home).0;
         let now = std::time::SystemTime::now();
-        let candidates: Vec<(git::Worktree, WorktreeCleanup, bool)> =
-            match &*self.index.lock().expect("index") {
-                Ok(index) => (index.sessions.iter())
-                    .filter_map(|m| {
-                        let own = settings.of(&m.project);
-                        if own.worktree_cleanup == WorktreeCleanup::Never {
-                            return None;
-                        }
-                        let wt = m.worktree.clone()?;
-                        if !wt.path.exists() {
-                            return None;
-                        }
-                        match own.worktree_cleanup {
-                            WorktreeCleanup::WhenArchived => {
-                                if !m.flags.archived {
-                                    return None;
-                                }
-                                let days = own.tidy_after.unwrap_or(0);
-                                let left = now.duration_since(m.updated).unwrap_or_default();
-                                (left.as_secs() >= u64::from(days) * 86_400).then_some((
-                                    wt,
-                                    WorktreeCleanup::WhenArchived,
-                                    own.keep_dirty_worktrees,
-                                ))
-                            }
-                            WorktreeCleanup::WhenMerged => {
-                                let days = own.tidy_after.unwrap_or(0);
-                                let left = now.duration_since(m.updated).unwrap_or_default();
-                                (left.as_secs() >= u64::from(days) * 86_400).then_some((
-                                    wt,
-                                    WorktreeCleanup::WhenMerged,
-                                    own.keep_dirty_worktrees,
-                                ))
-                            }
-                            WorktreeCleanup::Never => None,
-                        }
+        let active_run_wts: std::collections::HashSet<std::path::PathBuf> =
+            match &*self.runs.lock().expect("runs") {
+                Ok(runs) => runs
+                    .runs
+                    .iter()
+                    .filter(|r| !r.over())
+                    .flat_map(|r| {
+                        r.worktree.iter().flat_map(|w| {
+                            std::iter::once(w.path.clone())
+                                .chain(w.repos.iter().map(|s| s.path.clone()))
+                        })
                     })
                     .collect(),
-                Err(_) => return,
+                Err(_) => std::collections::HashSet::new(),
             };
+        let mut seen_paths = std::collections::HashSet::new();
+        let candidates: Vec<(git::Worktree, WorktreeCleanup, bool)> = match &*self
+            .index
+            .lock()
+            .expect("index")
+        {
+            Ok(index) => (index.sessions.iter())
+                .filter_map(|m| {
+                    let own = settings.of(&m.project);
+                    if own.worktree_cleanup == WorktreeCleanup::Never {
+                        return None;
+                    }
+                    let wt = m.worktree.clone()?;
+                    if !wt.path.exists()
+                        || active_run_wts.contains(&wt.path)
+                        || wt.repos.iter().any(|s| active_run_wts.contains(&s.path))
+                    {
+                        return None;
+                    }
+                    let shares_wt = |other: &crate::store::Meta| {
+                        other.folder.starts_with(&wt.path)
+                            || other.worktree.as_ref().is_some_and(|w| w.path == wt.path)
+                    };
+                    let latest = index
+                        .sessions
+                        .iter()
+                        .filter(|other| shares_wt(other))
+                        .map(|other| other.updated)
+                        .max()
+                        .unwrap_or(m.updated);
+                    match own.worktree_cleanup {
+                        WorktreeCleanup::WhenArchived => {
+                            if index
+                                .sessions
+                                .iter()
+                                .any(|other| !other.flags.archived && shares_wt(other))
+                            {
+                                return None;
+                            }
+                            let days = own.tidy_after.unwrap_or(0);
+                            let left = now.duration_since(latest).unwrap_or_default();
+                            (left.as_secs() >= u64::from(days) * 86_400
+                                && seen_paths.insert(wt.path.clone()))
+                            .then_some((
+                                wt,
+                                WorktreeCleanup::WhenArchived,
+                                own.keep_dirty_worktrees,
+                            ))
+                        }
+                        WorktreeCleanup::WhenMerged => {
+                            let days = own.tidy_after.unwrap_or(0);
+                            let left = now.duration_since(latest).unwrap_or_default();
+                            (left.as_secs() >= u64::from(days) * 86_400
+                                && seen_paths.insert(wt.path.clone()))
+                            .then_some((wt, WorktreeCleanup::WhenMerged, own.keep_dirty_worktrees))
+                        }
+                        WorktreeCleanup::Never => None,
+                    }
+                })
+                .collect(),
+            Err(_) => return,
+        };
         if candidates.is_empty() {
             return;
         }
@@ -421,8 +458,19 @@ impl Shared {
                 .filter(|t| !t.paused)
                 .filter(|t| match &t.schedule {
                     tasks::Schedule::On { moment: on, here } => {
-                        *on == moment
-                            && (!here || meta.as_ref().is_some_and(|m| m.project == t.project))
+                        if *on != moment {
+                            return false;
+                        }
+                        if !*here {
+                            return true;
+                        }
+                        let task_project = t
+                            .workflow
+                            .as_deref()
+                            .and_then(|wf| crate::workflows::find(&self.home, wf).ok())
+                            .and_then(|w| w.project)
+                            .unwrap_or_else(|| t.project.clone());
+                        meta.as_ref().is_some_and(|m| m.project == task_project)
                     }
                     _ => false,
                 })

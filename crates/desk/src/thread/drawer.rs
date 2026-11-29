@@ -547,7 +547,10 @@ impl Desk {
         let writable = self.session().filter(|s| !self.session_shut(s));
         let agent = writable.map(|s| s.meta.agent.clone());
         let name = agent.as_deref().map(|a| self.name_of(a));
-        let is_repo = writable.is_some_and(|s| s.repo);
+        let is_repo = writable.is_some_and(|s| {
+            !s.meta.folder.as_os_str().is_empty()
+                && !self.is_scratch(&crate::desk::Place::project_of(s))
+        });
         let script_names: Vec<String> = self
             .session()
             .map(|s| s.scripts.iter().map(|x| x.name.clone()).collect())

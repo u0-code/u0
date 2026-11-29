@@ -461,10 +461,18 @@ mod tests {
         let send: Arc<dyn Fn(crate::proto::Event) + Send + Sync> = Arc::new(move |e| {
             let _ = tx.send(e);
         });
+        let home = tempfile::tempdir().unwrap();
         let shells = u0_core::terminals::Terminals::default();
         let at = (std::env::temp_dir(), None);
         let first = Some("echo u0-$((40+2))".to_owned());
-        shells.open(1, at.clone(), first.clone(), (6, 40), send.clone());
+        shells.open(
+            1,
+            at.clone(),
+            first.clone(),
+            (6, 40),
+            home.path().to_path_buf(),
+            send.clone(),
+        );
         let mut t = Terminal::new(1, 1, (6, 40));
         assert!(until(&mut t, &rx, "u0-42"), "{}", t.text());
         assert_eq!(t.title, "echo u0-$((40+2))");
@@ -492,7 +500,7 @@ mod tests {
         assert!(t.resize(10, 50).is_none(), "it is that size already");
         assert_eq!(t.rows().0.len(), 10);
         // Opened again (a desk come back), it shows what it printed.
-        shells.open(1, at, first, (6, 40), send);
+        shells.open(1, at, first, (6, 40), home.path().to_path_buf(), send);
         let mut again = Terminal::new(1, 1, (6, 40));
         assert!(until(&mut again, &rx, "u0-42"), "{}", again.text());
         assert!(!shells.close(1, false), "the shell waits again: it closes");

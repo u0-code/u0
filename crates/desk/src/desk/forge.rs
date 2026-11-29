@@ -941,7 +941,9 @@ impl Desk {
     /// session works in a repository: true when it does.
     pub fn show_pr(&mut self, n: u64, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let open_here = self.session().map_or(self.settings.open_prs_here, |s| {
-            self.settings_on(s.host).of(&s.meta.project).open_prs_here
+            self.settings_on(s.host)
+                .of_at(&s.meta.project)
+                .open_prs_here
         });
         if !open_here {
             let pr_url = self
@@ -1014,17 +1016,24 @@ impl Desk {
         }
         if let Answer::Acted(n, result) = answer {
             let what = self.forge.doing.take().unwrap_or_default();
+            let was_reviewing = std::mem::take(&mut self.forge.pr.reviewing);
             match result {
-                Ok(said) => self.done(
-                    match said.lines().last() {
-                        Some(l) => crate::tr_with(
-                            "%{what}: done — %{said}",
-                            &[("what", &what), ("said", &l)],
-                        ),
-                        None => crate::tr_with("%{what}: done", &[("what", &what)]),
-                    },
-                    None,
-                ),
+                Ok(said) => {
+                    if was_reviewing {
+                        self.forge.pr.lines.clear();
+                        self.forge.pr.line_times.clear();
+                    }
+                    self.done(
+                        match said.lines().last() {
+                            Some(l) => crate::tr_with(
+                                "%{what}: done — %{said}",
+                                &[("what", &what), ("said", &l)],
+                            ),
+                            None => crate::tr_with("%{what}: done", &[("what", &what)]),
+                        },
+                        None,
+                    );
+                }
                 Err(e) => self.trouble(
                     crate::tr_with("%{what} didn't go through", &[("what", &what)]),
                     Some(e),

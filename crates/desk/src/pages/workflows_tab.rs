@@ -725,24 +725,29 @@ impl Desk {
                     .to_owned();
                 let kind_note = step_kind_note(step_def);
                 let desk_open = cx.entity();
+                let is_stopped_step =
+                    s_ix + 1 == run.done.len() && matches!(run.state, State::Stopped(_));
+                let stopped_note = match &run.state {
+                    State::Stopped(why) if is_stopped_step => Some(why.clone()),
+                    _ => None,
+                };
+                let (glyph_icon, glyph_color) = if is_stopped_step {
+                    (CarbonIcon::StopFilled, ColorRole::IconSecondary)
+                } else if non_zero.is_some() {
+                    (CarbonIcon::WarningFilled, ColorRole::SupportWarning)
+                } else {
+                    (CarbonIcon::CheckmarkFilled, ColorRole::SupportSuccess)
+                };
                 steps_box = steps_box.child(
                     div()
                         .flex()
                         .items_start()
                         .gap(px(8.))
                         .child(
-                            CarbonGlyph::carbon(if non_zero.is_some() {
-                                CarbonIcon::WarningFilled
-                            } else {
-                                CarbonIcon::CheckmarkFilled
-                            })
-                            .size_length(px(16.))
-                            .color(theme::role(if non_zero.is_some() {
-                                ColorRole::SupportWarning
-                            } else {
-                                ColorRole::SupportSuccess
-                            }))
-                            .flex_none(),
+                            CarbonGlyph::carbon(glyph_icon)
+                                .size_length(px(16.))
+                                .color(theme::role(glyph_color))
+                                .flex_none(),
                         )
                         .child(
                             div()
@@ -797,13 +802,20 @@ impl Desk {
                                             )
                                         }),
                                 )
-                                .when(!summary.is_empty(), |d| d.child(ui::fine(faces, summary))),
+                                .when(!summary.is_empty(), |d| d.child(ui::fine(faces, summary)))
+                                .when_some(stopped_note, |d, why| {
+                                    d.child(
+                                        ui::fine(faces, why)
+                                            .text_color(theme::role(ColorRole::TextSecondary)),
+                                    )
+                                }),
                         ),
                 );
             }
 
             let cur_ix = run.done.len();
-            let mut show_unreached_from: Option<usize> = None;
+            let mut show_unreached_from: Option<usize> =
+                matches!(run.state, State::Stopped(_)).then_some(cur_ix);
             if run.state == State::Asking
                 && let Some(
                     step_def @ Step::Ask {
@@ -888,6 +900,7 @@ impl Desk {
                         ),
                 );
             } else if let State::Paused(why) = &run.state {
+                show_unreached_from = Some(cur_ix + 1);
                 let d_res = cx.entity();
                 let failed_step = flow.and_then(|f| f.steps.get(cur_ix));
                 let failed_name =

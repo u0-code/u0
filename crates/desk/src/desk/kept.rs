@@ -95,6 +95,9 @@ impl Desk {
         s.host = o.host;
         s.meta.project.clone_from(&o.meta.project);
         s.meta.worktree.clone_from(&o.meta.worktree);
+        s.meta.git_repo.clone_from(&o.meta.git_repo);
+        s.git.repo.clone_from(&o.git.repo);
+        s.git.repos.clone_from(&o.git.repos);
         (s.branch, s.repo) = (o.branch.clone(), o.repo);
         s.scripts.clone_from(&o.scripts);
         if let Some(slot) = self.slot(s.host, &s.meta.agent) {
@@ -390,13 +393,29 @@ impl Desk {
 
     fn kept_on(&self, host: crate::hub::Host) -> crate::tidy::Kept {
         let there = || self.sessions.all.iter().filter(move |s| s.host == host);
+        let mut worktrees: Vec<std::path::PathBuf> = there()
+            .filter_map(|s| s.meta.worktree.as_ref().map(|w| w.path.clone()))
+            .collect();
+        if host == self.flows_host() {
+            worktrees.extend(
+                self.flows
+                    .runs
+                    .iter()
+                    .flatten()
+                    .filter(|r| !r.over())
+                    .flat_map(|r| {
+                        r.worktree.iter().flat_map(|w| {
+                            std::iter::once(w.path.clone())
+                                .chain(w.repos.iter().map(|s| s.path.clone()))
+                        })
+                    }),
+            );
+        }
         crate::tidy::Kept {
             records: there()
                 .filter_map(|s| Some((s.meta.agent.clone(), s.meta.id.as_ref()?.0.to_string())))
                 .collect(),
-            worktrees: there()
-                .filter_map(|s| s.meta.worktree.as_ref().map(|w| w.path.clone()))
-                .collect(),
+            worktrees,
             under: self.worktree_folders(host),
             projects: self.settings_on(host).folders.clone(),
             uids: there()

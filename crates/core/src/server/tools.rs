@@ -590,7 +590,7 @@ impl Tools {
             let agent = ask
                 .agent
                 .clone()
-                .or_else(|| settings.prefs.get(&project).and_then(|p| p.agent.clone()))
+                .or_else(|| settings.prefs_of(&project).and_then(|p| p.agent.clone()))
                 .or_else(|| settings.default_agent.clone())
                 .or_else(|| settings.enabled.first().cloned())
                 .ok_or("Name the agent")?;
