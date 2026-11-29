@@ -53,9 +53,9 @@ fn run_state_label(state: &State) -> SharedString {
 }
 
 impl Desk {
-    /// Any scheduled/webhook task on `self.pages.on` that starts `workflow`.
+    /// Any scheduled/webhook task on the active workflows host that starts `workflow`.
     fn workflow_task(&self, workflow: &str) -> Option<&Task> {
-        self.tasks_on(self.pages.on)?
+        self.tasks_on(self.flows_host())?
             .as_ref()
             .ok()?
             .iter()
@@ -69,13 +69,14 @@ impl Desk {
         right: Div,
         _cx: &mut Context<Self>,
     ) -> (Div, Div) {
+        let host = self.flows_host();
         let count = self.flows.list.iter().filter(|r| r.is_ok()).count();
         let asking = self.flows.runs.as_ref().ok().map_or(0, |rs| {
             rs.iter()
                 .filter(|r| matches!(r.state, State::Asking))
                 .count()
         });
-        let next_at = (self.tasks_on(self.pages.on).and_then(|r| r.as_ref().ok())).and_then(|ts| {
+        let next_at = (self.tasks_on(host).and_then(|r| r.as_ref().ok())).and_then(|ts| {
             ts.iter()
                 .filter(|t| !t.paused && t.workflow.is_some())
                 .filter_map(|t| t.next)
@@ -98,8 +99,8 @@ impl Desk {
         } else {
             crate::tr_with("%{n} workflows", &[("n", &count)])
         };
-        let folder = crate::workflows::folder(self.home_on(self.pages.on));
-        let here = self.pages.on == crate::hub::Host::HERE;
+        let folder = crate::workflows::folder(self.home_on(host));
+        let here = host == crate::hub::Host::HERE;
         let line = div()
             .type_style(TypeStyle::BodyCompact01)
             .text_color(theme::role(ColorRole::TextSecondary))
@@ -127,8 +128,9 @@ impl Desk {
     /// What does not read: runs.json, said in a banner, and the workflow
     /// files, each with why and, on this Mac, Open; none, nothing.
     fn unreadable_flows(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let folder = crate::workflows::folder(self.home_on(self.pages.on));
-        let here = self.pages.on == crate::hub::Host::HERE;
+        let host = self.flows_host();
+        let folder = crate::workflows::folder(self.home_on(host));
+        let here = host == crate::hub::Host::HERE;
         let rows: Vec<Div> = self
             .flows
             .list
@@ -243,13 +245,16 @@ impl Desk {
                     )),
             );
 
+        let host = self.flows_host();
+        let offline = self.flows_offline();
+        let can_start = self.settings_on(host).workflows_enabled && !offline;
         if valid.is_empty() {
             use u0ui::components::empty::{
                 Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle,
             };
-            let path = crate::workflows::folder(self.home_on(self.pages.on));
+            let path = crate::workflows::folder(self.home_on(host));
             let folder = Desk::shown(&path);
-            let here = self.pages.on == crate::hub::Host::HERE;
+            let here = host == crate::hub::Host::HERE;
             return div()
                 .id("workflows-workspace")
                 .flex_1()
@@ -330,7 +335,7 @@ impl Desk {
         for f in &valid {
             let proj = f.project.as_ref().map_or_else(
                 || crate::tr("All projects").to_string(),
-                |p| self.project_name(&Place::new(self.pages.on, p.clone())),
+                |p| self.project_name(&Place::new(host, p.clone())),
             );
             let sub = steps_line(f.steps.len(), &proj);
             tabs = tabs.trigger(TabsTrigger::new(
@@ -344,16 +349,12 @@ impl Desk {
         let task = self.workflow_task(&chosen.name).cloned();
         let proj_name = chosen.project.as_ref().map_or_else(
             || crate::tr("All projects").to_string(),
-            |p| self.project_name(&Place::new(self.pages.on, p.clone())),
+            |p| self.project_name(&Place::new(host, p.clone())),
         );
         let agent_name = chosen
             .agent
             .as_deref()
-            .or_else(|| {
-                self.slots_on(self.pages.on)
-                    .next()
-                    .map(|s| s.entry.id.as_str())
-            })
+            .or_else(|| self.slots_on(host).next().map(|s| s.entry.id.as_str()))
             .map(|id| self.name_of(id));
         let trigger_desc = match &task {
             Some(t) => match &t.schedule {
@@ -408,7 +409,6 @@ impl Desk {
             .child(div().flex_1());
 
         if let Some(t) = task {
-            let host = self.pages.on;
             let desk_pause = cx.entity();
             let tip = if t.paused {
                 crate::tr("Resume trigger")
@@ -426,6 +426,7 @@ impl Desk {
                     .size(ButtonSize::Sm)
                     .icon_only(true)
                     .icon(icon)
+                    .disabled(offline)
                     .on_click(move |_, _, cx| {
                         let mut next = t.clone();
                         next.paused = !next.paused;
@@ -442,7 +443,8 @@ impl Desk {
                 div().w(px(200.)).child(
                     Input::new("wf-run-input", inp)
                         .size(FieldSize::Sm)
-                        .layer(LayerLevel::One),
+                        .layer(LayerLevel::One)
+                        .disabled(!can_start),
                 ),
             );
         }
@@ -451,6 +453,7 @@ impl Desk {
             Button::new("wf-run-now-btn", crate::tr("Start"))
                 .variant(ButtonVariant::Tertiary)
                 .size(ButtonSize::Sm)
+                .disabled(!can_start)
                 .on_click(move |_, window, cx| {
                     let n = flow_run_name.clone();
                     desk_run.update(cx, |this, cx| this.start_flow(n, window, cx));
@@ -664,6 +667,7 @@ impl Desk {
         now_secs: u64,
         cx: &mut Context<Self>,
     ) -> Div {
+        let offline = self.flows_offline();
         let total_steps = flow.steps.len().max(run.done.len());
         // Determine which step index failed or stopped.
         let last_done_failed = matches!(run.state, State::Paused(_))
@@ -1024,6 +1028,7 @@ impl Desk {
                                     crate::tr("Fix in a thread"),
                                 )
                                 .size(ButtonSize::Sm)
+                                .disabled(offline)
                                 .on_click(move |_, window, cx| {
                                     let r = run_clone.clone();
                                     let t = title_clone.clone();
@@ -1040,9 +1045,10 @@ impl Desk {
                                 )
                                 .variant(ButtonVariant::Tertiary)
                                 .size(ButtonSize::Sm)
+                                .disabled(offline)
                                 .on_click(move |_, _, cx| {
                                     desk_resume.update(cx, |this, _| {
-                                        this.call(this.pages.on, Call::ResumeFlow(rid));
+                                        this.call(this.flows_host(), Call::ResumeFlow(rid));
                                     });
                                 }),
                             )
@@ -1121,6 +1127,7 @@ impl Desk {
                                     ButtonVariant::Tertiary
                                 })
                                 .size(ButtonSize::Sm)
+                                .disabled(offline)
                                 .on_click(move |_, _, cx| {
                                     let chosen_ans = c.clone();
                                     desk_ans.update(cx, |this, _| {
@@ -1250,6 +1257,7 @@ impl Desk {
                             )
                             .variant(ButtonVariant::Ghost)
                             .size(ButtonSize::Sm)
+                            .disabled(offline)
                             .on_click(move |_, _, cx| {
                                 desk_cancel.update(cx, |this, _| this.cancel_flow(rid));
                             }),

@@ -323,6 +323,9 @@ fn format_bytes(bytes: u64) -> String {
 /// Parse `#RGB` or `#RRGGBB` into `gpui::Hsla` for CSV color swatches.
 fn parse_hex_color(s: &str) -> Option<gpui::Hsla> {
     let hex = s.trim().strip_prefix('#')?;
+    if !hex.is_ascii() {
+        return None;
+    }
     let val = match hex.len() {
         3 => {
             let r = u32::from_str_radix(&hex[0..1], 16).ok()?;
@@ -2521,5 +2524,15 @@ mod tests {
             }
             _ => panic!("expected Shown::Table to be preserved after saving CSV"),
         }
+    }
+
+    #[test]
+    fn parse_hex_color_rejects_multibyte_utf8_cells_without_panicking() {
+        assert!(parse_hex_color("#中").is_none());
+        assert!(parse_hex_color("#—").is_none());
+        assert!(parse_hex_color("#…").is_none());
+        assert!(parse_hex_color("#éa").is_none());
+        assert!(parse_hex_color("#f0a").is_some());
+        assert!(parse_hex_color("#ff00aa").is_some());
     }
 }

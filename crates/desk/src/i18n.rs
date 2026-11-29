@@ -140,4 +140,172 @@ mod tests {
             }
         }
     }
+
+    fn unescape_yaml_key(raw: &str) -> String {
+        let mut out = String::with_capacity(raw.len());
+        let bytes = raw.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                match bytes[i + 1] {
+                    b'n' => {
+                        out.push('\n');
+                        i += 2;
+                    }
+                    b't' => {
+                        out.push('\t');
+                        i += 2;
+                    }
+                    b'"' => {
+                        out.push('"');
+                        i += 2;
+                    }
+                    b'\\' => {
+                        out.push('\\');
+                        i += 2;
+                    }
+                    b'u' if i + 5 < bytes.len() => {
+                        if let Ok(hex) = std::str::from_utf8(&bytes[i + 2..i + 6])
+                            && let Ok(code) = u32::from_str_radix(hex, 16)
+                            && let Some(ch) = char::from_u32(code)
+                        {
+                            out.push(ch);
+                            i += 6;
+                            continue;
+                        }
+                        out.push(char::from(bytes[i + 1]));
+                        i += 2;
+                    }
+                    other => {
+                        out.push(char::from(other));
+                        i += 2;
+                    }
+                }
+            } else {
+                let ch = raw[i..].chars().next().unwrap_or('\0');
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+        }
+        out
+    }
+
+    fn unescape_rust_lit(raw: &str) -> String {
+        let mut out = String::with_capacity(raw.len());
+        let bytes = raw.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                match bytes[i + 1] {
+                    b'n' => {
+                        out.push('\n');
+                        i += 2;
+                    }
+                    b't' => {
+                        out.push('\t');
+                        i += 2;
+                    }
+                    b'"' => {
+                        out.push('"');
+                        i += 2;
+                    }
+                    b'\'' => {
+                        out.push('\'');
+                        i += 2;
+                    }
+                    b'\\' => {
+                        out.push('\\');
+                        i += 2;
+                    }
+                    b'u' if i + 3 < bytes.len() && bytes[i + 2] == b'{' => {
+                        if let Some(end) = raw[i + 3..].find('}')
+                            && let Ok(code) = u32::from_str_radix(&raw[i + 3..i + 3 + end], 16)
+                            && let Some(ch) = char::from_u32(code)
+                        {
+                            out.push(ch);
+                            i += 3 + end + 1;
+                            continue;
+                        }
+                        i += 2;
+                    }
+                    _ => i += 2,
+                }
+            } else {
+                let ch = raw[i..].chars().next().unwrap_or('\0');
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+        }
+        out
+    }
+
+    fn walk_rs(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                walk_rs(&p, out);
+            } else if p.extension().is_some_and(|e| e == "rs") {
+                out.push(p);
+            }
+        }
+    }
+
+    fn extract_first_string_arg(src: &str, needle: &str, out: &mut Vec<String>) {
+        let mut rest = src;
+        while let Some(pos) = rest.find(needle) {
+            let after = &rest[pos + needle.len()..];
+            let trimmed = after.trim_start();
+            if let Some(in_str) = trimmed.strip_prefix('"') {
+                let bytes = in_str.as_bytes();
+                let mut k = 0;
+                while k < bytes.len() {
+                    if bytes[k] == b'\\' {
+                        k += 2;
+                    } else if bytes[k] == b'"' {
+                        out.push(unescape_rust_lit(&in_str[..k]));
+                        break;
+                    } else {
+                        k += 1;
+                    }
+                }
+            }
+            rest = after;
+        }
+    }
+
+    #[test]
+    fn every_called_ui_string_is_present_in_app_yml() {
+        use std::collections::HashSet;
+        let keys: HashSet<String> = include_str!("../locales/app.yml")
+            .lines()
+            .filter_map(|line| line.strip_prefix('"')?.strip_suffix("\":"))
+            .map(unescape_yaml_key)
+            .collect();
+        let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        walk_rs(&src_dir, &mut files);
+        files.sort();
+        let mut missing = Vec::new();
+        for file in files {
+            let content = std::fs::read_to_string(&file).unwrap();
+            let prod = content.split("#[cfg(test)]").next().unwrap_or(&content);
+            let mut found = Vec::new();
+            for pat in ["crate::tr(", "crate::tr_with(", "SGroup::new("] {
+                extract_first_string_arg(prod, pat, &mut found);
+            }
+            for item in found {
+                if !item.is_empty() && !keys.contains(&item) {
+                    missing.push(format!("{}: {item:?}", file.display()));
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "missing entries in locales/app.yml:\n{}",
+            missing.join("\n")
+        );
+    }
 }

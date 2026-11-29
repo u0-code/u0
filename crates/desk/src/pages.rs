@@ -64,7 +64,6 @@ pub struct Pages {
     /// The settings sidebar's search field: what the page shown finds.
     pub settings_search: Entity<InputState>,
     pub agent_search: Entity<InputState>,
-    pub prefix: Entity<InputState>,
     /// The untracked files copied into a new worktree, as you write them.
     pub copy_untracked: Entity<InputState>,
     /// Your snooze presets as you write them, commas between.
@@ -291,22 +290,6 @@ impl Pages {
             cx.notify();
         })
         .detach();
-        let prefix = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("u0/")
-                .default_value(settings.branch_prefix.clone())
-        });
-        cx.subscribe(&prefix, |this, input, e: &InputEvent, cx| {
-            if let InputEvent::Change = e {
-                input
-                    .read(cx)
-                    .value()
-                    .trim()
-                    .clone_into(&mut this.edited_mut().branch_prefix);
-                this.save_edited();
-            }
-        })
-        .detach();
         let copy_untracked = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(".env")
@@ -428,7 +411,6 @@ impl Pages {
             tab: Tab::General,
             settings_search,
             agent_search,
-            prefix,
             copy_untracked,
             snoozes,
             keys_search,

@@ -852,7 +852,7 @@ impl Desk {
     /// session works in a repository: true when it does.
     pub fn show_pr(&mut self, n: u64, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let open_here = self.session().map_or(self.settings.open_prs_here, |s| {
-            self.settings.of(&s.meta.project).open_prs_here
+            self.settings_on(s.host).of(&s.meta.project).open_prs_here
         });
         if !open_here {
             let pr_url = self

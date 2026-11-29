@@ -40,12 +40,20 @@ impl Default for Flows {
 }
 
 impl Desk {
-    fn flows_host(&self) -> crate::hub::Host {
+    pub(crate) fn flows_host(&self) -> crate::hub::Host {
         if self.is_read_only_host(self.pages.on) {
             crate::hub::Host::HERE
         } else {
             self.pages.on
         }
+    }
+
+    pub(crate) fn flows_offline(&self) -> bool {
+        let host = self.flows_host();
+        host != crate::hub::Host::HERE
+            && self
+                .machine(host)
+                .is_some_and(|m| m.up != crate::hub::Up::On)
     }
 
     /// Ask for the workflows and their runs, and make the line a run's
@@ -133,10 +141,10 @@ impl Desk {
 
     /// Answer the question the run `run` waits on.
     pub(crate) fn answer_flow(&self, run: u64, choice: String) {
-        self.call(self.pages.on, Call::AnswerFlow { run, choice });
+        self.call(self.flows_host(), Call::AnswerFlow { run, choice });
     }
 
     pub(crate) fn cancel_flow(&self, run: u64) {
-        self.call(self.pages.on, Call::CancelFlow(run));
+        self.call(self.flows_host(), Call::CancelFlow(run));
     }
 }
