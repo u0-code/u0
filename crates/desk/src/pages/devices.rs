@@ -551,8 +551,19 @@ impl Desk {
         let Some(shared) = &self.pages.shared else {
             return Vec::new();
         };
+        let offline = self.edited_offline();
+        let tunnel_forbidden = self.pages.on == Host::HERE
+            && crate::policy::allows(crate::policy::Limit::Tunnel).is_err();
+        let policy_why = tunnel_forbidden.then(|| {
+            crate::tr_with(
+                "Off by %{org}'s policy.",
+                &[("org", &crate::policy::organization().unwrap_or_default())],
+            )
+            .to_string()
+        });
         let missing_cf = self.pages.on == Host::HERE && !self.on_path.contains(&"cloudflared");
         let tunnel_state = match &shared.tunnel {
+            _ if tunnel_forbidden && matches!(shared.tunnel, Tunnel::Off) => TunnelState::Error,
             Tunnel::Off if missing_cf => TunnelState::Missing,
             Tunnel::Off => TunnelState::Stopped,
             Tunnel::Starting => TunnelState::Starting,
@@ -561,7 +572,7 @@ impl Desk {
         };
         let err_why = match &shared.tunnel {
             Tunnel::Down(why) => Some(why.clone()),
-            _ => None,
+            _ => policy_why.clone(),
         };
         let texts = TunnelRowTexts {
             title: crate::tr("Tunnel"),
@@ -586,18 +597,29 @@ impl Desk {
         let (desk_start, desk_stop) = (cx.entity(), cx.entity());
         let mut tunnel_row = TunnelRow::new("tunnel-row")
             .state(tunnel_state)
-            .texts(texts)
-            .on_start(move |_, cx| desk_start.update(cx, |this, _| this.share(Share::Tunnel(true))))
-            .on_stop(move |_, cx| desk_stop.update(cx, |this, _| this.share(Share::Tunnel(false))));
+            .texts(texts);
+        if !offline && !tunnel_forbidden {
+            tunnel_row = tunnel_row.on_start(move |_, cx| {
+                desk_start.update(cx, |this, _| this.share(Share::Tunnel(true)));
+            });
+        }
+        if !offline {
+            tunnel_row = tunnel_row.on_stop(move |_, cx| {
+                desk_stop.update(cx, |this, _| this.share(Share::Tunnel(false)));
+            });
+        }
         if let Tunnel::Up(host) = &shared.tunnel {
             tunnel_row = tunnel_row.address(host.clone());
         }
         let tunnel = whole_row("tunnel-row", "tunnel cloudflared", tunnel_row);
 
         let named = shared.named.is_some();
-        let address = match &shared.named {
-            Some(host) => crate::tr_with("A named tunnel of yours, at %{host}.", &[("host", host)]),
-            None => crate::tr("A quick tunnel: a new address each start, so pair again."),
+        let address = match (&policy_why, &shared.named) {
+            (Some(why), _) => SharedString::from(why.clone()),
+            (None, Some(host)) => {
+                crate::tr_with("A named tunnel of yours, at %{host}.", &[("host", host)])
+            }
+            (None, None) => crate::tr("A quick tunnel: a new address each start, so pair again."),
         };
         let ssh_cmd = format!("ssh -N -L 4317:127.0.0.1:{} <this-mac>", shared.port);
         let ssh_row = SRow::new("ssh-forward-row", crate::tr("SSH port forwarding"))
@@ -612,12 +634,15 @@ impl Desk {
             .into_search_row();
 
         let (d_unname, d_name) = (cx.entity(), cx.entity());
+        let named_locked = offline || tunnel_forbidden;
         let named_row = SRow::new("tunnel-address-row", crate::tr("Named tunnel"))
             .description(address)
+            .disabled(named_locked && !named)
             .control(if named {
                 CarbonButton::new("unname", crate::tr("Use a quick tunnel"))
                     .variant(ButtonVariant::Ghost)
                     .size(ButtonSize::Sm)
+                    .disabled(offline)
                     .on_click(move |_, _, cx| {
                         d_unname.update(cx, |this, _| this.share(Share::Named(None)));
                     })
@@ -631,7 +656,8 @@ impl Desk {
                         div().w(px(140.)).child(
                             CarbonInput::new("devices-named-host", &self.pages.named_host)
                                 .size(FieldSize::Sm)
-                                .layer(LayerLevel::Two),
+                                .layer(LayerLevel::Two)
+                                .disabled(named_locked),
                         ),
                     )
                     .child(
@@ -639,13 +665,15 @@ impl Desk {
                             CarbonInput::new("devices-named-token", &self.pages.named_token)
                                 .password(true)
                                 .size(FieldSize::Sm)
-                                .layer(LayerLevel::Two),
+                                .layer(LayerLevel::Two)
+                                .disabled(named_locked),
                         ),
                     )
                     .child(
                         CarbonButton::new("name", crate::tr("Use"))
                             .variant(ButtonVariant::Tertiary)
                             .size(ButtonSize::Sm)
+                            .disabled(named_locked)
                             .on_click(move |_, _, cx| {
                                 d_name.update(cx, |this, cx| {
                                     let host =
@@ -689,59 +717,66 @@ impl Desk {
             Some(Ok(devices)) if devices.is_empty() => {
                 vec![SRow::new("devices-empty", crate::tr("No device is paired")).into_search_row()]
             }
-            Some(Ok(devices)) => (devices.iter())
-                .map(|d| {
-                    let print = short_fingerprint(&key::fingerprint(&d.key));
-                    if d.waiting {
-                        return whole_row(
-                            SharedString::from(format!("device-wait-{print}")),
-                            d.label.clone(),
-                            Self::waiting_device_row(d, &print, faces, cx),
-                        );
-                    }
-                    let here =
-                        (self.pages.shared.as_ref()).is_some_and(|s| s.linked.contains(&d.key));
-                    let when_seen = if here {
-                        crate::tr("Here").to_string()
-                    } else {
-                        ago(d.seen)
-                    };
-                    let meta = if d.until.is_some() {
-                        format!("{} · {when_seen}", standing(d))
-                    } else {
-                        when_seen
-                    };
-                    let away = d.key.clone();
-                    let desk_revoke = cx.entity();
-                    whole_row(
-                        SharedString::from(format!("device-{print}")),
-                        d.label.clone(),
-                        DeviceRow::new(
+            Some(Ok(devices)) => {
+                let offline = self.edited_offline();
+                (devices.iter())
+                    .map(|d| {
+                        let print = short_fingerprint(&key::fingerprint(&d.key));
+                        if d.waiting {
+                            return whole_row(
+                                SharedString::from(format!("device-wait-{print}")),
+                                d.label.clone(),
+                                Self::waiting_device_row(d, &print, offline, faces, cx),
+                            );
+                        }
+                        let here =
+                            (self.pages.shared.as_ref()).is_some_and(|s| s.linked.contains(&d.key));
+                        let when_seen = if here {
+                            crate::tr("Here").to_string()
+                        } else {
+                            ago(d.seen)
+                        };
+                        let meta = if d.until.is_some() {
+                            format!("{} · {when_seen}", standing(d))
+                        } else {
+                            when_seen
+                        };
+                        let away = d.key.clone();
+                        let desk_revoke = cx.entity();
+                        let mut row = DeviceRow::new(
                             SharedString::from(format!("device-{print}")),
                             d.label.clone(),
                         )
                         .kind(device_kind(&d.label))
-                        .fingerprint(print)
+                        .fingerprint(print.clone())
                         .last_seen(meta)
                         .can_control(d.scope == Scope::Full)
                         .texts(DeviceRowTexts {
                             this_device: crate::tr("This device"),
                             can_control: crate::tr("Can control"),
                             revoke: crate::tr("Revoke"),
-                        })
-                        .on_revoke(move |_, cx| {
-                            let k = away.clone();
-                            desk_revoke.update(cx, |this, _| this.share(Share::Revoke(k)));
-                        }),
-                    )
-                })
-                .collect(),
+                        });
+                        if !offline {
+                            row = row.on_revoke(move |_, cx| {
+                                let k = away.clone();
+                                desk_revoke.update(cx, |this, _| this.share(Share::Revoke(k)));
+                            });
+                        }
+                        whole_row(
+                            SharedString::from(format!("device-{print}")),
+                            d.label.clone(),
+                            row,
+                        )
+                    })
+                    .collect()
+            }
         }
     }
 
     fn waiting_device_row(
         dev: &crate::access::Device,
         short_fp: &str,
+        offline: bool,
         faces: &Faces,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -822,6 +857,7 @@ impl Desk {
                         )
                         .variant(ButtonVariant::Ghost)
                         .size(ButtonSize::Sm)
+                        .disabled(offline)
                         .on_click(move |_, _, cx| {
                             let k = k_deny.clone();
                             d_deny.update(cx, |this, _| this.share(Share::Revoke(k)));
@@ -834,6 +870,7 @@ impl Desk {
                         )
                         .variant(ButtonVariant::Primary)
                         .size(ButtonSize::Sm)
+                        .disabled(offline)
                         .on_click(move |_, _, cx| {
                             let k = k_app.clone();
                             d_app.update(cx, |this, _| this.share(Share::Approve(k)));

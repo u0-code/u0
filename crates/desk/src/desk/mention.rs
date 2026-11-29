@@ -106,6 +106,7 @@ pub struct Composer {
     pub note: Entity<InputState>,
     pub drafts: HashMap<u64, Draft>,
     pub pending_line: Option<String>,
+    pub pending_dictated: Option<String>,
 }
 
 /// What goes with a session's draft besides its text, kept with that
@@ -266,6 +267,7 @@ impl Composer {
             note,
             drafts: HashMap::new(),
             pending_line: None,
+            pending_dictated: None,
         }
     }
 }
@@ -929,17 +931,17 @@ impl Desk {
             return;
         }
         self.panes.whole = false;
+        let active = self.session().cloned().or_else(|| self.unbegun());
         let refused = matches!(attached, Attached::Image { .. })
-            && self
-                .session()
+            && active
+                .as_ref()
                 .and_then(|s| self.slot(s.host, &s.meta.agent))
                 .and_then(crate::hub::Slot::caps)
                 .is_some_and(|known| !known.prompt_capabilities.image);
         let twice = matches!(&attached, Attached::File { path: p, .. }
             if self.composer.draft.attached.iter().any(|a| matches!(a, Attached::File { path: q, .. } if q == p)));
         if refused {
-            let name = self
-                .session()
+            let name = active
                 .map(|s| self.name_of(&s.meta.agent))
                 .unwrap_or_default();
             self.trouble(

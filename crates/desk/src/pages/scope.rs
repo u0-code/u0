@@ -210,6 +210,9 @@ impl Desk {
         let row = row
             .project_override(held, over_by, inherited, move |_, cx| {
                 desk_reset.update(cx, |this, cx| {
+                    if this.edited_locked(&[id, "prefs"]) {
+                        return;
+                    }
                     if let Some(p) = this.pages.scope.clone() {
                         this.edited_mut().hold(&p, |s| set(s, everywhere));
                         this.save_edited();
@@ -220,6 +223,9 @@ impl Desk {
             })
             .modified(scope.is_none() && now != default_val, move |_, cx| {
                 desk_mod.update(cx, |this, cx| {
+                    if this.edited_locked(&[id]) {
+                        return;
+                    }
                     set(this.edited_mut(), default_val);
                     this.save_edited();
                     this.settings_took(cx);
@@ -273,6 +279,9 @@ impl Desk {
             crate::tr(if everywhere { "On" } else { "Off" }),
             move |_, cx| {
                 d_over.update(cx, |this, cx| {
+                    if this.edited_locked(&[id, "prefs"]) {
+                        return;
+                    }
                     if let Some(p) = this.pages.scope.clone() {
                         this.edited_mut().hold(&p, |s| set(s, everywhere));
                         this.save_edited();
@@ -284,6 +293,9 @@ impl Desk {
         )
         .modified(scope.is_none() && now != default_val, move |_, cx| {
             d_mod.update(cx, |this, cx| {
+                if this.edited_locked(&[id]) {
+                    return;
+                }
                 set(this.edited_mut(), default_val);
                 this.save_edited();
                 this.settings_took(cx);

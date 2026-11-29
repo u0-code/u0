@@ -309,7 +309,7 @@ impl Desk {
 
     /// `text` typed in the composer where its cursor is, a space before it
     /// where it follows a word.
-    fn put_dictated(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn put_dictated(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         if text.is_empty() {
             return;
         }

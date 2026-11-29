@@ -781,7 +781,12 @@ impl Desk {
             let Some(s) = self.sessions.at(key) else {
                 continue;
             };
-            let (scripts, worktree) = (s.scripts.clone(), s.meta.worktree.clone());
+            let (scripts, worktree) = (
+                s.scripts.clone(),
+                (!self.worktree_removed(s))
+                    .then(|| s.meta.worktree.clone())
+                    .flatten(),
+            );
             let stopped: Vec<u64> = self
                 .drawer
                 .terminals

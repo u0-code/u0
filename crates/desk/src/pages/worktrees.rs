@@ -223,6 +223,9 @@ impl Desk {
             move |window, cx| {
                 let g = global_val.clone();
                 desk_over.update(cx, |this, cx| {
+                    if this.edited_locked(&[id, "prefs"]) {
+                        return;
+                    }
                     if let Some(p) = this.pages.scope.clone() {
                         let val = g.clone();
                         this.edited_mut().hold(&p, |s| val.clone_into(of(s)));
@@ -241,6 +244,9 @@ impl Desk {
             move |window, cx| {
                 let default = default.clone();
                 desk_mod.update(cx, |this, cx| {
+                    if this.edited_locked(&[id]) {
+                        return;
+                    }
                     default.clone_into(of(this.edited_mut()));
                     field(&this.pages)
                         .clone()

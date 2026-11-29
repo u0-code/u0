@@ -602,7 +602,14 @@ impl Desk {
                 if open && has_repo {
                     let place = fetch_place.clone();
                     d_fetch.update(cx, |d, cx| {
-                        if d.forge.folder.as_ref() != Some(&place) || d.forge.rows.list.is_none() {
+                        let changed = d.forge.folder.as_ref() != Some(&place);
+                        if changed || d.forge.rows.list.is_none() {
+                            if changed {
+                                d.forge.chosen = None;
+                                d.forge.chosen_in = None;
+                                d.forge.detail = None;
+                                d.pr_changed();
+                            }
                             d.forge.folder = Some(place);
                             d.forge.every = None;
                             d.list_forge(cx);

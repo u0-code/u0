@@ -441,19 +441,22 @@ impl Desk {
     /// Archive the session `key`: hidden and read only until restored;
     /// asking first if you said to.
     pub fn archive(&mut self, key: u64, cx: &mut Context<Self>) {
-        if self
-            .sessions
-            .at(key)
-            .is_some_and(|s| self.is_read_only_host(s.host))
-        {
+        self.archive_many(vec![key], cx);
+    }
+
+    /// Archive `keys` together, asking first when `settings.confirm.archive` is on.
+    pub fn archive_many(&mut self, mut keys: Vec<u64>, cx: &mut Context<Self>) {
+        keys.retain(|&k| {
+            self.sessions.at(k).is_some_and(|s| {
+                !self.is_read_only_host(s.host)
+                    && !s.meta.flags.archived
+                    && !matches!(s.state, State::Working | State::Opening)
+            })
+        });
+        if keys.is_empty() {
             return;
         }
-        self.ask_first(
-            self.settings.confirm.archive,
-            Undone::Archive,
-            vec![key],
-            cx,
-        );
+        self.ask_first(self.settings.confirm.archive, Undone::Archive, keys, cx);
     }
 
     pub fn restore(&mut self, key: u64, cx: &mut Context<Self>) {

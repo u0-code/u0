@@ -101,6 +101,7 @@ pub struct Forge {
     pub listed_at: Option<SystemTime>,
     pub sort: Sort,
     pub chosen: Option<u64>,
+    pub chosen_in: Option<super::Place>,
     pub detail: Option<Result<Box<Detail>, String>>,
     pub tab: Tab,
     /// The patch of the one read, held until it is read: what you viewed
@@ -294,6 +295,7 @@ impl Forge {
             listed_at: None,
             sort: Sort::Updated,
             chosen: None,
+            chosen_in: None,
             detail: None,
             tab: Tab::Summary,
             patch: None,
@@ -351,10 +353,14 @@ impl Desk {
             self.forge.author = None;
             self.forge.label = None;
             self.forge.chosen = None;
+            self.forge.chosen_in = None;
             self.forge.detail = None;
             self.forge.issue_prs = None;
+            self.pr_changed();
             self.show_team(window, cx);
             self.list_forge(cx);
+        } else if self.forge.chosen.is_some() && self.forge.chosen_in != self.forge.folder {
+            self.close_forge_item(cx);
         }
         self.open_page(Page::Forge(kind), window, cx);
     }
@@ -363,10 +369,12 @@ impl Desk {
     pub(crate) fn close_forge_item(&mut self, cx: &mut Context<Self>) {
         let f = &mut self.forge;
         f.chosen = None;
+        f.chosen_in = None;
         f.detail = None;
         f.creating = false;
         f.editing = false;
         f.issue_prs = None;
+        self.pr_changed();
         cx.notify();
     }
 
@@ -460,7 +468,9 @@ impl Desk {
         self.forge.every = all.then(Vec::new);
         self.forge.folder = folder;
         self.forge.chosen = None;
+        self.forge.chosen_in = None;
         self.forge.detail = None;
+        self.pr_changed();
         self.show_team(window, cx);
         self.list_forge(cx);
     }
@@ -553,10 +563,11 @@ impl Desk {
 
     /// Read the one numbered `n` whole, and a pull request's changes.
     pub fn read_forge(&mut self, n: u64, cx: &mut Context<Self>) {
-        if self.forge.chosen != Some(n) {
+        if self.forge.chosen != Some(n) || self.forge.chosen_in != self.forge.folder {
             self.pr_changed();
         }
         self.forge.chosen = Some(n);
+        self.forge.chosen_in.clone_from(&self.forge.folder);
         self.forge.log = None;
         self.forge.patch = None;
         self.forge.detail = None;
@@ -578,20 +589,23 @@ impl Desk {
         }
     }
 
-    /// Do `act` to the one numbered `n`.
+    /// Do `act` to the one numbered `n` of the page's project.
     pub fn act_on(&mut self, n: u64, act: Act, cx: &mut Context<Self>) {
-        if self
-            .forge
-            .folder
-            .as_ref()
-            .is_none_or(|p| self.is_read_only_host(p.host))
-        {
+        if let Some(p) = self.forge.folder.clone() {
+            self.act_on_in(p, n, act, cx);
+        }
+    }
+
+    /// Do `act` to the one numbered `n` of `place` without overwriting the
+    /// currently inspected `forge.folder` / `forge.chosen`.
+    pub fn act_on_in(&mut self, place: super::Place, n: u64, act: Act, cx: &mut Context<Self>) {
+        if self.is_read_only_host(place.host) {
             return;
         }
         let name = format!("{act:?}");
         let name = name.split(['(', ' ', '{']).next().unwrap_or("");
         self.forge.doing = Some(crate::tr(name).into());
-        self.ask_forge(self.forge.kind, Ask::Act(n, act));
+        self.ask_forge_of(place, self.forge.kind, Ask::Act(n, act));
         cx.notify();
     }
 
@@ -687,9 +701,7 @@ impl Desk {
         let fill = Rc::new(
             move |d: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
                 if here {
-                    d.forge.folder = Some(at.clone());
-                    d.forge.chosen = Some(n);
-                    d.act_forge(Act::Checkout, cx);
+                    d.act_on_in(at.clone(), n, Act::Checkout, cx);
                 }
                 d.about_pr(n, title.clone(), here);
             },
@@ -931,6 +943,37 @@ impl Desk {
         if let (true, Answer::Listed(list)) = (self.forge.every.is_some(), &answer) {
             return self.every_answered(folder, list.clone(), cx);
         }
+        if let Answer::Acted(n, result) = answer {
+            let what = self.forge.doing.take().unwrap_or_default();
+            match result {
+                Ok(said) => self.done(
+                    match said.lines().last() {
+                        Some(l) => crate::tr_with(
+                            "%{what}: done — %{said}",
+                            &[("what", &what), ("said", &l)],
+                        ),
+                        None => crate::tr_with("%{what}: done", &[("what", &what)]),
+                    },
+                    None,
+                ),
+                Err(e) => self.trouble(
+                    crate::tr_with("%{what} didn't go through", &[("what", &what)]),
+                    Some(e),
+                    None,
+                ),
+            }
+            if self.forge.every.is_some() || self.forge.folder.as_ref() == Some(folder) {
+                self.list_forge(cx);
+            }
+            if let Some(chosen) = self.forge.chosen
+                && self.forge.chosen_in.as_ref() == Some(folder)
+                && n.is_none_or(|acted| acted == chosen)
+            {
+                self.read_forge(chosen, cx);
+            }
+            cx.notify();
+            return;
+        }
         if self.forge.folder.as_ref() != Some(folder) {
             return;
         }
@@ -977,31 +1020,6 @@ impl Desk {
             }
             Answer::Logged(run, log) => self.forge.log = Some((run, log)),
             Answer::Templates(templates) => self.forge.templates = templates,
-            Answer::Acted(n, result) => {
-                let what = self.forge.doing.take().unwrap_or_default();
-                match result {
-                    Ok(said) => self.done(
-                        match said.lines().last() {
-                            Some(l) => crate::tr_with(
-                                "%{what}: done — %{said}",
-                                &[("what", &what), ("said", &l)],
-                            ),
-                            None => crate::tr_with("%{what}: done", &[("what", &what)]),
-                        },
-                        None,
-                    ),
-                    Err(e) => self.trouble(
-                        crate::tr_with("%{what} didn't go through", &[("what", &what)]),
-                        Some(e),
-                        None,
-                    ),
-                }
-                // Read again what it did.
-                self.list_forge(cx);
-                if let Some(n) = n.or(self.forge.chosen) {
-                    self.read_forge(n, cx);
-                }
-            }
             _ => {}
         }
         cx.notify();

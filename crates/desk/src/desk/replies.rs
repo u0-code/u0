@@ -144,6 +144,7 @@ impl Desk {
                 if self.can_write_in_thread()
                     && let Some(attached) = attached
                 {
+                    self.begin_unbegun(window, cx);
                     self.add_attached(attached, cx);
                     if let Some(text) = snap_text {
                         self.add_attached(

@@ -171,12 +171,11 @@ impl Desk {
                     } else {
                         left = left.child(self.chat_header(s, narrow, window, cx));
                         let live_wt = !self.worktree_removed(s) && !s.meta.flags.archived;
+                        let can_commit = !self.session_shut(s);
                         if !narrow {
                             right = right
-                                .when(live_wt, |r| {
-                                    r.children(self.script_split_button(s, cx))
-                                        .children(Self::commit_button(s, cx))
-                                })
+                                .when(live_wt, |r| r.children(self.script_split_button(s, cx)))
+                                .when(can_commit, |r| r.children(Self::commit_button(s, cx)))
                                 // A device paired to read reads every project of this
                                 // Mac, so the button says so; a thread on another
                                 // server is not this Mac's to share.

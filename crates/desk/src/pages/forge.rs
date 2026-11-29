@@ -271,8 +271,7 @@ impl Desk {
             .on_action(move |_, cx| {
                 d_close_act.update(cx, |this, cx| {
                     if let Some((place, n, _, _)) = this.forge.confirm_close_issue.take() {
-                        this.forge.folder = Some(place);
-                        this.act_on(n, Act::Close, cx);
+                        this.act_on_in(place, n, Act::Close, cx);
                     }
                     cx.notify();
                 });
@@ -1008,39 +1007,41 @@ impl Desk {
             }
             Err(why) if why.contains("Linear team") => {
                 let place = f.folder.clone();
-                Some(
-                    wrap(true).child(
-                        Empty::new()
-                            .child(
-                                EmptyHeader::new()
-                                    .child(EmptyTitle::new(crate::tr_with(
-                                        "%{project}’s issues come through Linear",
-                                        &[("project", &project)],
-                                    )))
-                                    .child(EmptyDescription::new(crate::tr_with(
-                                        "Bind %{project} to a Linear team key, such as ENG, in its project settings.",
-                                        &[("project", &project)],
-                                    ))),
-                            )
-                            .child(
-                                EmptyContent::new().child(
-                                    Button::new(
-                                        "forge-choose-linear",
-                                        crate::tr("Choose a Linear team"),
-                                    )
-                                    .variant(ButtonVariant::Ghost)
-                                    .size(ButtonSize::Sm)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        if let Some(p) = &place {
-                                            this.set_settings_host(p.host);
-                                        }
-                                        this.pages.project.clone_from(&place);
-                                        this.open_tab(crate::pages::Tab::Projects, window, cx);
-                                    })),
-                                ),
-                            ),
-                    ),
-                )
+                let can_bind = place.as_ref().is_some_and(|p| {
+                    !self.is_read_only_host(p.host) && !self.setting_locked_on(p.host, &["prefs"])
+                });
+                let mut empty = Empty::new().child(
+                    EmptyHeader::new()
+                        .child(EmptyTitle::new(crate::tr_with(
+                            "%{project}’s issues come through Linear",
+                            &[("project", &project)],
+                        )))
+                        .child(EmptyDescription::new(crate::tr_with(
+                            "Bind %{project} to a Linear team key, such as ENG, in its project settings.",
+                            &[("project", &project)],
+                        ))),
+                );
+                if can_bind {
+                    empty = empty.child(
+                        EmptyContent::new().child(
+                            Button::new("forge-choose-linear", crate::tr("Choose a Linear team"))
+                                .variant(ButtonVariant::Ghost)
+                                .size(ButtonSize::Sm)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.forge.every = None;
+                                    this.forge.folder.clone_from(&place);
+                                    this.forge.binding = true;
+                                    this.show_team(window, cx);
+                                    let team = this.forge.team.clone();
+                                    team.update(cx, |i, cx| {
+                                        window.focus(&gpui::Focusable::focus_handle(&*i, cx), cx);
+                                    });
+                                    cx.notify();
+                                })),
+                        ),
+                    );
+                }
+                Some(wrap(true).child(empty))
             }
             Err(why)
                 if is_github(&why)

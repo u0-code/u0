@@ -171,7 +171,10 @@ impl Desk {
         {
             self.begin_unbegun(window, cx);
         }
-        let Some(s) = self.session().filter(|s| !self.is_read_only_host(s.host)) else {
+        if !self.has_writable_composer() {
+            return;
+        }
+        let Some(s) = self.session() else {
             return;
         };
         let draft = s.is_draft();
@@ -748,7 +751,7 @@ impl Desk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.popup != Popup::Model {
+        if self.popup != Popup::Model || !self.has_writable_composer() {
             return false;
         }
         let Some(s) = self.session() else {

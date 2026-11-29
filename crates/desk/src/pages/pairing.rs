@@ -664,6 +664,7 @@ impl Desk {
                         )
                         .variant(ButtonVariant::Secondary)
                         .size(ButtonSize::Sm)
+                        .disabled(self.edited_offline())
                         .on_click(move |_, _, cx| {
                             let k = pub_deny.clone();
                             desk_deny.update(cx, |this, cx| {
@@ -679,6 +680,7 @@ impl Desk {
                         )
                         .variant(ButtonVariant::Primary)
                         .size(ButtonSize::Sm)
+                        .disabled(self.edited_offline())
                         .on_click(move |_, _, cx| {
                             let k = pub_approve.clone();
                             let lbl = label_approve.clone();
@@ -758,21 +760,30 @@ impl Desk {
             new_link: crate::tr("New link"),
         };
         let desk_renew = cx.entity();
-        PairingCard::new(id)
+        let mut card = PairingCard::new(id)
             .link(link_str)
             .expires_in(expires_in)
-            .texts(texts)
-            .on_new_link(move |_, cx| {
+            .texts(texts);
+        if !self.edited_offline()
+            && (self.pages.on != Host::HERE
+                || crate::policy::allows(crate::policy::Limit::Remote).is_ok())
+        {
+            card = card.on_new_link(move |_, cx| {
                 desk_renew.update(cx, |this, cx| {
                     this.new_link();
                     cx.notify();
                 });
-            })
+            });
+        }
+        card
     }
 
     /// Reusable Carbon pairing-link generator controls + `PairingCard`
     /// (`Pairing.dc.html` Section 2 & `SetAccess.dc.html`).
     pub(crate) fn pairing_offer_controls(&self, faces: &Faces, cx: &mut Context<Self>) -> Div {
+        let offline = self.edited_offline()
+            || (self.pages.on == Host::HERE
+                && crate::policy::allows(crate::policy::Limit::Remote).is_err());
         let grant = self.pages.grant;
         let scope_val = match grant.scope {
             Scope::Full => "full",
@@ -783,6 +794,7 @@ impl Desk {
             .label(crate::tr("What it may do"))
             .size(FieldSize::Sm)
             .layer(LayerLevel::Two)
+            .disabled(offline)
             .items(vec![
                 ListItem::labeled("full", crate::tr("Everything")),
                 ListItem::labeled("read", crate::tr("Read only")),
@@ -816,6 +828,7 @@ impl Desk {
             .label(crate::tr("For how long"))
             .size(FieldSize::Sm)
             .layer(LayerLevel::Two)
+            .disabled(offline)
             .items(vec![
                 ListItem::labeled("none", crate::tr("Until revoked")),
                 ListItem::labeled("1", crate::tr("A day")),
@@ -843,6 +856,7 @@ impl Desk {
         let ask_cb = Checkbox::new("pair-grant-ask")
             .label(crate::tr("Ask me before letting it in"))
             .checked(grant.ask)
+            .disabled(offline)
             .on_checked_change(move |on, _, cx| {
                 desk_ask.update(cx, |this, cx| {
                     this.pages.grant.ask = on;
@@ -855,7 +869,7 @@ impl Desk {
         let both_cb = Checkbox::new("pair-grant-both")
             .label(crate::tr("Pair both ways (Everything only)"))
             .checked(grant.both && grant.scope == Scope::Full)
-            .disabled(grant.scope != Scope::Full)
+            .disabled(offline || grant.scope != Scope::Full)
             .on_checked_change(move |on, _, cx| {
                 desk_both.update(cx, |this, cx| {
                     this.pages.grant.both = on;
@@ -868,7 +882,8 @@ impl Desk {
             .route_select("pair-grant-route", cx)
             .label(crate::tr("Reached by"))
             .size(FieldSize::Sm)
-            .layer(LayerLevel::Two);
+            .layer(LayerLevel::Two)
+            .disabled(offline);
 
         let live = self.pages.shared.as_ref().and_then(|s| s.offer);
         let has_live_link = self
@@ -966,6 +981,7 @@ impl Desk {
                             )
                             .variant(ButtonVariant::Ghost)
                             .size(ButtonSize::Sm)
+                            .disabled(self.edited_offline())
                             .on_click(move |_, _, cx| {
                                 let k = pub_key.clone();
                                 desk_rev.update(cx, |this, cx| {
@@ -982,6 +998,7 @@ impl Desk {
                         Button::new("withdraw-ro-link", crate::tr("Withdraw this link"))
                             .variant(ButtonVariant::DangerGhost)
                             .size(ButtonSize::Sm)
+                            .disabled(self.edited_offline())
                             .on_click(move |_, _, cx| {
                                 desk_withdraw.update(cx, |this, cx| {
                                     this.pages.offered = None;

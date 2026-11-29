@@ -414,7 +414,7 @@ impl RenderOnce for SRow {
                     crate::tr_with("Global value: %{value}", &[("value", &inherited)])
                 ));
             }
-            if let Some(f) = self.on_reset.clone() {
+            if !locked && let Some(f) = self.on_reset.clone() {
                 note = note.child(reset_link("reset-over", f));
             }
             note

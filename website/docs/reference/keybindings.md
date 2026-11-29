@@ -37,6 +37,7 @@ keybindings.json**), which you can also edit by hand.
 | ⌘1 … ⌘9 | The first to ninth thread in the sidebar |
 | ⇧⌘S | Done, or not done |
 | ⇧⌘P | Pin, or unpin |
+| ⌃⌘A | Archive the thread |
 | ⇧⌘C | Copy the thread's id |
 | ⌘Z | Take back what was deleted or archived |
 
@@ -141,10 +142,10 @@ untouched rather than writing over it.
 
 | Group | Actions |
 |---|---|
-| Threads | `new_session`, `new_here`, `new_scratch`, `next_session`, `previous_session`, `settle`, `pin`, `copy_id` |
+| Threads | `new_session`, `new_here`, `new_scratch`, `next_session`, `previous_session`, `settle`, `pin`, `archive`, `copy_id` |
 | The thread | `find`, `find_next`, `find_previous`, `use_selection_for_find`, `stop`, `model`, `mode`, `effort`, `dictate`, `previous_turn`, `next_turn`, `transcript_view` |
 | Going about | `palette`, `go_to_file`, `search_words`, `back`, `ahead`, `next_area`, `toggle_sidebar`, `settings`, `workflows`, `usage` |
 | The column beside | `review`, `right_column`, `open_surface`, `reopen_surface`, `close_surface`, `pull_requests`, `issues`, `copy_pr`, `open_folder` |
 | Terminal | `drawer`, `next_terminal`, `previous_terminal`, `clear_terminal` |
 | The window | `light_or_dark`, `full_screen`, `minimize`, `quit` |
-| Other | `take_back`, `previous_area`, `whole_right`, `zoom_in`, `zoom_out`, `actual_size`, `check_for_updates`, `pair_device`, `show_pairing_code` |
+| Other | `take_back`, `previous_area`, `whole_right`, `zoom_in`, `zoom_out`, `actual_size`, `check_for_updates`, `pair_device`, `show_pairing_code`, `snapshot_window` |

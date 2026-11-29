@@ -167,6 +167,9 @@ impl Desk {
                 global_settle_label.clone(),
                 move |_, cx| {
                     d1.update(cx, |this, cx| {
+                        if this.edited_locked(&["settle_days", "prefs"]) {
+                            return;
+                        }
                         if let Some(p) = this.pages.scope.clone() {
                             this.edited_mut()
                                 .hold(&p, |s| s.settle_days = settle_global_days);
@@ -181,6 +184,9 @@ impl Desk {
                 !scoped && global.settle_days != defaults.settle_days,
                 move |_, cx| {
                     d2.update(cx, |this, cx| {
+                        if this.edited_locked(&["settle_days"]) {
+                            return;
+                        }
                         this.edited_mut().settle_days = defaults.settle_days;
                         this.save_edited();
                         this.settings_took(cx);
@@ -548,12 +554,25 @@ impl Desk {
                                 )
                                 .variant(ButtonVariant::Ghost)
                                 .size(ButtonSize::Sm)
-                                .disabled(self.edited_locked(&["prefs"]))
+                                .disabled(
+                                    self.edited_locked(&["prefs"])
+                                        || matched.iter().all(|k| self.edited_locked(&[k])),
+                                )
                                 .on_click(move |_, _, cx| {
                                     let p = f_reset.clone();
                                     d_reset.update(cx, |this, cx| {
+                                        if this.edited_locked(&["prefs"]) {
+                                            return;
+                                        }
+                                        let unlocked: Vec<&'static str> = keys
+                                            .into_iter()
+                                            .filter(|k| !this.edited_locked(&[k]))
+                                            .collect();
+                                        if unlocked.is_empty() {
+                                            return;
+                                        }
                                         if let Some(prefs) = this.edited_mut().prefs.get_mut(&p) {
-                                            for k in keys {
+                                            for k in unlocked {
                                                 prefs.over.remove(k);
                                             }
                                         }

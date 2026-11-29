@@ -646,13 +646,21 @@ impl Tools {
             .await?;
         let home = self.shared.home.clone();
         let done = off(move || {
-            let prefix = Settings::load(&home).0.of(&meta.project).branch_prefix;
+            let own = Settings::load(&home).0.of(&meta.project);
             let action = GitAction::PullRequest {
                 message: ask.message.unwrap_or_else(|| ask.title.clone()),
                 title: ask.title,
                 body: ask.body,
             };
-            repo::git_action(&meta.folder, action, &prefix, &[], 0, &|_| {})
+            repo::git_action_with(
+                &meta.folder,
+                action,
+                &own.branch_prefix,
+                &[],
+                0,
+                &own,
+                &|_| {},
+            )
         })
         .await?;
         match done {

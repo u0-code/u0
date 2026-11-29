@@ -389,11 +389,12 @@ impl Desk {
         });
         // Turned down with a word: what to do instead, or what to change
         // in the plan, written on the card and said next.
+        let can_tell = !self.session_shut(s);
         let tells = !asked
             .options
             .iter()
             .any(|o| o.name.to_lowercase().contains("tell "));
-        if asked.asker == Asker::Agent && asked.no().is_some() && tells {
+        if can_tell && asked.asker == Asker::Agent && asked.no().is_some() && tells {
             let desk = cx.entity();
             card = card.extra_action(
                 crate::tr("No, and tell it…"),
@@ -405,7 +406,7 @@ impl Desk {
                 },
             );
         }
-        if plan.is_some() && asked.no().is_some() {
+        if can_tell && plan.is_some() && asked.no().is_some() {
             let desk = cx.entity();
             card = card.extra_action(
                 crate::tr("Revise…"),

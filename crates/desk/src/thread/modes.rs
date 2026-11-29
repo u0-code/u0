@@ -211,12 +211,7 @@ impl Desk {
         {
             self.begin_unbegun(window, cx);
         }
-        if self
-            .session()
-            .filter(|s| !self.is_read_only_host(s.host))
-            .and_then(Self::mode_name)
-            .is_some()
-        {
+        if self.has_writable_composer() && self.session().and_then(Self::mode_name).is_some() {
             self.popup = Popup::Mode;
             cx.notify();
         }
@@ -230,6 +225,9 @@ impl Desk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if !self.has_writable_composer() {
+            return false;
+        }
         match self.popup {
             Popup::Model => self.pick_nth_model(n, window, cx),
             Popup::Mode | Popup::ModelMode => {

@@ -225,7 +225,15 @@ impl Server {
                     self.sharing().stop_tunnel();
                 }
             }
-            Share::Named(named) => access.change(|k| k.named = named),
+            Share::Named(named) => {
+                if named.is_some()
+                    && let Err(why) = crate::policy::allows(crate::policy::Limit::Tunnel)
+                {
+                    self.say(Event::Notice(Err(("Couldn't set the tunnel".into(), why))));
+                } else {
+                    access.change(|k| k.named = named);
+                }
+            }
             Share::Awake(on) => {
                 access.change(|k| k.awake = on);
                 self.stay_awake();

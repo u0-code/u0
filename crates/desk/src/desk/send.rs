@@ -564,10 +564,12 @@ impl Desk {
         self.telling = None;
         self.tell_input
             .update(cx, |i, cx| i.set_value("", window, cx));
-        window.focus(
-            &gpui::Focusable::focus_handle(self.composer.input.read(cx), cx),
-            cx,
-        );
+        if self.has_writable_composer() {
+            window.focus(
+                &gpui::Focusable::focus_handle(self.composer.input.read(cx), cx),
+                cx,
+            );
+        }
         cx.notify();
     }
 
@@ -599,10 +601,12 @@ impl Desk {
         } else {
             self.send_in(key, &text, cx);
         }
-        window.focus(
-            &gpui::Focusable::focus_handle(self.composer.input.read(cx), cx),
-            cx,
-        );
+        if self.has_writable_composer() {
+            window.focus(
+                &gpui::Focusable::focus_handle(self.composer.input.read(cx), cx),
+                cx,
+            );
+        }
         cx.notify();
     }
 
@@ -732,10 +736,7 @@ impl Desk {
     /// Put the session on screen in the mode `mode`.
     pub fn set_mode(&mut self, mode: String, cx: &mut Context<Self>) {
         self.popup = Popup::Closed;
-        if self
-            .session()
-            .is_some_and(|s| self.is_read_only_host(s.host))
-        {
+        if self.session().is_some_and(|s| self.session_shut(s)) {
             return;
         }
         let Some(key) = self.current else { return };
@@ -765,10 +766,7 @@ impl Desk {
     /// Choose `value` for the session's option `config`.
     pub fn set_option(&mut self, config: String, value: String, cx: &mut Context<Self>) {
         self.popup = Popup::Closed;
-        if self
-            .session()
-            .is_some_and(|s| self.is_read_only_host(s.host))
-        {
+        if self.session().is_some_and(|s| self.session_shut(s)) {
             return;
         }
         let Some(key) = self.current else { return };

@@ -496,8 +496,9 @@ impl Desk {
     /// the Guide tab; or a guide asked for.
     fn pr_rail(&self, d: &Detail, cx: &mut Context<Self>) -> Div {
         let stops = self.pr_stops(d);
-        let behind = (self.forge.pr.guide.as_ref())
-            .is_some_and(|(n, head, _)| *n == d.item.number && *head != d.head);
+        let behind = self
+            .guide_for(d)
+            .is_some_and(|(_, _, head, _)| *head != d.head);
         let mut aside = Vec::new();
         if !stops.is_empty() {
             aside.push(crate::tr_with("%{n} stops", &[("n", &stops.len())]).to_string());

@@ -1168,7 +1168,9 @@ impl Desk {
     /// Put the session `key` on screen.
     pub fn show(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.bring(key, window, cx);
-        window.focus(&self.composer.input.focus_handle(cx), cx);
+        if self.has_writable_composer() {
+            window.focus(&self.composer.input.focus_handle(cx), cx);
+        }
     }
 
     /// Focus `key` without breaking an active split pane when `key` is
@@ -1913,6 +1915,9 @@ impl Desk {
             return;
         }
         self.panes.whole = !self.panes.whole;
+        if self.panes.whole {
+            self.popup = Popup::Closed;
+        }
         self.panes.right = true;
         cx.notify();
     }
@@ -2054,7 +2059,7 @@ impl Desk {
         self.popup = Popup::Closed;
         self.menu_search
             .update(cx, |i, cx| i.set_value("", window, cx));
-        if self.menu_search.focus_handle(cx).is_focused(window) {
+        if self.menu_search.focus_handle(cx).is_focused(window) && self.has_writable_composer() {
             window.focus(&self.composer.input.focus_handle(cx), cx);
         }
         cx.notify();
@@ -2429,7 +2434,9 @@ impl Desk {
         if self.page == Page::Workflows && self.flows.host != Some(self.flows_host()) {
             self.read_flows(window, cx);
         }
-        window.focus(&self.composer.input.focus_handle(cx), cx);
+        if self.has_writable_composer() {
+            window.focus(&self.composer.input.focus_handle(cx), cx);
+        }
         cx.notify();
     }
 
@@ -2514,6 +2521,9 @@ impl Render for Desk {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(line) = self.composer.pending_line.take() {
             self.put_line(&line, window, cx);
+        }
+        if let Some(dictated) = self.composer.pending_dictated.take() {
+            self.put_dictated(&dictated, window, cx);
         }
         // Speech recognition ready for the composer's speech button.
         self.speech(window, cx);

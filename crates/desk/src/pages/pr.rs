@@ -995,10 +995,8 @@ impl Desk {
     /// The stops of the guide written for the pull request read, as it
     /// reads them: none while there is none.
     pub(super) fn pr_stops(&self, d: &Detail) -> Vec<crate::desk::pr::GuideStopData> {
-        match &self.forge.pr.guide {
-            Some((n, _, Some(Ok(text)))) if *n == d.item.number => {
-                crate::desk::pr::parse_guide_stops(text)
-            }
+        match self.guide_for(d) {
+            Some((_, _, _, Some(Ok(text)))) => crate::desk::pr::parse_guide_stops(text),
             _ => Vec::new(),
         }
     }
@@ -1010,7 +1008,7 @@ impl Desk {
             .folder
             .as_ref()
             .is_some_and(|p| self.is_read_only_host(p.host));
-        let guide = (self.forge.pr.guide.as_ref()).filter(|g| g.0 == d.item.number);
+        let guide = self.guide_for(d);
         let ask = |label: &'static str| {
             Button::new("write-guide", crate::tr(label))
                 .variant(ButtonVariant::Tertiary)
@@ -1019,7 +1017,7 @@ impl Desk {
         };
         let faces = crate::fonts::faces(cx).clone();
         match guide {
-            Some((_, _, None)) => div()
+            Some((_, _, _, None)) => div()
                 .flex()
                 .items_center()
                 .gap(px(6.))
@@ -1029,7 +1027,7 @@ impl Desk {
                     crate::tr("The writer is reading the changes…"),
                 ))
                 .into_any_element(),
-            Some((_, _, Some(Err(e)))) => div()
+            Some((_, _, _, Some(Err(e)))) => div()
                 .flex()
                 .flex_col()
                 .gap(px(8.))
@@ -1066,9 +1064,9 @@ impl Desk {
         {
             return None;
         }
-        let (n, head, _) = self.forge.pr.guide.as_ref()?;
+        let (_, _, head, _) = self.guide_for(d)?;
         let stops = self.pr_stops(d);
-        if *n != d.item.number || *head == d.head || stops.is_empty() {
+        if *head == d.head || stops.is_empty() {
             return None;
         }
         let at = self.forge.pr.stop.min(stops.len() - 1) + 1;
@@ -1156,8 +1154,8 @@ impl Desk {
     /// of it.
     fn pr_guide(&self, faces: &Faces, d: &Detail, cx: &mut Context<Self>) -> Div {
         let body = div().flex().flex_col().gap(px(16.));
-        let text = match &self.forge.pr.guide {
-            Some((n, _, Some(Ok(text)))) if *n == d.item.number => text.clone(),
+        let text = match self.guide_for(d) {
+            Some((_, _, _, Some(Ok(text)))) => text.clone(),
             _ => return body.child(self.pr_guide_ask(d, cx)),
         };
         let stops = self.pr_stops(d);

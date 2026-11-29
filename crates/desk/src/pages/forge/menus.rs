@@ -35,21 +35,21 @@ impl Desk {
             let act = |a: Act| -> Act3 {
                 let at = at.clone();
                 Rc::new(move |d, _, cx| {
-                    d.forge.folder = Some(at.clone());
-                    d.act_on(n, a.clone(), cx);
+                    d.act_on_in(at.clone(), n, a.clone(), cx);
                 })
             };
             let merge = |how: &'static str, auto: bool| -> Act3 {
                 let at = at.clone();
                 Rc::new(move |d, _, cx| {
-                    d.forge.folder = Some(at.clone());
-                    d.act_on(
+                    let uncredit = d.settings_in(Some(&at)).uncredit;
+                    d.act_on_in(
+                        at.clone(),
                         n,
                         Act::Merge {
                             how: how.into(),
                             auto,
                             delete: true,
-                            uncredit: d.settings_in(d.forge.folder.as_ref()).uncredit,
+                            uncredit,
                         },
                         cx,
                     );

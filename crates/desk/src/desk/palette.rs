@@ -62,7 +62,7 @@ enum Act {
     NewInWorktree,
     Beside,
     Unread,
-    Archive,
+    Restore,
     Delete,
     PinProject(super::Place),
     ProjectSettings(super::Place),
@@ -440,9 +440,14 @@ fn icon_of(name: &str) -> &'static str {
         "copy_pr" | "copy_id" => "copy",
         "settle" => "check",
         "pin" => "pin",
+        "archive" => "archive",
         "take_back" => "undo-2",
         "open_folder" => "folder",
         "dictate" => "mic",
+        "snapshot_window" => "camera",
+        "workflows" => "play",
+        "transcript_view" => "list",
+        "actual_size" => "expand",
         "back" => "arrow-left",
         "ahead" | "next_area" | "next_terminal" => "arrow-right",
         "previous_area" | "previous_terminal" => "arrow-left",
@@ -549,12 +554,14 @@ impl Desk {
         self.palette.open = false;
         // A search not yet made is not made, and what was found goes.
         self.palette.heard.ask("");
-        let back = self
-            .palette
-            .back_to
-            .take()
-            .unwrap_or_else(|| gpui::Focusable::focus_handle(self.composer.input.read(cx), cx));
-        window.focus(&back, cx);
+        if let Some(back) = self.palette.back_to.take() {
+            window.focus(&back, cx);
+        } else if self.has_writable_composer() {
+            window.focus(
+                &gpui::Focusable::focus_handle(self.composer.input.read(cx), cx),
+                cx,
+            );
+        }
         cx.notify();
     }
 
@@ -792,11 +799,11 @@ impl Desk {
                     ));
                 }
                 if !matches!(s.state, State::Working | State::Opening) {
-                    rows.push(Row::new(
-                        "archive",
-                        crate::tr("Archive the thread"),
-                        Act::Archive,
-                    ));
+                    if s.meta.flags.archived {
+                        rows.push(Row::new("undo-2", crate::tr("Restore"), Act::Restore));
+                    } else {
+                        rows.push(key("archive", "Archive the thread"));
+                    }
                     rows.push(Row::new(
                         "trash",
                         crate::tr("Delete the thread"),
@@ -898,6 +905,7 @@ impl Desk {
             "copy_pr",
             "pin",
             "settle",
+            "archive",
             "go_to_file",
             "search_words",
             "next_area",
@@ -920,7 +928,11 @@ impl Desk {
                 || (sb_locked && name == "toggle_sidebar")
                 || (view_locked && name == "transcript_view")
                 || (scale_locked && matches!(name, "zoom_in" | "zoom_out" | "actual_size"))
-                || (!can_snap && name == "snapshot_window")
+                || (!can_snap
+                    && matches!(
+                        name,
+                        "snapshot_window" | "model" | "mode" | "effort" | "dictate"
+                    ))
             {
                 continue;
             }
@@ -1404,11 +1416,11 @@ impl Desk {
                     self.ask_beside(key, cx);
                 }
             }
-            Act::Unread | Act::Archive | Act::Delete => {
+            Act::Unread | Act::Restore | Act::Delete => {
                 if let Some(key) = self.current {
                     match row.act {
                         Act::Unread => self.mark_unread(key, cx),
-                        Act::Archive => self.archive(key, cx),
+                        Act::Restore => self.restore(key, cx),
                         _ => self.ask_delete(vec![key], window, cx),
                     }
                 }

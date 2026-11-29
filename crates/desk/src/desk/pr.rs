@@ -37,9 +37,9 @@ pub struct Review {
     /// The line being commented on, and the field for it.
     pub commenting: Option<(String, u64)>,
     pub note: Entity<TextareaState>,
-    /// The guide to it: for which pull request, at which commit, and what
-    /// the writer wrote (none while it writes).
-    pub guide: Option<(u64, String, Option<Written>)>,
+    /// The guide to it: for which repository folder, pull request, and commit,
+    /// and what the writer wrote (none while it writes).
+    pub guide: Option<(std::path::PathBuf, u64, String, Option<Written>)>,
     /// Current stop index inside the parsed review guide.
     pub stop: usize,
     /// How it is to be merged, the project's way until another is chosen.
@@ -218,7 +218,7 @@ impl Desk {
 
     /// Another pull request is read: what was begun on the last is put
     /// away, and it is to be merged the project's way.
-    pub(super) fn pr_changed(&mut self) {
+    pub(crate) fn pr_changed(&mut self) {
         let how = self.settings_in(self.forge.folder.as_ref()).merge.gh();
         self.forge.pr.method = match how {
             "merge" => MergeMethod::Merge,
@@ -299,7 +299,7 @@ impl Desk {
             return;
         };
         let (n, head) = (d.item.number, d.head.clone());
-        self.forge.pr.guide = Some((n, head.clone(), None));
+        self.forge.pr.guide = Some((p.folder.clone(), n, head.clone(), None));
         self.ask_writer(
             0,
             Ask::Guide {
@@ -311,9 +311,28 @@ impl Desk {
         cx.notify();
     }
 
+    /// The guide cached for `d` in the current repository (`self.forge.folder`), if any.
+    pub(crate) fn guide_for<'a>(
+        &'a self,
+        d: &crate::github::Detail,
+    ) -> Option<&'a (std::path::PathBuf, u64, String, Option<Written>)> {
+        let dir = &self.forge.folder.as_ref()?.folder;
+        self.forge
+            .pr
+            .guide
+            .as_ref()
+            .filter(|(g_dir, n, ..)| g_dir == dir && *n == d.item.number)
+    }
+
     /// The guide written to the pull request `n` at `head`, or why not.
-    pub(super) fn guide_written(&mut self, n: u64, head: String, text: Result<String, String>) {
-        self.forge.pr.guide = Some((n, head, Some(text)));
+    pub(super) fn guide_written(
+        &mut self,
+        dir: std::path::PathBuf,
+        n: u64,
+        head: String,
+        text: Result<String, String>,
+    ) {
+        self.forge.pr.guide = Some((dir, n, head, Some(text)));
     }
 }
 

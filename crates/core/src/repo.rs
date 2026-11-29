@@ -358,28 +358,8 @@ pub fn restore(
     }
 }
 
-/// Do `action` in `dir`, saying each step on its way.
-pub fn git_action(
-    dir: &Path,
-    action: GitAction,
-    prefix: &str,
-    left_out: &[String],
-    key: u64,
-    say: &dyn Fn(Event),
-) -> Event {
-    git_action_with(
-        dir,
-        action,
-        prefix,
-        left_out,
-        key,
-        &Settings::default(),
-        say,
-    )
-}
-
-/// Same as [`git_action`], applying `own`'s commit-signing, git-hook, draft-PR
-/// and PR-template settings.
+/// Do `action` in `dir`, saying each step on its way, applying `own`'s
+/// commit-signing, git-hook, draft-PR, branch-template and PR-template settings.
 pub fn git_action_with(
     dir: &Path,
     action: GitAction,

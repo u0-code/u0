@@ -174,8 +174,8 @@ impl Desk {
             self.pages.theme_asked = false;
         }
         match ask {
-            Ask::Guide { n, head, .. } => {
-                self.forge.pr.guide = why.map(|e| (n, head, Some(Err(e))));
+            Ask::Guide { dir, n, head } => {
+                self.forge.pr.guide = why.map(|e| (dir, n, head, Some(Err(e))));
             }
             Ask::Transcript { heard } => {
                 if self
@@ -184,17 +184,20 @@ impl Desk {
                     .is_some_and(|d| d.cleaning.as_deref() == Some(&heard))
                 {
                     self.dictation = None;
-                }
-                self.composer.pending_line = Some(match self.composer.pending_line.take() {
-                    Some(prev) if !prev.trim().is_empty() => super::mention::joined(&prev, &heard),
-                    _ => heard,
-                });
-                if let Some(why) = why {
-                    self.trouble(
-                        crate::tr("The writer couldn't write what you dictated, cleaned up"),
-                        Some(why),
-                        None,
-                    );
+                    if !heard.is_empty() {
+                        self.composer.pending_dictated =
+                            Some(match self.composer.pending_dictated.take() {
+                                Some(prev) if !prev.is_empty() => format!("{prev} {heard}"),
+                                _ => heard,
+                            });
+                    }
+                    if let Some(why) = why {
+                        self.trouble(
+                            crate::tr("The writer couldn't write what you dictated, cleaned up"),
+                            Some(why),
+                            None,
+                        );
+                    }
                 }
             }
             Ask::Next { .. } => {}
@@ -235,8 +238,8 @@ impl Desk {
         if matches!(ask, Ask::Theme { .. }) {
             self.pages.theme_asked = false;
         }
-        if let Ask::Guide { n, head, .. } = ask {
-            self.guide_written(n, head, result);
+        if let Ask::Guide { dir, n, head } = ask {
+            self.guide_written(dir, n, head, result);
             cx.notify();
             return;
         }

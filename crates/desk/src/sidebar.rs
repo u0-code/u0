@@ -665,7 +665,7 @@ impl Desk {
                                 })
                                 .collect();
                             if !idle.is_empty() {
-                                d.undoable(lists::Undone::Archive, &idle, cx);
+                                d.archive_many(idle, cx);
                             }
                         });
                     }),

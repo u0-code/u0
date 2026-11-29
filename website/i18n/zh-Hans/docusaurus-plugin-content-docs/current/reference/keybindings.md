@@ -24,6 +24,7 @@ description: u0 的默认按键、所有可绑定的操作，以及 keybindings.
 | ⌘1 … ⌘9 | 侧边栏中的第一到第九个线程 |
 | ⇧⌘S | 标为完成或未完成 |
 | ⇧⌘P | 置顶或取消置顶 |
+| ⌃⌘A | 归档线程 |
 | ⇧⌘C | 复制线程 ID |
 | ⌘Z | 撤回删除或归档 |
 
@@ -124,10 +125,10 @@ description: u0 的默认按键、所有可绑定的操作，以及 keybindings.
 
 | 分组 | 操作 |
 |---|---|
-| 线程 | `new_session`, `new_here`, `new_scratch`, `next_session`, `previous_session`, `settle`, `pin`, `copy_id` |
+| 线程 | `new_session`, `new_here`, `new_scratch`, `next_session`, `previous_session`, `settle`, `pin`, `archive`, `copy_id` |
 | 对话 | `find`, `find_next`, `find_previous`, `use_selection_for_find`, `stop`, `model`, `mode`, `effort`, `dictate`, `previous_turn`, `next_turn`, `transcript_view` |
 | 导航 | `palette`, `go_to_file`, `search_words`, `back`, `ahead`, `next_area`, `toggle_sidebar`, `settings`, `workflows`, `usage` |
 | 侧栏 | `review`, `right_column`, `open_surface`, `reopen_surface`, `close_surface`, `pull_requests`, `issues`, `copy_pr`, `open_folder` |
 | 终端 | `drawer`, `next_terminal`, `previous_terminal`, `clear_terminal` |
 | 窗口 | `light_or_dark`, `full_screen`, `minimize`, `quit` |
-| 其他 | `take_back`, `previous_area`, `whole_right`, `zoom_in`, `zoom_out`, `actual_size`, `check_for_updates`, `pair_device`, `show_pairing_code` |
+| 其他 | `take_back`, `previous_area`, `whole_right`, `zoom_in`, `zoom_out`, `actual_size`, `check_for_updates`, `pair_device`, `show_pairing_code`, `snapshot_window` |
