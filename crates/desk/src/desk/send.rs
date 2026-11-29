@@ -15,9 +15,11 @@ use crate::{
 };
 
 impl Desk {
-    /// Say `text` in the session on screen, as if typed.
+    /// Say `text` in the session on screen, without draining composer attachments.
     pub fn say(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.send(text, cx);
+        if let Some(key) = self.current {
+            self.send_in(key, text, cx);
+        }
     }
 
     /// Say `text` in the session on screen; a draft set to run on additional
@@ -25,7 +27,7 @@ impl Desk {
     pub(crate) fn send(&mut self, text: &str, cx: &mut Context<Self>) {
         let Some(key) = self.current else { return };
         let draft = self.session().is_some_and(Session::is_draft);
-        self.send_in(key, text, cx);
+        self.send_in_with(key, text, true, cx);
         if draft && !self.composer.draft.also_run.is_empty() {
             let targets = std::mem::take(&mut self.composer.draft.also_run);
             self.fan_out(key, &targets, text, cx);
@@ -166,22 +168,26 @@ impl Desk {
 
     /// Say `text` in the session `key`.
     pub(crate) fn send_in(&mut self, key: u64, text: &str, cx: &mut Context<Self>) {
+        self.send_in_with(key, text, false, cx);
+    }
+
+    fn send_in_with(&mut self, key: u64, text: &str, from_composer: bool, cx: &mut Context<Self>) {
         let text = text.trim().to_owned();
         if text.is_empty() {
             return;
         }
-        let on_screen = self.current == Some(key);
+        let with_composer = from_composer && self.current == Some(key);
         let Some(session) = self.sessions.at_mut(key) else {
             return;
         };
         session.ran_on.clone_from(&session.branch);
         if session.state == State::Working || session.state == State::Opening {
-            if on_screen {
+            if with_composer {
                 let waiting_reject =
                     (session.waiting()).and_then(|a| Some((a.id, a.no()?.clone())));
                 if let Some((request, no)) = waiting_reject {
                     self.telling = None;
-                    self.reject_and_say(key, request, &no, &text, cx);
+                    self.reject_and_say(key, request, &no, &text, true, cx);
                 } else if self.settings.ask_follow_up {
                     self.pending_follow_up = Some((key, text));
                     cx.notify();
@@ -208,7 +214,7 @@ impl Desk {
             session.state = State::Opening;
             let (host, agent) = (session.host, session.meta.agent.clone());
             // What goes with it (images, files named) goes with it.
-            if on_screen {
+            if with_composer {
                 let attached = self.attach(key, &text);
                 if let Some(s) = self.sessions.at_mut(key) {
                     s.attached.extend(attached);
@@ -218,7 +224,7 @@ impl Desk {
             cx.notify();
             return;
         }
-        let attached = if on_screen {
+        let attached = if with_composer {
             self.attach(key, &text)
         } else {
             Vec::new()
@@ -272,7 +278,8 @@ impl Desk {
         let Some(last) = self.sessions.at(key).map(|s| s.meta.queued.len()) else {
             return;
         };
-        self.queue(key, text, last);
+        let with_composer = self.current == Some(key);
+        self.queue(key, text, last, with_composer);
         if steer {
             self.steer(last, cx);
         }
@@ -288,26 +295,29 @@ impl Desk {
         request: u64,
         no: &agent_client_protocol::v1::schema::PermissionOption,
         text: &str,
+        from_composer: bool,
         cx: &mut Context<Self>,
     ) {
         self.choose(key, request, no, cx);
         if let Some(s) = self.sessions.at_mut(key) {
             s.noted(request);
         }
-        self.queue(key, text, 0);
+        self.queue(key, text, 0, from_composer && self.current == Some(key));
         cx.notify();
     }
 
     /// Queue `text` in the session `key` at `at`, with what goes with it.
-    fn queue(&mut self, key: u64, text: &str, at: usize) {
+    fn queue(&mut self, key: u64, text: &str, at: usize, with_composer: bool) {
         let Some(session) = self.sessions.at_mut(key) else {
             return;
         };
         let at = at.min(session.meta.queued.len());
         session.meta.queued.insert(at, text.to_owned());
-        let attached = self.attach(key, text);
-        if let Some(s) = self.sessions.at_mut(key) {
-            s.attached.extend(attached);
+        if with_composer {
+            let attached = self.attach(key, text);
+            if let Some(s) = self.sessions.at_mut(key) {
+                s.attached.extend(attached);
+            }
         }
         self.save_index();
     }
@@ -523,6 +533,7 @@ impl Desk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.focus_session(key, window, cx);
         let placeholder = if revise {
             crate::tr("What to change in the plan")
         } else {
@@ -578,7 +589,7 @@ impl Desk {
         self.tell_input
             .update(cx, |i, cx| i.set_value("", window, cx));
         if let Some(no) = no {
-            self.reject_and_say(key, request, &no, &text, cx);
+            self.reject_and_say(key, request, &no, &text, false, cx);
         } else {
             self.send_in(key, &text, cx);
         }

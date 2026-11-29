@@ -642,7 +642,7 @@ impl Desk {
                     )),
             )
             .when(!is_guest, |d| {
-                let key = s.key;
+                let (key, host) = (s.key, s.host);
                 d.child(
                     div()
                         .flex()
@@ -673,7 +673,8 @@ impl Desk {
                                 .type_style(TypeStyle::BodyCompact01)
                                 .text_color(theme::role(ColorRole::LinkPrimary))
                                 .hover(gpui::Styled::underline)
-                                .on_click(cx.listener(|this, _, window, cx| {
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.set_settings_host(host);
                                     this.open_tab(crate::pages::Tab::Diagnostics, window, cx);
                                 }))
                                 .child(crate::tr("Open Diagnostics")),

@@ -494,7 +494,7 @@ impl Desk {
         self.dialogs
             .link_search
             .update(cx, |i, cx| i.set_value("", window, cx));
-        self.want_offers();
+        self.want_offers_for(key);
         self.popup = crate::desk::Popup::Closed;
         self.dialogs.active = Some(ActiveDialog::LinkPr);
         cx.notify();

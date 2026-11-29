@@ -929,7 +929,12 @@ impl Desk {
                 crate::tr("Under pace"),
             ],
             over: Rc::new(|t| crate::tr_with("Over pace · limit ~%{t}", &[("t", &t)])),
-            ..UsageTexts::default()
+            tips: [
+                crate::tr("Ahead of pace: spending faster than the window elapses"),
+                crate::tr("On pace with the window"),
+                crate::tr("Under pace: headroom left for the rest of the window"),
+            ],
+            line: crate::tr("The line is where even spending would be."),
         };
 
         let desk_accts = cx.entity();

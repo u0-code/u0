@@ -623,8 +623,11 @@ impl Desk {
         custom: &CustomAgent,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let program = custom.command.split_whitespace().next().unwrap_or("");
-        let found = !program.is_empty() && which::which(program).is_ok();
+        let found = !custom.command.trim().is_empty()
+            && !matches!(
+                self.here_on(host, id).and_then(|h| h.missing.as_ref()),
+                Some(crate::registry::Missing::Command(_))
+            );
         let desk_del = cx.entity();
         let cid = id.to_owned();
         let custom_locked = crate::policy::locked("custom_agents").is_some()

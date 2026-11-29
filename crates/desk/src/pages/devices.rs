@@ -581,7 +581,7 @@ impl Desk {
             stop: crate::tr("Stop"),
             start: crate::tr("Start"),
             install: crate::tr("Install"),
-            ..TunnelRowTexts::default()
+            uptime: Rc::new(|u| crate::tr_with("up %{uptime}", &[("uptime", &u)])),
         };
         let (desk_start, desk_stop) = (cx.entity(), cx.entity());
         let mut tunnel_row = TunnelRow::new("tunnel-row")
@@ -723,8 +723,9 @@ impl Desk {
                         .last_seen(meta)
                         .can_control(d.scope == Scope::Full)
                         .texts(DeviceRowTexts {
+                            this_device: crate::tr("This device"),
+                            can_control: crate::tr("Can control"),
                             revoke: crate::tr("Revoke"),
-                            ..DeviceRowTexts::default()
                         })
                         .on_revoke(move |_, cx| {
                             let k = away.clone();
@@ -1000,7 +1001,7 @@ impl Desk {
             self.forget_host(host, true);
             self.machines.retain(|m| m.host != host);
             if self.pages.on == host {
-                self.pages.on = Host::HERE;
+                self.set_settings_host(Host::HERE);
             }
         }
         for s in wanted {

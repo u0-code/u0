@@ -183,7 +183,7 @@ fn sdk(dir: &str, tool: &str) -> Option<PathBuf> {
 }
 
 /// Active Xcode developer directory (`DEVELOPER_DIR` or `xcode-select -p`).
-pub fn active_developer_dir() -> Option<PathBuf> {
+fn active_developer_dir() -> Option<PathBuf> {
     std::env::var_os("DEVELOPER_DIR")
         .map(PathBuf::from)
         .or_else(|| {
@@ -191,10 +191,6 @@ pub fn active_developer_dir() -> Option<PathBuf> {
                 .ok()
                 .map(|p| PathBuf::from(p.trim()))
         })
-}
-
-fn has_simulator_app() -> bool {
-    active_developer_dir().is_some_and(|d| d.join("Applications/Simulator.app").exists())
 }
 
 /// The devices here, and what is missing to have any; the iOS ones first.
@@ -205,8 +201,10 @@ pub fn list() -> (Vec<Device>, Vec<String>) {
             found.extend(simulators(&json));
             if axe().is_none() {
                 missing.push(AXE.into());
-                if !has_simulator_app() {
-                    missing.push(NO_SIMULATOR.into());
+                match active_developer_dir() {
+                    Some(d) if d.join("Applications/Simulator.app").exists() => {}
+                    Some(d) => missing.push(format!("{NO_SIMULATOR}: {}", d.display())),
+                    None => missing.push(NO_SIMULATOR.into()),
                 }
             }
         }

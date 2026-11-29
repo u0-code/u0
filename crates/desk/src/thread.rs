@@ -96,8 +96,11 @@ pub(crate) fn image_viewer(
     let mut viewer = ImageViewer::new(id, name).src(src).texts(ImageViewerTexts {
         zoom_out: crate::tr("Zoom out"),
         zoom_in: crate::tr("Zoom in"),
+        toggle_fit: crate::tr("Toggle fit / actual size"),
         fit: crate::tr("Fit"),
-        ..ImageViewerTexts::default()
+        actual: "100%".into(),
+        background: crate::tr("Toggle background"),
+        dimensions: std::rc::Rc::new(|w, h| format!("{w}×{h}").into()),
     });
     if let Ok(dim) = imagesize::blob_size(bytes)
         && let (Ok(w), Ok(h)) = (u32::try_from(dim.width), u32::try_from(dim.height))
@@ -1443,7 +1446,7 @@ impl Desk {
                 col.into_any_element()
             }
             Item::Ended { reason, secs } => self.ended(s, i, *reason, *secs, cx).into_any_element(),
-            Item::Tool(tool) => Self::rich_tool_card(faces, &key, tool, is_guest, cx),
+            Item::Tool(tool) => Self::rich_tool_card(faces, s.key, &key, tool, is_guest, cx),
             Item::Thought { .. } | Item::Child { .. } => div().into_any_element(),
         }
     }
@@ -1914,8 +1917,9 @@ impl Desk {
         tool: &Tool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let sk = s.key;
         let call = &tool.call;
-        let key = tool_key(s.key, tool);
+        let key = tool_key(sk, tool);
         let is_revealed = self.expanded.contains(&key);
         let row = row_of(tool, &s.meta.folder);
         let default_open = self.tool_open(s.key, tool);
@@ -2048,6 +2052,7 @@ impl Desk {
                         .icon_only(true)
                         .on_click(cx.listener(
                             move |this, _, window, cx| {
+                                this.focus_session(sk, window, cx);
                                 this.open_terminal(Some(&again), window, cx);
                             },
                         )),
@@ -2063,7 +2068,8 @@ impl Desk {
                     )
                     .variant(ButtonVariant::Ghost)
                     .size(ButtonSize::Sm)
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.focus_session(sk, window, cx);
                         this.open_surface(crate::aside::Surface::Output(call_id.clone()), cx);
                     })),
                 );
@@ -2146,8 +2152,9 @@ impl Desk {
                         )
                         .variant(ButtonVariant::Ghost)
                         .size(ButtonSize::Sm)
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
+                            this.focus_session(sk, window, cx);
                             this.open_surface(crate::aside::Surface::Output(call_id.clone()), cx);
                         }))
                         .into_any_element()
@@ -2340,6 +2347,7 @@ impl Desk {
     /// + `"Add the image to chat"`, and provenance footer.
     fn rich_tool_card(
         faces: &Faces,
+        session_key: u64,
         key: &str,
         tool: &Tool,
         is_guest: bool,
@@ -2487,7 +2495,8 @@ impl Desk {
                     .variant(ButtonVariant::Tertiary)
                     .size(ButtonSize::Sm)
                     .icon(CarbonIcon::Add)
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.focus_session(session_key, window, cx);
                         for (mime, bytes) in &attach_all {
                             this.add_attached(
                                 crate::desk::mention::Attached::Image {

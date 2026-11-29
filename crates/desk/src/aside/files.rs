@@ -1719,7 +1719,7 @@ impl Desk {
                     fit: crate::tr("Fit"),
                     actual: "100%".into(),
                     background: crate::tr("Toggle background"),
-                    ..ImageViewerTexts::default()
+                    dimensions: std::rc::Rc::new(|w, h| format!("{w}×{h}").into()),
                 };
                 let viewer = ImageViewer::new("file-image-viewer", file_name.clone())
                     .src(full)

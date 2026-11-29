@@ -51,11 +51,12 @@ impl Desk {
             .as_ref()
             .or_else(|| global.folders.first())
             .and_then(|dir| {
-                crate::scripts::config(dir)
+                self.held
+                    .get(&crate::desk::Place::new(self.pages.on, dir.clone()))?
                     .scripts
-                    .into_iter()
+                    .iter()
                     .find(|s| s.worktree)
-                    .map(|s| s.command)
+                    .map(|s| s.command.clone())
             });
         let desk_proj = cx.entity();
         let setup_row = SRow::new("worktree-setup", crate::tr("Setup action"))
@@ -315,14 +316,19 @@ impl Desk {
                             .variant(ButtonVariant::Tertiary)
                             .size(ButtonSize::Sm)
                             .disabled(locked)
-                            .on_click(move |_, _, cx| {
+                            .on_click(move |_, window, cx| {
                                 desk_choose.update(cx, |_, cx| {
                                     Desk::ask_folder(
-                                        &crate::tr("Make worktrees here"),
-                                        |d, f| {
+                                        "Make worktrees here",
+                                        |d, f, window, cx| {
+                                            let shown = Desk::shown(&f);
                                             d.edited_mut().worktrees = Some(f);
+                                            d.pages
+                                                .worktree_dir_input
+                                                .update(cx, |i, cx| i.set_value(shown, window, cx));
                                             d.save_edited();
                                         },
+                                        window,
                                         cx,
                                     );
                                 });

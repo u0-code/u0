@@ -749,7 +749,17 @@ impl Desk {
 
     /// Read what `@` can name in the session on screen, once.
     pub(crate) fn want_offers(&mut self) {
-        let Some(s) = self.session() else { return };
+        if let Some(key) = self.current {
+            self.want_offers_for(key);
+        }
+    }
+
+    /// Read what `@` (and `Link a pull request…`) can name in the session
+    /// `key`, once.
+    pub(crate) fn want_offers_for(&mut self, key: u64) {
+        let Some(s) = self.sessions.at(key) else {
+            return;
+        };
         let (folder, project) = (super::Place::folder_of(s), super::Place::project_of(s));
         if !self.files.contains_key(&folder) {
             self.files.insert(folder.clone(), Vec::new());

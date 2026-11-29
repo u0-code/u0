@@ -137,17 +137,30 @@ impl Desk {
         let cpu_total: f32 = processes.procs.iter().map(|p| p.cpu).sum();
         let trouble_count = self.pages.troubles.len();
 
-        let uptime_text = if processes.uptime_secs > 0 {
+        let offline = self.edited_offline();
+        let uptime_text = if offline {
+            crate::tr("Offline").to_string()
+        } else if processes.uptime_secs > 0 {
             format_uptime(processes.uptime_secs)
         } else {
             crate::tr("Running").to_string()
         };
+        let build_sub = if here {
+            crate::update::this_build()
+        } else {
+            self.machine(self.pages.on)
+                .and_then(|m| m.version.clone())
+                .unwrap_or_default()
+        };
+        let mut server_stat = StatBlock::new(crate::tr("Server"), uptime_text);
+        if !offline {
+            server_stat = server_stat.tone(StatTone::Success);
+        }
+        if !build_sub.is_empty() {
+            server_stat = server_stat.sub(build_sub);
+        }
         let stats = StatsGrid::new("maint-stats")
-            .child(
-                StatBlock::new(crate::tr("Server"), uptime_text)
-                    .sub(crate::update::this_build())
-                    .tone(StatTone::Success),
-            )
+            .child(server_stat)
             .child(
                 StatBlock::new(crate::tr("CPU"), format!("{cpu_total:.1}%")).sub(crate::tr_with(
                     "Load %{load} on %{cores} cores",
@@ -221,8 +234,8 @@ impl Desk {
                     .time(entry.time.clone())
                     .count(entry.count)
                     .texts(LogTroubleRowTexts {
+                        open: crate::tr("Open log"),
                         copy: crate::tr("Copy details"),
-                        ..LogTroubleRowTexts::default()
                     })
                     .on_copy(move |_, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(details.clone()));
@@ -447,8 +460,23 @@ impl Desk {
             .map(|(a, _)| (SharedString::from(a.clone()), self.mark_of(a)))
             .collect();
         let desk = cx.entity();
-        let mut texts = ProcessTreeTexts::default();
-        texts.headers[4] = crate::tr("Stop");
+        let texts = ProcessTreeTexts {
+            headers: [
+                crate::tr("Process"),
+                "PID".into(),
+                "CPU".into(),
+                crate::tr("Memory"),
+                crate::tr("Stop"),
+            ],
+            toggle: std::rc::Rc::new(|open, n| {
+                if open {
+                    crate::tr_with("Collapse %{name}", &[("name", &n)])
+                } else {
+                    crate::tr_with("Expand %{name}", &[("name", &n)])
+                }
+            }),
+            stop: std::rc::Rc::new(|n| crate::tr_with("Stop %{name}", &[("name", &n)])),
+        };
         let mut proc_tree = ProcessTree::new("diagnostics-procs-tree", tree)
             .render_mark(move |p| {
                 p.kind

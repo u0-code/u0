@@ -164,7 +164,7 @@ impl Desk {
             return;
         }
         let host = self.device_host();
-        if self.is_read_only_host(host) {
+        if self.is_read_only_host(host) || !self.settings_on(host).use_devices {
             return;
         }
         if self.sims.asked_host != Some(host) {
@@ -174,6 +174,8 @@ impl Desk {
             self.sims.screen = None;
             self.sims.screen_raw = None;
             self.sims.reading = false;
+            self.sims.axe_installing = false;
+            self.sims.axe_outcome = None;
             self.call(host, Call::Devices);
         }
         if let Some(device) = self.device().filter(|d| d.running)
@@ -430,15 +432,16 @@ impl Desk {
                 .child(act_btn)
         });
 
+        let is_no_sim = |m: &str| m == NO_SIMULATOR || m.starts_with(&format!("{NO_SIMULATOR}: "));
+        let no_sim_entry = missing.iter().find(|m| is_no_sim(m));
         let running_ios_no_sim = found
             .iter()
             .find(|d| !d.android && d.running)
-            .filter(|_| missing.iter().any(|m| m == NO_SIMULATOR));
-        let no_sim_alert = running_ios_no_sim.map(|d| {
-            let dir = (host == Host::HERE)
-                .then(crate::devices::active_developer_dir)
-                .flatten()
-                .map(|p| p.display().to_string());
+            .and_then(|d| no_sim_entry.map(|m| (d, m.as_str())));
+        let no_sim_alert = running_ios_no_sim.map(|(d, m)| {
+            let dir = m
+                .strip_prefix(&format!("{NO_SIMULATOR}: "))
+                .filter(|s| !s.is_empty());
             let words = match dir {
                 Some(dir) => crate::tr_with(
                     "Without AXe a simulator is touched in Simulator.app, and the Xcode in use (%{dir}) has none. Its screen shows here as pictures, one at a time.",
@@ -459,7 +462,7 @@ impl Desk {
         // While AXe installs, what is missing of it is not said: the busy line says it.
         let miss_rows = missing
             .iter()
-            .filter(|m| *m != NO_SIMULATOR && !(self.sims.axe_installing && *m == AXE))
+            .filter(|m| !(is_no_sim(m) || self.sims.axe_installing && *m == AXE))
             .map(|m| {
                 let text = if m == "Xcode, for iOS simulators (Linux)" {
                     crate::tr_with(

@@ -498,7 +498,7 @@ impl Desk {
                 match need_of(&slot.stage, &slot.auth) {
                     Some(Need::Settings) => {
                         d.close_popup(window, cx);
-                        d.open_tab(crate::pages::Tab::Agents, window, cx);
+                        d.open_agent(host, &id, window, cx);
                     }
                     Some(Need::SignIn) => d.sign_in_agent(host, &id, cx),
                     None => {}
@@ -509,7 +509,7 @@ impl Desk {
                 move |window, cx| {
                     desk.update(cx, |d, cx| {
                         d.close_popup(window, cx);
-                        d.open_tab(crate::pages::Tab::Agents, window, cx);
+                        d.settings_of(host, window, cx);
                     });
                 }
             });

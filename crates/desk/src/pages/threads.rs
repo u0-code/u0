@@ -310,11 +310,12 @@ impl Desk {
             .as_ref()
             .or_else(|| global.folders.first())
             .and_then(|dir| {
-                crate::scripts::config(dir)
+                self.held
+                    .get(&crate::desk::Place::new(self.pages.on, dir.clone()))?
                     .scripts
-                    .into_iter()
+                    .iter()
                     .find(|s| s.settle || s.stop)
-                    .map(|s| s.command)
+                    .map(|s| s.command.clone())
             });
         let desk_proj = cx.entity();
         let settle_hook_row = SRow::new("threads-settle-hook", crate::tr("Settle hook"))

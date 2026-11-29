@@ -98,12 +98,15 @@ impl GitAction {
 }
 
 /// What a project's folder holds: whether it is in a repository, else
-/// the repositories in it; and an icon of its own.
+/// the repositories in it; an icon of its own; and the scripts its
+/// `u0.json` names.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Held {
     pub repo: bool,
     pub repos: Vec<PathBuf>,
     pub icon: Option<PathBuf>,
+    #[serde(default)]
+    pub scripts: Vec<Script>,
 }
 
 /// The branch of `folder`, where the session `key` works, whether it is in
@@ -156,7 +159,8 @@ pub fn folders(dir: &Path) -> Vec<String> {
 
 /// What the project `folder` holds.
 pub fn read_project(folder: PathBuf) -> Event {
-    let repo = git::root(&folder).is_some();
+    let root = git::root(&folder);
+    let repo = root.is_some();
     Event::Held {
         held: Held {
             repo,
@@ -166,6 +170,9 @@ pub fn read_project(folder: PathBuf) -> Event {
                 git::repos(&folder)
             },
             icon: icon_of(&folder),
+            scripts: root
+                .map(|r| scripts::config(&r).scripts)
+                .unwrap_or_default(),
         },
         folder,
     }

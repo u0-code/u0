@@ -353,8 +353,17 @@ impl Desk {
                 VoiceInputPill::new("dictation", VoiceState::Error)
                     .error(failed)
                     .texts(VoiceTexts {
+                        recording: crate::tr("Listening"),
+                        starting: crate::tr("Waiting for speech recognition…"),
+                        downloading: std::rc::Rc::new(|n| {
+                            crate::tr_with("Downloading model %{n}%", &[("n", &n)])
+                        }),
+                        transcribing: crate::tr("Transcribing…"),
+                        cleaning: crate::tr("Tidying"),
+                        failed: crate::tr("Failed"),
                         dismiss: crate::tr("Dismiss"),
-                        ..VoiceTexts::default()
+                        discard: crate::tr("Cancel"),
+                        stop: crate::tr("Stop"),
                     })
                     .on_cancel(move |_, cx| {
                         desk_dismiss.update(cx, Desk::dismiss_dictation_error);
@@ -385,10 +394,15 @@ impl Desk {
                 .texts(VoiceTexts {
                     recording,
                     starting: crate::tr("Waiting for speech recognition…"),
+                    downloading: std::rc::Rc::new(|n| {
+                        crate::tr_with("Downloading model %{n}%", &[("n", &n)])
+                    }),
+                    transcribing: crate::tr("Transcribing…"),
                     cleaning: crate::tr("Tidying"),
+                    failed: crate::tr("Failed"),
+                    dismiss: crate::tr("Dismiss"),
                     discard: crate::tr("Cancel"),
                     stop: stop_label,
-                    ..VoiceTexts::default()
                 })
                 .on_stop(move |_, cx| {
                     desk_stop.update(cx, Desk::finish_dictation);
@@ -867,6 +881,8 @@ impl Desk {
                 "Send · %{keys} to go on in the background",
                 &[("keys", &other)],
             ),
+            queue_message: crate::tr("Send after this turn finishes"),
+            queue_inline: format!("{} ↵", crate::tr("Queue")).into(),
             steer: crate::tr("Steer"),
             steer_title: crate::tr("Interrupt the current step and send now"),
             queue: crate::tr("Queue"),
@@ -874,7 +890,8 @@ impl Desk {
             stop: crate::tr("Stop"),
             stop_title: crate::keys::hint(cx, &crate::tr("Stop the turn"), "stop").into(),
             stop_short: crate::keys::hint(cx, &crate::tr("Stop the turn"), "stop").into(),
-            ..PrimaryActionTexts::default()
+            answer: crate::tr("Send"),
+            submitting: crate::tr("Sending…"),
         };
         let disabled = empty || over || has_offers || self.dictation.is_some();
         if working {
@@ -1618,13 +1635,15 @@ impl Desk {
                         ComposerAttachmentStrip::new("composer-images", strip_images, Vec::new())
                             .in_composer(true)
                             .texts(AttachmentTexts {
+                                upload_failed: crate::tr("Failed"),
+                                retry: crate::tr("Try again"),
+                                uploading: crate::tr("Loading…"),
                                 remove: std::rc::Rc::new(|name| {
                                     crate::tr_with("Remove %{name}", &[("name", &name)])
                                 }),
                                 open: std::rc::Rc::new(|name| {
                                     crate::tr_with("Open %{name}", &[("name", &name)])
                                 }),
-                                ..AttachmentTexts::default()
                             })
                             .on_open(move |name, _, cx| {
                                 if let Some(&(_, ix)) = opened.iter().find(|(n, _)| *n == name) {
@@ -1900,6 +1919,8 @@ impl Desk {
                 .single_line(true)
                 .bordered(true)
                 .texts(QueuedRunsTexts {
+                    count: std::rc::Rc::new(|n| crate::tr_with("%{n} queued", &[("n", &n)])),
+                    error: crate::tr("Could not send queued message"),
                     editing: crate::tr("Editing"),
                     editing_aria: crate::tr("The waiting message, being edited"),
                     cancel: crate::tr("Cancel"),
@@ -1908,7 +1929,6 @@ impl Desk {
                     edit: crate::tr("Edit"),
                     remove: crate::tr("Remove"),
                     earlier: crate::tr("Earlier"),
-                    ..QueuedRunsTexts::default()
                 })
                 .on_earlier(move |n, _, cx| {
                     earlier.update(cx, |this, cx| this.queue_earlier(n, cx));

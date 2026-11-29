@@ -748,12 +748,7 @@ impl Desk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if self.is_read_only_host(self.pages.on) {
-            self.pages.on = Host::HERE;
-            self.pages.agent = None;
-            self.pages.project = None;
-            self.pages.scope = None;
-        }
+        self.set_settings_host(self.pages.on);
         let query = self
             .pages
             .settings_search
@@ -1078,7 +1073,7 @@ impl Desk {
                     && hosts.contains(&Host(h))
                 {
                     desk_machine.update(cx, |this, cx| {
-                        this.pages.on = Host(h);
+                        this.set_settings_host(Host(h));
                         this.pages.agent = None;
                         this.pages.project = None;
                         this.pages.scope = None;

@@ -416,7 +416,7 @@ impl Desk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.pages.on = Host::HERE;
+        self.set_settings_host(Host::HERE);
         if read_only {
             self.pages.grant.scope = Scope::Read;
             self.pages.grant.days = Some(1);
@@ -1085,9 +1085,25 @@ impl Desk {
             let pending_for_ok = pending.clone();
             let texts = PairConfirmTexts {
                 title: Rc::new(|d| crate::tr_with("Pair with “%{host}”?", &[("host", &d)])),
+                body: crate::tr(
+                    "It will see your sessions and can send messages to agents on this Mac.",
+                ),
+                fingerprint: crate::tr("Fingerprint"),
+                check: Rc::new(|d| {
+                    crate::tr_with(
+                        "Check it matches the one shown on %{device}.",
+                        &[("device", &d)],
+                    )
+                }),
                 control: crate::tr("Also let it control this Mac"),
+                control_detail: Rc::new(|d| {
+                    crate::tr_with(
+                        "Start sessions, approve commands and run terminals from %{device}.",
+                        &[("device", &d)],
+                    )
+                }),
+                deny: crate::tr("Don’t pair"),
                 allow: crate::tr("Pair"),
-                ..PairConfirmTexts::default()
             };
             div().flex_1().min_w(px(0.)).child(
                 PairConfirmSheet::new("modal-pair-confirm-sheet")

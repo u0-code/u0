@@ -747,11 +747,15 @@ impl Desk {
         .in_diff(true)
         .comments([you])
         .texts(ReviewThreadTexts {
+            reply: crate::tr("Reply…"),
+            reply_label: crate::tr("Reply"),
+            resolve: crate::tr("Resolve conversation"),
+            unresolve: crate::tr("Unresolve"),
+            add_to_chat: crate::tr("Add to thread"),
             pending: crate::tr("Pending"),
             not_sent: crate::tr("Not sent yet"),
             edit: crate::tr("Edit"),
             delete: crate::tr("Delete"),
-            ..ReviewThreadTexts::default()
         })
         .on_edit(move |window, cx| {
             let p = edit_path.clone();

@@ -311,8 +311,19 @@ mod tests {
         for file in files {
             let content = std::fs::read_to_string(&file).unwrap();
             let prod = content.split("#[cfg(test)]").next().unwrap_or(&content);
+            assert!(
+                !prod.contains("Texts::default()"),
+                "{} uses English-only u0ui Texts::default(); populate fields via crate::tr / crate::tr_with",
+                file.display()
+            );
             let mut found = Vec::new();
-            for pat in ["crate::tr(", "crate::tr_with(", "SGroup::new("] {
+            for pat in [
+                "crate::tr(",
+                "crate::tr_with(",
+                "SGroup::new(",
+                "Self::ask_folder(",
+                "Desk::ask_folder(",
+            ] {
                 extract_strings_in_first_arg(prod, pat, &mut found);
             }
             for item in found {

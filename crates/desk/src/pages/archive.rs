@@ -213,7 +213,7 @@ impl Desk {
                 let cols = vec![
                     DataTableColumn::new("thread", crate::tr("Thread")),
                     DataTableColumn::new("project", crate::tr("Project")).render(|val, _| {
-                        let is_none = val.as_ref() == "No project";
+                        let is_none = val.as_ref() == crate::tr("No project").as_ref();
                         div()
                             .truncate()
                             .when(is_none, |d| d.text_color(theme::text2()))

@@ -23,8 +23,9 @@ pub enum Sub {
     Make,
     /// A pull request or issue of the project, linked to the session.
     Link,
-    /// Tags of the session on screen: those used anywhere, or a new one.
-    Tag,
+    /// Tags of the given session (`None`: the session on screen): those used
+    /// anywhere, or a new one.
+    Tag(Option<u64>),
     /// Switch or hand off this thread's coding agent (`Dialogs` board).
     Agent,
 }
@@ -39,7 +40,7 @@ impl Sub {
             Self::Clone => "Clone a repository",
             Self::Make => "New project",
             Self::Link => "Link a pull request or issue",
-            Self::Tag => "Tag the thread",
+            Self::Tag(_) => "Tag the thread",
             Self::Agent => "Switch agent",
         }
     }
@@ -48,7 +49,7 @@ impl Sub {
     pub(super) fn placeholder(self) -> &'static str {
         match self {
             Self::NewIn | Self::Look | Self::Link => "Search…",
-            Self::Tag => "A tag, or one used before",
+            Self::Tag(_) => "A tag, or one used before",
             Self::Add => "Enter project path (e.g. ~/projects/my-app)",
             Self::Clone => "owner/name or URL",
             Self::Make => "Project name",
@@ -140,11 +141,11 @@ impl Desk {
     }
 
     /// Open the Tag subpage in the command palette (`Tags…` in thread menu).
-    pub fn open_tag_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_tag_page(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
         if !self.palette.open {
             self.toggle_palette(window, cx);
         }
-        self.palette_page(Sub::Tag, window, cx);
+        self.palette_page(Sub::Tag(Some(key)), window, cx);
     }
 
     /// Keys the palette takes: `↑`/`↓` move the highlight across rows,
@@ -333,10 +334,14 @@ impl Desk {
                 ));
                 return narrowed(rows, typed);
             }
-            Sub::Tag => {
-                let Some(s) = self.session().filter(|s| !self.is_read_only_host(s.host)) else {
+            Sub::Tag(target_key) => {
+                let target = target_key
+                    .and_then(|k| self.sessions.at(k))
+                    .or_else(|| self.session());
+                let Some(s) = target.filter(|s| !self.is_read_only_host(s.host)) else {
                     return Some(vec![(String::new(), Vec::new())]);
                 };
+                let key = s.key;
                 let on = s.meta.tags.clone();
                 let mut all: Vec<String> = (self.sessions.all.iter())
                     .flat_map(|s| s.meta.tags.iter().cloned())
@@ -350,7 +355,7 @@ impl Desk {
                         end: on
                             .contains(&t)
                             .then(|| (crate::tr("Tagged").to_string(), crate::theme::faint())),
-                        ..Row::new("list", format!("#{t}"), Act::Tag(t))
+                        ..Row::new("list", format!("#{t}"), Act::Tag(key, t))
                     })
                     .collect();
                 if !word.is_empty() && !word.contains(char::is_whitespace) {
@@ -361,7 +366,7 @@ impl Desk {
                             Row::new(
                                 "plus",
                                 crate::tr_with("Tag it #%{word}", &[("word", &word)]),
-                                Act::Tag(word),
+                                Act::Tag(key, word),
                             ),
                         );
                     }

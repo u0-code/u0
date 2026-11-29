@@ -2056,11 +2056,7 @@ impl Desk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.is_read_only_host(self.pages.on) {
-            self.pages.on = hub::Host::HERE;
-            self.pages.project = None;
-            self.pages.scope = None;
-        }
+        self.set_settings_host(self.pages.on);
         self.pages.tab = tab;
         self.pages.agent = None;
         self.pages.scroll_gen = self.pages.scroll_gen.wrapping_add(1);
@@ -2172,7 +2168,11 @@ impl Desk {
                 (self.pages.guides).update(cx, |i, cx| i.set_value(w.guides, window, cx));
             }
             crate::pages::Tab::Appearance => self.read_themes(cx),
-            crate::pages::Tab::SourceControl => self.call(on, Call::Forges),
+            crate::pages::Tab::SourceControl => {
+                self.pages.forges.clear();
+                self.pages.hosts_editing = None;
+                self.call(on, Call::Forges);
+            }
             // Its fields hold what the machine shown has.
             crate::pages::Tab::Worktrees => {
                 let s = self.settings_on(on);
@@ -2189,11 +2189,16 @@ impl Desk {
             }
             crate::pages::Tab::Secrets => {
                 self.pages.secret_providers.clear();
+                self.pages.secret_refs.clear();
                 self.pages.secrets_error = None;
+                self.pages.secrets_adding = false;
                 self.call(on, Call::Secrets);
             }
             crate::pages::Tab::Usage => self.read_used(),
             crate::pages::Tab::Diagnostics => {
+                self.pages.processes = Default::default();
+                self.pages.troubles.clear();
+                self.pages.tidied = None;
                 self.diagnose(on);
                 let otlp = self
                     .settings_on(on)
@@ -2209,12 +2214,18 @@ impl Desk {
                 self.measure();
             }
             crate::pages::Tab::Devices => {
+                if self.edited_offline() {
+                    self.pages.shared = None;
+                }
                 self.call(on, Call::Share(crate::share::Share::Look));
                 self.read_servers();
             }
             crate::pages::Tab::Workflows => self.read_flows(window, cx),
             // Where a webhook task is called from, and the workflows it can start.
             crate::pages::Tab::Tasks => {
+                if self.edited_offline() {
+                    self.pages.shared = None;
+                }
                 self.call(on, Call::Share(crate::share::Share::Look));
                 self.read_flows(window, cx);
             }
@@ -2234,18 +2245,51 @@ impl Desk {
         self.keys_refused = refused;
     }
 
-    /// Open the settings on the server `host`'s own: its agents first.
-    pub fn settings_of(&mut self, host: hub::Host, window: &mut Window, cx: &mut Context<Self>) {
+    /// Switch the server the settings dialog's per-machine pages act on,
+    /// clamping read-only servers to `Host::HERE` and clearing per-server
+    /// snapshots whenever `self.pages.on` changes.
+    pub(crate) fn set_settings_host(&mut self, host: hub::Host) {
         let host = if self.is_read_only_host(host) {
             hub::Host::HERE
         } else {
             host
         };
-        if self.pages.on != host {
-            self.pages.on = host;
-            self.pages.project = None;
-            self.pages.scope = None;
+        if self.pages.on == host {
+            return;
         }
+        self.pages.on = host;
+        self.pages.agent = None;
+        self.pages.project = None;
+        self.pages.scope = None;
+        self.pages.shared = None;
+        self.pages.offered = None;
+        self.pages.route = None;
+        self.pages.recently_approved = None;
+        self.pages.forges.clear();
+        self.pages.hosts_editing = None;
+        self.pages.secret_providers.clear();
+        self.pages.secret_refs.clear();
+        self.pages.secrets_error = None;
+        self.pages.secrets_adding = false;
+        self.pages.sizes = crate::tidy::StorageReport::default();
+        self.pages.tidied = None;
+        self.pages.processes = Default::default();
+        self.pages.troubles.clear();
+        self.pages.device_tools.clear();
+        self.pages.device_list.clear();
+        self.pages.confirm_remove_project = None;
+        self.pages.proj_adding_action = false;
+        self.pages.show_add_custom_agent = false;
+        self.pages.show_add_instance = false;
+        self.pages.agent_show_add_account = false;
+        self.pages.agent_signing_in = None;
+        self.tasks.draft = None;
+        self.pages.confirm_delete_task = false;
+    }
+
+    /// Open the settings on the server `host`'s own: its agents first.
+    pub fn settings_of(&mut self, host: hub::Host, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_settings_host(host);
         self.open_tab(crate::pages::Tab::Agents, window, cx);
     }
 

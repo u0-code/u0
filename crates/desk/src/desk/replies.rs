@@ -285,10 +285,7 @@ impl Desk {
                     && scope == crate::access::Scope::Read
                     && self.pages.on == host
                 {
-                    self.pages.on = Host::HERE;
-                    self.pages.project = None;
-                    self.pages.scope = None;
-                    self.pages.agent = None;
+                    self.set_settings_host(Host::HERE);
                     self.flows.list.clear();
                     self.flows.runs = Ok(Vec::new());
                 }
@@ -390,8 +387,15 @@ impl Desk {
                 crate::markdown::fetched_at(url, picture.ok());
             }
             Event::FileRead { path, body } => {
-                self.file_read(&path, body, window, cx);
-                self.apply_pending_jump(&path, window, cx);
+                if self
+                    .viewer
+                    .active_place
+                    .as_ref()
+                    .is_some_and(|p| p.host == host)
+                {
+                    self.file_read(&path, body, window, cx);
+                    self.apply_pending_jump(&path, window, cx);
+                }
             }
             Event::Forge {
                 folder,
@@ -521,7 +525,7 @@ impl Desk {
                 repos,
                 summaries,
                 scripts,
-            } => self.looked(key, &folder, branch, repo, repos, summaries, scripts),
+            } => self.looked(host, key, &folder, branch, repo, repos, summaries, scripts),
             Event::TermOpened { id, result } => self.terminal_opened(id, result),
             Event::TermOutput { id, bytes } => {
                 if let Some(t) = self.drawer.terminals.iter_mut().find(|t| t.id == id) {
@@ -563,8 +567,16 @@ impl Desk {
                     self.devices_listed(found, missing);
                 }
             }
-            Event::AxeInstalled(result) => self.axe_installed(result),
-            Event::Screen { id, picture } => self.device_screen(id, picture),
+            Event::AxeInstalled(result) => {
+                if self.sims.asked_host == Some(host) {
+                    self.axe_installed(result);
+                }
+            }
+            Event::Screen { id, picture } => {
+                if self.sims.asked_host == Some(host) {
+                    self.device_screen(id, picture);
+                }
+            }
             Event::Held { folder, held } => {
                 self.held.insert(at(folder), held);
             }

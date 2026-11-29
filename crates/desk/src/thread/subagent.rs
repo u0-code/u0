@@ -116,6 +116,7 @@ impl Desk {
         let open = default_open != self.expanded.contains(&fold_key);
         let toggle_key = fold_key.clone();
         let desk = cx.entity();
+        let parent_key = s.key;
         let bar = SubagentBar::new(
             SharedString::from(format!("subbar-{}-{}", s.key, children[0])),
             statuses,
@@ -137,10 +138,11 @@ impl Desk {
             },
             crate::tr("View all"),
         )
-        .on_view_all(move |_, cx| {
+        .on_view_all(move |window, cx| {
             desk.update(cx, |this, cx| {
                 this.toggle(&toggle_key, cx);
                 if this.settings.open_subagents == SubagentPlace::RightPanel {
+                    this.focus_session(parent_key, window, cx);
                     this.open_surface(crate::aside::Surface::Details, cx);
                 }
             });

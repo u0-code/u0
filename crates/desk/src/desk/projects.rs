@@ -381,32 +381,38 @@ impl Desk {
     }
 
     /// Ask for the folder new and cloned projects go in on this Mac.
-    pub fn choose_parent(cx: &mut Context<Self>) {
+    pub fn choose_parent(window: &mut gpui::Window, cx: &mut Context<Self>) {
         Self::ask_folder(
             "Put them here",
-            |d, folder| {
+            |d, folder, _, _| {
                 d.settings.projects_in = Some(folder);
                 d.save_settings();
             },
+            window,
             cx,
         );
     }
 
     /// Ask for a folder, the button saying `prompt`, and hand the one
     /// chosen to `then`.
-    pub fn ask_folder(prompt: &str, then: fn(&mut Self, PathBuf), cx: &mut Context<Self>) {
+    pub fn ask_folder(
+        prompt: &str,
+        then: fn(&mut Self, PathBuf, &mut gpui::Window, &mut Context<Self>),
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
         let answer = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
             prompt: Some(crate::tr(prompt)),
         });
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = answer.await
                 && let Some(folder) = paths.into_iter().next()
             {
-                let _ = this.update(cx, |this, cx| {
-                    then(this, folder);
+                let _ = this.update_in(cx, |this, window, cx| {
+                    then(this, folder, window, cx);
                     cx.notify();
                 });
             }

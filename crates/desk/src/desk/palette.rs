@@ -84,8 +84,8 @@ enum Act {
     /// A pull request or issue linked to the session on screen, or
     /// unlinked where it was.
     Link(crate::store::Link),
-    /// A tag put on the session on screen, or taken off where it was.
-    Tag(String),
+    /// A tag put on the session `key`, or taken off where it was.
+    Tag(u64, String),
     /// Switch or hand off the thread to another agent (`Switch agent`).
     SwitchAgent(String),
     /// The thread's item `n` (a waiting request) brought into view.
@@ -713,7 +713,7 @@ impl Desk {
                 rows.push(Row::new(
                     "list",
                     crate::tr("Tag the thread"),
-                    Act::Sub(Sub::Tag),
+                    Act::Sub(Sub::Tag(None)),
                 ));
                 if s.repo {
                     rows.push(Row::new(
@@ -1269,7 +1269,7 @@ impl Desk {
                 return cx.notify();
             }
 
-            Act::ChooseParent => return Self::choose_parent(cx),
+            Act::ChooseParent => return Self::choose_parent(window, cx),
             Act::Clone(url) => return self.start_clone(self.palette.on, url, cx),
             Act::CancelClone => return self.cancel_clone(cx),
             _ => {}
@@ -1346,13 +1346,12 @@ impl Desk {
                     self.link(key, link);
                 }
             }
-            Act::Tag(tag) => {
+            Act::Tag(key, tag) => {
                 let writable = self
-                    .current
-                    .and_then(|key| self.sessions.at(key))
+                    .sessions
+                    .at(key)
                     .is_some_and(|s| !self.is_read_only_host(s.host));
-                if writable && let Some(s) = self.current.and_then(|key| self.sessions.at_mut(key))
-                {
+                if writable && let Some(s) = self.sessions.at_mut(key) {
                     if let Some(at) = s.meta.tags.iter().position(|t| *t == tag) {
                         s.meta.tags.remove(at);
                     } else {

@@ -129,8 +129,8 @@ impl Desk {
                     .disabled(on != crate::hub::Host::HERE)
                     .button(crate::tr("Choose…"), ButtonVariant::Tertiary, {
                         let d_parent = cx.entity();
-                        move |_, cx| {
-                            d_parent.update(cx, |_, cx| Desk::choose_parent(cx));
+                        move |window, cx| {
+                            d_parent.update(cx, |_, cx| Desk::choose_parent(window, cx));
                         }
                     }),
                     self.srow(
@@ -705,7 +705,7 @@ impl Desk {
                 .size(ButtonSize::Sm)
                 .icon(CarbonIcon::Add)
                 .disabled(!can_pick_external)
-                .on_click(move |_, _, cx| {
+                .on_click(move |_, window, cx| {
                     let dir = dir_ext.clone();
                     if dir.host != crate::hub::Host::HERE {
                         return;
@@ -713,8 +713,8 @@ impl Desk {
                     desk_ext.update(cx, |this, cx| {
                         this.pages.project = Some(dir);
                         Desk::ask_folder(
-                            &crate::tr("Add external folder"),
-                            |d, f| {
+                            "Add external folder",
+                            |d, f, _, _| {
                                 if let Some(dir) = d.pages.project.clone()
                                     && dir.host == crate::hub::Host::HERE
                                 {
@@ -725,6 +725,7 @@ impl Desk {
                                     }
                                 }
                             },
+                            window,
                             cx,
                         );
                     });
@@ -744,9 +745,11 @@ impl Desk {
         cx: &mut Context<Self>,
     ) -> SGroup {
         let offline = self.edited_offline();
-        let cfg = crate::scripts::config(&folder.folder);
-        let mut rows: Vec<(SharedString, AnyElement)> = cfg
-            .scripts
+        let scripts = self
+            .held
+            .get(folder)
+            .map_or(&[][..], |h| h.scripts.as_slice());
+        let mut rows: Vec<(SharedString, AnyElement)> = scripts
             .iter()
             .enumerate()
             .map(|(ix, sc)| {
@@ -765,8 +768,9 @@ impl Desk {
                 )
                 .kind(kind)
                 .texts(ScriptRowTexts {
+                    run: std::rc::Rc::new(|name| crate::tr_with("Run %{name}", &[("name", &name)])),
+                    stop: crate::tr("Stop"),
                     edit: std::rc::Rc::new(|_| crate::tr("Remove")),
-                    ..ScriptRowTexts::default()
                 });
                 if !offline {
                     row = row.on_edit(move |_, cx| {
@@ -1063,7 +1067,10 @@ impl Desk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.pages.on = folder.host;
+        if self.is_read_only_host(folder.host) {
+            return;
+        }
+        self.set_settings_host(folder.host);
         self.pages.project = Some(folder.clone());
         self.open_tab(super::Tab::Projects, window, cx);
     }

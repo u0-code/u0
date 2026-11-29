@@ -129,6 +129,7 @@ impl Desk {
     /// it, and in a repository what is not committed there is read.
     pub(crate) fn looked(
         &mut self,
+        host: crate::hub::Host,
         key: u64,
         folder: &std::path::Path,
         branch: Option<String>,
@@ -137,14 +138,21 @@ impl Desk {
         summaries: Vec<crate::git::RepoSummary>,
         scripts: Vec<crate::scripts::Script>,
     ) {
-        let Some(host) = self.sessions.at(key).map(|s| s.host) else {
-            return;
-        };
+        let place = super::Place::new(host, folder.to_path_buf());
+        let entry = self.held.entry(place).or_default();
+        entry.repo = repo;
+        entry.repos.clone_from(&repos);
+        entry.scripts.clone_from(&scripts);
+        for s in self.sessions.all.iter_mut().filter(|s| {
+            s.host == host && (s.meta.folder == folder || (key == 0 && s.meta.project == folder))
+        }) {
+            s.scripts.clone_from(&scripts);
+        }
         let under = self.worktree_folders(host);
         let Some(s) = self
             .sessions
             .at_mut(key)
-            .filter(|s| s.meta.folder == folder)
+            .filter(|s| s.host == host && s.meta.folder == folder)
         else {
             return;
         };

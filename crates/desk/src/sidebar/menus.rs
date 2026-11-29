@@ -43,6 +43,7 @@ enum Plan {
 )]
 struct Facts {
     key: u64,
+    local: bool,
     read_only: bool,
     pinned: bool,
     settled: bool,
@@ -157,6 +158,7 @@ impl Desk {
         let busy = matches!(s.state, State::Working | State::Opening);
         Facts {
             key: s.key,
+            local: s.host == Host::HERE,
             read_only: self.is_read_only_host(s.host),
             pinned: s.meta.flags.pinned.is_some(),
             settled: s.meta.flags.settled.is_some(),
@@ -359,13 +361,8 @@ fn thread_menu(menu: PopupMenu, f: &Facts, here: bool, desk: &Entity<Desk>, cx: 
             crate::tr("Share read only with a device…"),
             CarbonIcon::Share,
             String::new(),
-            f.read_only,
-            on(|d, _, window, cx| {
-                d.pages.grant.scope = crate::access::Scope::Read;
-                d.share(crate::share::Share::Serve(true));
-                d.new_link();
-                d.open_tab(crate::pages::Tab::Devices, window, cx);
-            }),
+            f.read_only || !f.local,
+            on(|d, _, window, cx| d.open_pairing_dialog(true, window, cx)),
         ))
         .item(shortcut_item(
             crate::tr("Link a pull request…"),
@@ -379,7 +376,7 @@ fn thread_menu(menu: PopupMenu, f: &Facts, here: bool, desk: &Entity<Desk>, cx: 
             CarbonIcon::Tag,
             String::new(),
             f.read_only,
-            on(|d, _, window, cx| d.open_tag_page(window, cx)),
+            on(Desk::open_tag_page),
         ))
         .separator()
         .item(shortcut_item(

@@ -1761,6 +1761,7 @@ mod tests {
                     repo: true,
                     repos: Vec::new(),
                     icon: Some(dir.join("icon.png")),
+                    scripts: vec![script.clone()],
                 },
             },
             Event::Notice(Err(("Couldn't write u0.json".into(), "no".into()))),

@@ -990,7 +990,16 @@ impl Desk {
             progress: Rc::new(|done, all| {
                 crate::tr_with("%{done} of %{all} done", &[("done", &done), ("all", &all)])
             }),
-            ..PlanChecklistTexts::default()
+            state: Rc::new(|s| {
+                let label = match s {
+                    PlanStatus::InProgress => crate::tr("In progress"),
+                    PlanStatus::Done => crate::tr("Done"),
+                    PlanStatus::Pending => crate::tr("Pending"),
+                    PlanStatus::NeedsYou => crate::tr("Needs you"),
+                    PlanStatus::Skipped => crate::tr("Skipped"),
+                };
+                format!(" ({label})").into()
+            }),
         };
         ThreadDetailsSection::new("det-plan", crate::tr(Detail::Plan.head()))
             .count(count)

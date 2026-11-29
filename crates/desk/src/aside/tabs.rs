@@ -159,6 +159,10 @@ impl Desk {
         if *surface == Surface::Details && !self.details_in_aside() {
             return false;
         }
+        if *surface == Surface::Devices && s.is_some_and(|s| !self.settings_on(s.host).use_devices)
+        {
+            return false;
+        }
         if let Some(s) = s
             && self.is_read_only_host(s.host)
         {
@@ -193,16 +197,11 @@ impl Desk {
 
     /// Show `surface` in the column, opening it if it is not open.
     pub fn open_surface(&mut self, surface: Surface, cx: &mut Context<Self>) {
-        let disallowed_guest = self.session().is_some_and(|s| {
-            self.is_read_only_host(s.host)
-                && !surface_allowed_for_guest(&surface, self.settings_on(s.host).pr_sharing)
-        });
-        let surface =
-            if disallowed_guest || (surface == Surface::Details && !self.details_in_aside()) {
-                Surface::Diff
-            } else {
-                surface
-            };
+        let surface = if self.surface_visible(self.session(), &surface) {
+            surface
+        } else {
+            Surface::Diff
+        };
         if surface == Surface::Terminal
             && self.session_terminals().is_empty()
             && let Some((key, dir)) = self.session().map(|s| (s.key, s.meta.folder.clone()))
@@ -259,12 +258,20 @@ impl Desk {
 
     /// Open the tab closed last again.
     pub fn reopen_tab(&mut self, cx: &mut Context<Self>) {
-        let guest_pr = self
-            .session()
-            .filter(|s| self.is_read_only_host(s.host))
-            .map(|s| self.settings_on(s.host).pr_sharing);
+        let allowed: Vec<Surface> = {
+            let sess = self.session();
+            self.column()
+                .map(|c| {
+                    c.closed
+                        .iter()
+                        .filter(|s| self.surface_visible(sess, s))
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
         if let Some(c) = self.column_mut() {
-            c.reopen(|s| guest_pr.is_none_or(|pr| surface_allowed_for_guest(s, pr)));
+            c.reopen(|s| allowed.contains(s));
         }
         if self.surface() != Some(Surface::Diff) {
             self.panes.whole = false;
