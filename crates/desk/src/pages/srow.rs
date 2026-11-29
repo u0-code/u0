@@ -5,7 +5,7 @@
 
 use std::rc::Rc;
 
-use gpui::component::{input::InputState, scroll::ScrollableElement as _};
+use gpui::component::scroll::ScrollableElement as _;
 use gpui::{
     AnyElement, App, BoxShadow, ElementId, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
@@ -17,7 +17,7 @@ use u0ui::{
         button::{Button, ButtonSize, ButtonVariant},
         empty::{Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle},
         form::FieldSize,
-        input::Input as CarbonInput,
+        input::{Input as CarbonInput, InputState},
         list_box::ListItem,
         select::Select,
         switch::{Switch, SwitchSize},

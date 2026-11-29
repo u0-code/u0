@@ -299,7 +299,7 @@ impl Desk {
         id: &'static str,
         title: &'static str,
         about: &'static str,
-        field: fn(&super::Pages) -> &gpui::Entity<gpui::component::input::InputState>,
+        field: fn(&super::Pages) -> &gpui::Entity<u0ui::components::input::InputState>,
         of: fn(&mut Settings) -> &mut String,
         faces: &Faces,
         cx: &mut Context<Self>,

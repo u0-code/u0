@@ -2325,6 +2325,8 @@ impl Render for Desk {
                 .text_size(px(BODY))
                 .text_color(theme::text())
                 .child(self.welcome_view(&faces, lights, cx))
+                .children(self.telemetry_consent_overlay(window, cx))
+                .children(self.pairing_dialog_overlay(window, cx))
                 .children(self.notices_overlay(window, cx));
         }
         let width = f32::from(window.viewport_size().width);
@@ -2544,6 +2546,11 @@ impl Render for Desk {
             .children(self.zoomed(&faces, window, cx))
             .children(self.attached_image_dialog(cx))
             .children(self.thread_dialog_overlay(window, cx))
+            .when(!self.pages.open, |d| {
+                d.children(self.remove_project_dialog_overlay(cx))
+            })
+            .children(self.pairing_dialog_overlay(window, cx))
+            .children(self.telemetry_consent_overlay(window, cx))
             .children(self.palette_overlay(window, cx))
             .children(self.notices_overlay(window, cx))
     }

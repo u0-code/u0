@@ -5,25 +5,26 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::component::WindowExt as _;
 use gpui::{AnyElement, Context, Div, SharedString, Window, div, prelude::*, px};
 use u0ui::{
     components::{
-        badge::{Badge, BadgeSize, BadgeVariant},
+        alert_dialog::AlertDialog,
         button::{Button as CarbonButton, ButtonSize, ButtonVariant},
-        checkbox::Checkbox,
         dropdown_menu::{DropdownMenu, DropdownMenuKind, DropdownMenuSize},
         form::FieldSize,
         input::Input as CarbonInput,
         list_box::ListItem,
         menu::MenuItem,
         select::Select,
-        textarea::Textarea as CarbonTextarea,
     },
     icons::{CarbonIcon, Icon as CarbonGlyph},
     theme::LayerLevel,
-    tokens::ColorRole,
-    u0::settings::{ScriptRow, ScriptRowTexts},
+    tokens::{ColorRole, TypeStyle},
+    typography::TypeStyled as _,
+    u0::{
+        primitives::{EnvVar, KeyValueEditor, key_value_editor::is_duplicate},
+        settings::{ScriptRow, ScriptRowTexts},
+    },
 };
 
 use super::srow::{SGroup, SRow, carbon_page, whole_row};
@@ -493,7 +494,7 @@ impl Desk {
             SGroup::of("", settings_rows),
             self.project_repositories_group(folder, &name, cx),
             self.project_actions_group(folder, &name, cx),
-            self.project_env_group(folder, &name, faces, cx),
+            self.project_env_group(folder, &name, cx),
         ]
     }
 
@@ -843,298 +844,103 @@ impl Desk {
         &self,
         folder: &Place,
         project_name: &str,
-        faces: &Faces,
         cx: &mut Context<Self>,
     ) -> SGroup {
         let prefs = self.prefs(folder);
-        let mut rows: Vec<(SharedString, AnyElement)> = prefs
+        let seed: Vec<EnvVar> = prefs
             .env
             .iter()
-            .enumerate()
-            .map(|(ix, (k, v))| {
-                let is_secret = v.starts_with("secret:");
-                let display_val = if is_secret {
-                    v.strip_prefix("secret:")
-                        .map_or_else(|| v.clone(), |r| format!("•••••••• ({r})"))
+            .map(|(k, v)| {
+                if let Some(sec_name) = v.strip_prefix("secret:") {
+                    EnvVar::new(k.clone(), format!("secret:{sec_name}")).secret(true)
                 } else {
-                    v.clone()
-                };
-                let (desk_rm, dir_rm, key_rm) = (cx.entity(), folder.clone(), k.clone());
-                whole_row(
-                    SharedString::from(format!("proj-env-{ix}")),
-                    format!("{k} env variable"),
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(12.))
-                        .w_full()
-                        .child(
-                            ui::mono(faces, k.clone())
-                                .w(px(180.))
-                                .truncate()
-                                .text_size(px(13.))
-                                .text_color(theme::text()),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .items_center()
-                                .gap(px(8.))
-                                .when(is_secret, |d| {
-                                    d.child(
-                                        Badge::new(crate::tr("Secret"))
-                                            .variant(BadgeVariant::Blue)
-                                            .size(BadgeSize::Sm),
-                                    )
-                                })
-                                .child(
-                                    ui::mono(faces, display_val)
-                                        .truncate()
-                                        .text_size(px(12.))
-                                        .text_color(theme::text2()),
-                                ),
-                        )
-                        .child(
-                            CarbonButton::new(
-                                SharedString::from(format!("proj-env-rm-{ix}")),
-                                crate::tr("Remove"),
-                            )
-                            .variant(ButtonVariant::Ghost)
-                            .size(ButtonSize::Sm)
-                            .on_click(move |_, _, cx| {
-                                let k = key_rm.clone();
-                                desk_rm.update(cx, |d, cx| {
-                                    d.set_prefs(&dir_rm, cx, |p| {
-                                        p.env.remove(&k);
-                                    });
-                                });
-                            }),
-                        ),
-                )
+                    EnvVar::new(k.clone(), v.clone())
+                }
             })
             .collect();
-
-        if self.pages.proj_adding_env {
-            let (d_save, d_sec, d_cancel) = (cx.entity(), cx.entity(), cx.entity());
-            let dir_save = folder.clone();
-            rows.push(whole_row(
-                "proj-add-env-form",
-                "add variable env",
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .w_full()
-                    .child(
-                        div().w(px(150.)).child(
-                            CarbonInput::new("proj-env-name", &self.pages.proj_env_name)
-                                .layer(LayerLevel::Two)
-                                .size(FieldSize::Sm),
-                        ),
-                    )
-                    .child(
-                        div().flex_1().child(
-                            CarbonInput::new("proj-env-val", &self.pages.proj_env_val)
-                                .layer(LayerLevel::Two)
-                                .size(FieldSize::Sm)
-                                .password(self.pages.proj_env_secret),
-                        ),
-                    )
-                    .child(
-                        Checkbox::new("proj-env-secret")
-                            .label(crate::tr("Secret"))
-                            .checked(self.pages.proj_env_secret)
-                            .on_checked_change(move |on, _, cx| {
-                                d_sec.update(cx, |this, cx| {
-                                    this.pages.proj_env_secret = on;
-                                    cx.notify();
-                                });
-                            }),
-                    )
-                    .child(
-                        CarbonButton::new("proj-env-save", crate::tr("Save"))
-                            .variant(ButtonVariant::Primary)
-                            .size(ButtonSize::Sm)
-                            .on_click(move |_, window, cx| {
-                                let dir = dir_save.clone();
-                                d_save.update(cx, |this, cx| {
-                                    let k =
-                                        this.pages.proj_env_name.read(cx).value().trim().to_owned();
-                                    let v = this.pages.proj_env_val.read(cx).value().clone();
-                                    if !k.is_empty() {
-                                        let stored = if this.pages.proj_env_secret {
-                                            format!("secret:{k}")
-                                        } else {
-                                            v.to_string()
-                                        };
-                                        if this.pages.proj_env_secret {
-                                            this.call(
-                                                dir.host,
-                                                Call::SetSecretRef {
-                                                    entry: crate::secrets::SecretRef {
-                                                        name: k.clone(),
-                                                        source:
-                                                            crate::secrets::SecretSource::Keychain,
-                                                        reference: None,
-                                                        projects: vec![dir.folder.clone()],
-                                                    },
-                                                    value: Some(v.to_string()),
-                                                },
-                                            );
-                                        }
-                                        this.set_prefs(&dir, cx, |p| {
-                                            p.env.insert(k, stored);
-                                        });
-                                        this.pages.proj_adding_env = false;
-                                        this.pages
-                                            .proj_env_name
-                                            .update(cx, |i, cx| i.set_value("", window, cx));
-                                        this.pages
-                                            .proj_env_val
-                                            .update(cx, |i, cx| i.set_value("", window, cx));
-                                    }
-                                    cx.notify();
-                                });
-                            }),
-                    )
-                    .child(
-                        CarbonButton::new("proj-env-cancel", crate::tr("Cancel"))
-                            .variant(ButtonVariant::Ghost)
-                            .size(ButtonSize::Sm)
-                            .on_click(move |_, _, cx| {
-                                d_cancel.update(cx, |this, cx| {
-                                    this.pages.proj_adding_env = false;
-                                    cx.notify();
-                                });
-                            }),
-                    ),
-            ));
-        }
-
-        if self.pages.proj_pasting_env {
-            let (d_apply, d_cancel) = (cx.entity(), cx.entity());
-            let dir_paste = folder.clone();
-            rows.push(whole_row(
-                "proj-paste-env-form",
-                "paste .env",
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .w_full()
-                    .child(
-                        CarbonTextarea::new("proj-env-paste-area", &self.pages.proj_env_paste)
-                            .layer(LayerLevel::Two)
-                            .rows(4),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap(px(8.))
-                            .child(
-                                CarbonButton::new("proj-env-paste-cancel", crate::tr("Cancel"))
-                                    .variant(ButtonVariant::Ghost)
-                                    .size(ButtonSize::Sm)
-                                    .on_click(move |_, _, cx| {
-                                        d_cancel.update(cx, |this, cx| {
-                                            this.pages.proj_pasting_env = false;
-                                            cx.notify();
-                                        });
-                                    }),
-                            )
-                            .child(
-                                CarbonButton::new("proj-env-paste-add", crate::tr("Import .env"))
-                                    .variant(ButtonVariant::Primary)
-                                    .size(ButtonSize::Sm)
-                                    .on_click(move |_, window, cx| {
-                                        let dir = dir_paste.clone();
-                                        d_apply.update(cx, |this, cx| {
-                                            let raw =
-                                                this.pages.proj_env_paste.read(cx).value().clone();
-                                            let parsed: Vec<(String, String)> = raw
-                                                .lines()
-                                                .filter_map(|line| {
-                                                    let t = line.trim();
-                                                    if t.is_empty() || t.starts_with('#') {
-                                                        return None;
-                                                    }
-                                                    let (k, v) = t.split_once('=')?;
-                                                    let key = k
-                                                        .trim()
-                                                        .trim_start_matches("export ")
-                                                        .trim();
-                                                    let val = v
-                                                        .trim()
-                                                        .trim_matches('"')
-                                                        .trim_matches('\'');
-                                                    (!key.is_empty())
-                                                        .then(|| (key.to_owned(), val.to_owned()))
-                                                })
-                                                .collect();
-                                            if !parsed.is_empty() {
-                                                this.set_prefs(&dir, cx, |p| {
-                                                    for (k, v) in parsed {
-                                                        p.env.insert(k, v);
-                                                    }
-                                                });
-                                            }
-                                            this.pages.proj_pasting_env = false;
-                                            this.pages
-                                                .proj_env_paste
-                                                .update(cx, |t, cx| t.set_value("", window, cx));
-                                            cx.notify();
-                                        });
-                                    }),
-                            ),
-                    ),
-            ));
-        }
-
-        let (d_add_env, d_paste_env) = (cx.entity(), cx.entity());
-        rows.push(whole_row(
-            "proj-env-footer",
-            "add variable paste .env",
-            div()
-                .flex()
-                .items_center()
-                .gap(px(12.))
-                .child(
-                    CarbonButton::new("proj-add-env-btn", crate::tr("Add variable"))
-                        .variant(ButtonVariant::Tertiary)
-                        .size(ButtonSize::Sm)
-                        .icon(CarbonIcon::Add)
-                        .on_click(move |_, _, cx| {
-                            d_add_env.update(cx, |this, cx| {
-                                this.pages.proj_adding_env = true;
-                                this.pages.proj_pasting_env = false;
-                                cx.notify();
-                            });
-                        }),
-                )
-                .child(
-                    CarbonButton::new("proj-paste-env-btn", crate::tr("Paste .env"))
-                        .variant(ButtonVariant::Ghost)
-                        .size(ButtonSize::Sm)
-                        .on_click(move |_, _, cx| {
-                            d_paste_env.update(cx, |this, cx| {
-                                this.pages.proj_pasting_env = true;
-                                this.pages.proj_adding_env = false;
-                                cx.notify();
-                            });
-                        }),
-                ),
-        ));
-
-        SGroup::of(
-            crate::tr_with(
-                "Environment variables in %{project}",
-                &[("project", &project_name)],
-            ),
-            rows,
+        let search_terms = prefs.env.keys().cloned().collect::<Vec<_>>().join(" ");
+        let heading = crate::tr_with(
+            "Environment variables in %{project}",
+            &[("project", &project_name)],
+        );
+        let desk_kv = cx.entity();
+        let dir_kv = folder.clone();
+        let editor = KeyValueEditor::new(
+            SharedString::from(format!(
+                "proj-kv-{}-{}",
+                folder.host.0,
+                folder.folder.display()
+            )),
+            seed,
         )
+        .label(heading.clone())
+        .texts([
+            crate::tr("Name"),
+            crate::tr("Value"),
+            crate::tr("Secret"),
+            crate::tr("Duplicate name"),
+            crate::tr("Add variable"),
+            crate::tr("Paste .env"),
+            crate::tr("value"),
+        ])
+        .on_change(move |vars, _, cx| {
+            let dir = dir_kv.clone();
+            desk_kv.update(cx, |this, cx| {
+                let mut next = std::collections::BTreeMap::new();
+                for var in &vars {
+                    let key = var.key.trim().to_owned();
+                    if key.is_empty() || is_duplicate(&vars, &key) {
+                        continue;
+                    }
+                    let stored = if var.secret {
+                        if !var.value.is_empty() && !var.value.starts_with("secret:") {
+                            this.call(
+                                dir.host,
+                                Call::SetSecretRef {
+                                    entry: crate::secrets::SecretRef {
+                                        name: key.clone(),
+                                        source: crate::secrets::SecretSource::Keychain,
+                                        reference: None,
+                                        projects: vec![dir.folder.clone()],
+                                    },
+                                    value: Some(var.value.clone()),
+                                },
+                            );
+                        }
+                        if var.value.starts_with("secret:") {
+                            var.value.clone()
+                        } else {
+                            format!("secret:{key}")
+                        }
+                    } else {
+                        var.value.clone()
+                    };
+                    next.insert(key, stored);
+                }
+                this.set_prefs(&dir, cx, |p| p.env = next);
+            });
+        });
+
+        let block = div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .w_full()
+            .child(
+                div()
+                    .type_style(TypeStyle::HeadingCompact02)
+                    .text_color(theme::role(ColorRole::TextPrimary))
+                    .child(heading.clone()),
+            )
+            .child(editor)
+            .into_any_element();
+
+        SGroup::bare(vec![(
+            SharedString::from(format!(
+                "{heading} {search_terms} environment variables secret add paste .env"
+            )),
+            block,
+        )])
     }
 
     fn on_project<E: 'static>(
@@ -1163,14 +969,24 @@ impl Desk {
     pub(crate) fn ask_remove_project(
         &mut self,
         folder: &Place,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.pages.confirm_remove_project = Some(folder.clone());
+        cx.notify();
+    }
+
+    /// Carbon `AlertDialog` confirmation before removing a project.
+    pub(crate) fn remove_project_dialog_overlay(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let folder = self.pages.confirm_remove_project.clone()?;
         let n = self
             .sessions
             .all
             .iter()
-            .filter(|s| Place::project_of(s) == *folder && s.parent.is_none())
+            .filter(|s| Place::project_of(s) == folder && s.parent.is_none())
             .count();
         let title = crate::tr_with(
             if n == 1 {
@@ -1178,25 +994,38 @@ impl Desk {
             } else {
                 "Remove project “%{name}” and forget its %{n} threads?"
             },
-            &[("name", &self.project_name(folder)), ("n", &n)],
+            &[("name", &self.project_name(&folder)), ("n", &n)],
         );
         let said = crate::tr_with(
             "Path: %{path}\nFiles on disk and the agents' own threads are kept.\nThis cannot be undone.",
             &[("path", &Desk::shown(&folder.folder))],
         );
-        let (desk, folder) = (cx.entity(), folder.clone());
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let (desk, folder) = (desk.clone(), folder.clone());
-            alert
-                .title(title.clone())
-                .description(said.clone())
-                .ok_text(crate::tr("Remove"))
-                .show_cancel(true)
-                .on_ok(move |_, _, cx| {
-                    desk.update(cx, |d, cx| d.remove_project(&folder, cx));
-                    true
+        let (desk_open, desk_act) = (cx.entity(), cx.entity());
+        Some(
+            AlertDialog::new("confirm-remove-project")
+                .open(true)
+                .on_open_change(move |open, _, cx| {
+                    if !open {
+                        desk_open.update(cx, |d, cx| {
+                            d.pages.confirm_remove_project = None;
+                            cx.notify();
+                        });
+                    }
                 })
-        });
+                .title(title)
+                .description(said)
+                .action_text(crate::tr("Remove"))
+                .cancel_text(crate::tr("Cancel"))
+                .close_label(crate::tr("Close"))
+                .on_action(move |_, cx| {
+                    let target = folder.clone();
+                    desk_act.update(cx, |d, cx| {
+                        d.pages.confirm_remove_project = None;
+                        d.remove_project(&target, cx);
+                    });
+                })
+                .into_any_element(),
+        )
     }
 
     fn remove_project(&mut self, folder: &Place, cx: &mut Context<Self>) {

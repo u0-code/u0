@@ -4,18 +4,21 @@
 //! the batch that would go next, shown exactly; and a new id for this
 //! install.
 
-use gpui::component::WindowExt as _;
 use gpui::{AnyElement, Context, SharedString, Window, div, prelude::*, px};
 use u0ui::{
     components::{
         alert::{Alert, AlertVariant},
         button::{Button, ButtonSize, ButtonVariant},
+        dialog::ModalLook,
     },
     icons::{CarbonIcon, Icon as CarbonGlyph},
     tokens::ColorRole,
     u0::{
         primitives::SteppedSlider,
-        settings::{Payload, TelemetryLevel, TelemetryPreview, TelemetryPreviewTexts},
+        settings::{
+            ConsentActions, ConsentSheet, ConsentTexts, Payload, TelemetryLevel, TelemetryPreview,
+            TelemetryPreviewTexts,
+        },
     },
 };
 
@@ -409,9 +412,9 @@ impl Desk {
     }
 
     /// Ask, as u0 first opens, how much it may tell: Carbon `ConsentSheet`
-    /// (`Dialogs.dc.html`), with `.close_button(true)`, full intro text,
-    /// unbounded named preview, and `"Continue with %{level}"` proceed action.
-    pub(crate) fn ask_telemetry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// (`Dialogs.dc.html`), with close button, full intro text, unbounded named
+    /// preview, and `"Continue with %{level}"` proceed action.
+    pub(crate) fn ask_telemetry(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if self.settings.telemetry.is_some()
             || self.settings_refused.is_some()
             || crate::policy::current().is_err()
@@ -421,74 +424,120 @@ impl Desk {
         for level in Level::ALL {
             self.call(Host::HERE, Call::Telemetry(Ask::Show(level)));
         }
-        let desk = cx.entity();
-        let shown = cx.new(|cx| {
-            crate::desk::Over::new(
-                desk.clone(),
-                |d, _, cx| {
-                    use u0ui::u0::settings::{ConsentActions, ConsentSheet, ConsentTexts};
-                    let sent = d.pages.sent.clone();
-                    let reading = crate::tr("Reading…");
-                    let desk = cx.entity();
-                    let texts = ConsentTexts {
-                        title: std::rc::Rc::new(|a| {
-                            crate::tr_with("Welcome to %{app}", &[("app", &a)])
-                        }),
-                        intro: std::rc::Rc::new(|_| {
-                            crate::tr(
-                                "Choose what you share to help improve u0. Nothing is sent until you continue, and you can change it any time in Settings › Telemetry.",
-                            )
-                        }),
-                        slider: crate::tr("Telemetry"),
-                        levels: Level::ALL.map(|l| crate::tr(l.name())),
-                        describe: [
-                            crate::tr("Nothing leaves this Mac."),
-                            crate::tr("Once a day: version and switched-on agents."),
-                            crate::tr("Basic, plus daily feature and session counts."),
-                            crate::tr("Usage, plus startup timing, memory and models."),
-                        ],
-                        share_nothing: crate::tr("Keep telemetry off"),
-                        proceed: std::rc::Rc::new(|lvl| {
-                            crate::tr_with("Continue with %{level}", &[("level", &lvl)])
-                        }),
-                    };
-                    ConsentSheet::new("first-run-telemetry")
-                        .app_name("u0")
-                        .default_level(1)
-                        .actions(ConsentActions::Dialog)
-                        .texts(texts)
-                        .telemetry_texts(preview_texts())
-                        .payload(move |lvl| {
-                            sent.get(lvl).cloned().flatten().map_or_else(
-                                || Payload::String(reading.clone()),
-                                |b| payload_of(&b),
-                            )
-                        })
-                        .on_continue(move |lvl, window, cx| {
-                            window.close_dialog(cx);
-                            let chosen = Level::try_from(u8::try_from(lvl).unwrap_or(0))
-                                .unwrap_or(Level::Off);
-                            desk.update(cx, |d, cx| {
-                                d.settings.telemetry = Some(chosen);
-                                d.save_settings_on(Host::HERE);
-                                cx.notify();
-                            });
-                        })
-                        .into_any_element()
-                },
-                cx,
-            )
-        });
-        window.open_dialog(cx, move |dialog, _, _| {
-            dialog
-                .w(px(512.))
-                .p_0()
-                .rounded_none()
-                .border_0()
-                .close_button(true)
-                .overlay_closable(false)
-                .child(shown.clone())
-        });
+        self.pages.telemetry_consent_open = true;
+        cx.notify();
+    }
+
+    /// Render the first-run Carbon `ConsentSheet` modal when open.
+    pub(crate) fn telemetry_consent_overlay(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.pages.telemetry_consent_open {
+            return None;
+        }
+        let sent = self.pages.sent.clone();
+        let reading = crate::tr("Reading…");
+        let (desk_continue, desk_close, desk_cancel) = (cx.entity(), cx.entity(), cx.entity());
+        let texts = ConsentTexts {
+            title: std::rc::Rc::new(|a| crate::tr_with("Welcome to %{app}", &[("app", &a)])),
+            intro: std::rc::Rc::new(|_| {
+                crate::tr(
+                    "Choose what you share to help improve u0. Nothing is sent until you continue, and you can change it any time in Settings › Telemetry.",
+                )
+            }),
+            slider: crate::tr("Telemetry"),
+            levels: Level::ALL.map(|l| crate::tr(l.name())),
+            describe: [
+                crate::tr("Nothing leaves this Mac."),
+                crate::tr("Once a day: version and switched-on agents."),
+                crate::tr("Basic, plus daily feature and session counts."),
+                crate::tr("Usage, plus startup timing, memory and models."),
+            ],
+            share_nothing: crate::tr("Keep telemetry off"),
+            proceed: std::rc::Rc::new(|lvl| {
+                crate::tr_with("Continue with %{level}", &[("level", &lvl)])
+            }),
+        };
+        let sheet = ConsentSheet::new("first-run-telemetry")
+            .app_name("u0")
+            .default_level(1)
+            .actions(ConsentActions::Dialog)
+            .texts(texts)
+            .telemetry_texts(preview_texts())
+            .payload(move |lvl| {
+                sent.get(lvl)
+                    .cloned()
+                    .flatten()
+                    .map_or_else(|| Payload::String(reading.clone()), |b| payload_of(&b))
+            })
+            .on_continue(move |lvl, _, cx| {
+                let chosen = Level::try_from(u8::try_from(lvl).unwrap_or(0)).unwrap_or(Level::Off);
+                desk_continue.update(cx, |d, cx| {
+                    d.pages.telemetry_consent_open = false;
+                    d.settings.telemetry = Some(chosen);
+                    d.save_settings_on(Host::HERE);
+                    cx.notify();
+                });
+            });
+
+        let look = ModalLook::current();
+        let focus = window
+            .use_keyed_state("telemetry-consent-focus", cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
+        let close_btn = div().absolute().top(px(8.)).right(px(8.)).child(
+            Button::new("close-telemetry-consent", crate::tr("Close"))
+                .variant(ButtonVariant::Ghost)
+                .size(ButtonSize::Sm)
+                .icon_only(true)
+                .icon(CarbonIcon::Close)
+                .on_click(move |_, _, cx| {
+                    desk_close.update(cx, |d, cx| {
+                        d.pages.telemetry_consent_open = false;
+                        cx.notify();
+                    });
+                }),
+        );
+        let surface = div()
+            .relative()
+            .w(px(512.))
+            .bg(look.container)
+            .border_1()
+            .border_color(look.border)
+            .occlude()
+            .child(sheet)
+            .child(close_btn);
+        let scrim = div()
+            .id("telemetry-consent-scrim")
+            .size_full()
+            .bg(look.scrim)
+            .occlude()
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            });
+        Some(
+            gpui::base::Dialog::new(cx)
+                .open(true)
+                .focus_handle(focus)
+                .accessibility_label(crate::tr("Telemetry"))
+                .close_on_backdrop_press(false)
+                .on_ok(|_, _, cx| {
+                    cx.propagate();
+                    false
+                })
+                .on_cancel(move |_, _, cx| {
+                    desk_cancel.update(cx, |d, cx| {
+                        d.pages.telemetry_consent_open = false;
+                        cx.notify();
+                    });
+                    false
+                })
+                .backdrop(scrim)
+                .popup(surface)
+                .into_any_element(),
+        )
     }
 }
 

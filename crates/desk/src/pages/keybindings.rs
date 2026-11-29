@@ -4,13 +4,13 @@
 //! those that clash or those with none; each changed in place (its keys
 //! recorded, where they hold) and given back u0's keys, one or all.
 
-use gpui::component::WindowExt as _;
-use gpui::{AnyElement, Context, ElementId, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, ElementId, SharedString, Window, div, prelude::*, px};
 use u0ui::{
     components::{
         Button, ButtonSize, ButtonVariant, Input, InputGroup, InputGroupAddon, InputGroupInput,
         Select,
         alert::{Alert, AlertAction, AlertVariant},
+        alert_dialog::AlertDialog,
         form::FieldSize,
         list_box::ListItem,
     },
@@ -83,6 +83,7 @@ impl Desk {
         &self,
         query: &str,
         faces: &Faces,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let all = keys::bound(cx, &self.keys_yours);
@@ -132,6 +133,10 @@ impl Desk {
         .description(crate::tr(
             "F6 moves between sidebar, thread, composer and right panel; ⇧F6 goes back. The iPad row is for the u0 iPad app, later.",
         ));
+        let reset_open = window.use_keyed_state("keys-reset-all-confirm", cx, |_, _| false);
+        let reset_open_val = *reset_open.read(cx);
+        let reset_open_chg = reset_open.clone();
+        let reset_open_act = reset_open;
         let q = query.trim().to_lowercase();
         let show_ipad = q.is_empty()
             || "keyboard focus and ipad hardware keyboard on ipad".contains(&q)
@@ -162,34 +167,38 @@ impl Desk {
                             )
                             .child(
                                 div().flex().justify_end().child(
-                                    Button::new(
-                                        "keys-reset-all",
-                                        crate::tr("Reset all keybindings…"),
-                                    )
-                                    .variant(ButtonVariant::DangerGhost)
-                                    .size(ButtonSize::Sm)
-                                    .disabled(self.keys_yours.is_empty())
-                                    .on_click(move |_, window, cx| {
-                                        let desk = desk.clone();
-                                        window.open_alert_dialog(cx, move |alert, _, _| {
-                                            let desk = desk.clone();
-                                            alert
-                                                .title(crate::tr("Reset all keybindings?"))
-                                                .description(crate::tr(
-                                                    "Every action gets u0's keys back; keybindings.json is emptied.",
-                                                ))
-                                                .ok_text(crate::tr("Reset all"))
-                                                .show_cancel(true)
-                                                .on_ok(move |_, _, cx| {
-                                                    desk.update(cx, |d, cx| {
-                                                        d.pages.editing_keys = None;
-                                                        d.forget_keys();
-                                                        cx.notify();
-                                                    });
-                                                    true
-                                                })
-                                        });
-                                    }),
+                                    AlertDialog::new("keys-reset-all-alert")
+                                        .open(reset_open_val)
+                                        .on_open_change(move |open, _, cx| {
+                                            reset_open_chg.update(cx, |s, cx| {
+                                                *s = open;
+                                                cx.notify();
+                                            });
+                                        })
+                                        .trigger(
+                                            Button::new(
+                                                "keys-reset-all",
+                                                crate::tr("Reset all keybindings…"),
+                                            )
+                                            .variant(ButtonVariant::DangerGhost)
+                                            .size(ButtonSize::Sm)
+                                            .disabled(self.keys_yours.is_empty()),
+                                        )
+                                        .title(crate::tr("Reset all keybindings?"))
+                                        .description(crate::tr(
+                                            "Every action gets u0's keys back; keybindings.json is emptied.",
+                                        ))
+                                        .action_text(crate::tr("Reset all"))
+                                        .cancel_text(crate::tr("Cancel"))
+                                        .close_label(crate::tr("Close"))
+                                        .on_action(move |_, cx| {
+                                            reset_open_act.update(cx, |s, _| *s = false);
+                                            desk.update(cx, |d, cx| {
+                                                d.pages.editing_keys = None;
+                                                d.forget_keys();
+                                                cx.notify();
+                                            });
+                                        }),
                                 ),
                             )
                     })

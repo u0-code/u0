@@ -1,20 +1,18 @@
 //! Settings › Workflows (`SetWorkflows` board): your workflows in
-//! `~/.u0/workflows/`, quick-start inputs, filtered run cards with step
+//! `~/.u0/workflows/` (`WorkflowRow`), filtered run cards with step
 //! timelines and inline actions, `Workflows` & `Keep skipped runs` settings,
 //! and the command-quoting note.
 
 use std::time::SystemTime;
 
 use gpui::base::SelectableText;
-use gpui::{AnyElement, Context, Div, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, SharedString, div, prelude::*, px};
 use u0ui::{
     components::{
         alert::AlertVariant,
         badge::{Badge, BadgeSize, BadgeVariant},
         button::{Button as CarbonButton, ButtonSize, ButtonVariant},
         empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle},
-        form::FieldSize,
-        input::{Input as CarbonInput, InputState},
         toggle::ToggleSize,
         toggle_group::{ToggleGroup, ToggleGroupItem},
     },
@@ -23,7 +21,10 @@ use u0ui::{
     theme::LayerLevel,
     tokens::{ColorRole, TypeStyle},
     typography::TypeStyled as _,
-    u0::primitives::Stepper,
+    u0::{
+        primitives::Stepper,
+        tasks::{WorkflowRow, WorkflowRowTexts},
+    },
 };
 
 use super::Tab;
@@ -33,7 +34,9 @@ use crate::{
     fonts::{Faces, Weighted as _},
     proto::Call,
     settings::Settings,
-    store, theme, ui, when,
+    store,
+    tasks::Schedule,
+    theme, ui, when,
     workflows::{self, Run, State, Step, Workflow},
 };
 
@@ -43,7 +46,6 @@ impl Desk {
         &self,
         query: &str,
         faces: &Faces,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let host = self.pages.on;
@@ -89,7 +91,7 @@ impl Desk {
         for (ix, entry) in self.flows.list.iter().enumerate() {
             match entry {
                 Ok(flow) => {
-                    flow_rows.push(self.workflow_def_row(host, ix, flow, window, cx));
+                    flow_rows.push(self.workflow_def_row(host, ix, flow, cx));
                 }
                 Err((name, why)) => {
                     let file_name = if std::path::Path::new(name)
@@ -162,12 +164,11 @@ impl Desk {
             ));
         }
 
-        let desk_board = cx.entity();
         let file_count = self.flows.list.len();
         let folder_foot = folder.clone();
         flow_rows.push(whole_row(
             "wf-set-foot",
-            "folder finder workflows board",
+            "folder finder workflows",
             div()
                 .flex()
                 .items_center()
@@ -181,38 +182,21 @@ impl Desk {
                         &[("folder", &Desk::shown(&folder)), ("n", &file_count)],
                     ),
                 ))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .when(here, |d| {
-                            d.child(
-                                CarbonButton::new("wf-set-finder", crate::tr("Show in Finder"))
-                                    .variant(ButtonVariant::Ghost)
-                                    .size(ButtonSize::Sm)
-                                    .icon(CarbonIcon::Folder)
-                                    .on_click(move |_, _, cx| {
-                                        let shown = Some(folder_foot.as_path())
-                                            .filter(|p| p.is_dir())
-                                            .or(folder_foot.parent())
-                                            .unwrap_or(&folder_foot);
-                                        cx.reveal_path(shown);
-                                    }),
-                            )
-                        })
-                        .child(
-                            CarbonButton::new("wf-set-open-board", crate::tr("Edit in Workflows"))
-                                .variant(ButtonVariant::Ghost)
-                                .size(ButtonSize::Sm)
-                                .on_click(move |_, window, cx| {
-                                    desk_board.update(cx, |this, cx| {
-                                        this.close_settings(window, cx);
-                                        this.open_page(crate::desk::Page::Workflows, window, cx);
-                                    });
-                                }),
-                        ),
-                ),
+                .when(here, |d| {
+                    d.child(
+                        CarbonButton::new("wf-set-finder", crate::tr("Show in Finder"))
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Sm)
+                            .icon(CarbonIcon::Folder)
+                            .on_click(move |_, _, cx| {
+                                let shown = Some(folder_foot.as_path())
+                                    .filter(|p| p.is_dir())
+                                    .or(folder_foot.parent())
+                                    .unwrap_or(&folder_foot);
+                                cx.reveal_path(shown);
+                            }),
+                    )
+                }),
         ));
 
         let flows_group = SGroup::of(crate::tr("Your workflows"), flow_rows).description(crate::tr(
@@ -358,7 +342,6 @@ impl Desk {
         host: crate::hub::Host,
         ix: usize,
         flow: &Workflow,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (SharedString, AnyElement) {
         let step_summary = flow
@@ -381,66 +364,83 @@ impl Desk {
             .project
             .as_ref()
             .map(|p| self.project_name(&Place::new(host, p.clone())));
-        let desc = match (flow.about.is_empty(), proj) {
-            (false, Some(p)) => format!("{} · {step_summary} · {p}", flow.about),
-            (false, None) => format!("{} · {step_summary}", flow.about),
-            (true, Some(p)) => format!("{step_summary} · {p}"),
-            (true, None) => step_summary,
+        let desc = match (!flow.about.is_empty(), proj) {
+            (true, Some(p)) => format!("{} · {p}", flow.about),
+            (true, None) => flow.about.clone(),
+            (false, Some(p)) => format!("{step_summary} · {p}"),
+            (false, None) => step_summary.clone(),
         };
+        let trigger = self
+            .tasks_on(host)
+            .and_then(|r| r.as_ref().ok())
+            .and_then(|tasks| {
+                tasks
+                    .iter()
+                    .find(|t| !t.paused && t.workflow.as_deref() == Some(flow.name.as_str()))
+            })
+            .map_or_else(
+                || crate::tr("Manual"),
+                |t| match &t.schedule {
+                    Schedule::Daily { .. } => crate::tr("Daily"),
+                    Schedule::Every(_) => crate::tr("Scheduled"),
+                    Schedule::Once(_) => crate::tr("Once"),
+                    Schedule::Hook(_) => crate::tr("On webhook"),
+                    Schedule::On { .. } => crate::tr("On an event"),
+                },
+            );
+        let now = SystemTime::now();
+        let last_run = self
+            .flows
+            .runs
+            .as_ref()
+            .ok()
+            .and_then(|runs| runs.iter().rev().find(|r| r.workflow == flow.name))
+            .map(|r| {
+                crate::tr_with(
+                    "%{ago} ago",
+                    &[("ago", &when::ago(store::time(r.began), now))],
+                )
+            });
         let fname = flow.name.clone();
-        let input_state = window.use_keyed_state(
-            SharedString::from(format!("wf-set-input-{}-{fname}", host.0)),
-            cx,
-            |window, cx| InputState::new(window, cx).placeholder(crate::tr("Input (optional)")),
-        );
-        let input_for_start = input_state.clone();
         let enabled = self.edited().workflows_enabled;
+        let can_start = enabled && !self.edited_offline();
         let desk_start = cx.entity();
         let flow_start = fname.clone();
-        SRow::new(SharedString::from(format!("wf-def-{ix}")), fname)
-            .description(desc)
-            .keywords(["workflow", "start", "run"])
-            .control(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        div().w(px(200.)).child(
-                            CarbonInput::new(
-                                SharedString::from(format!("wf-def-inp-{ix}")),
-                                &input_state,
-                            )
-                            .size(FieldSize::Sm)
-                            .layer(LayerLevel::Two)
-                            .disabled(!enabled || self.edited_offline()),
-                        ),
-                    )
-                    .child(
-                        CarbonButton::new(
-                            SharedString::from(format!("wf-def-start-{ix}")),
-                            crate::tr("Start"),
-                        )
-                        .variant(ButtonVariant::Tertiary)
-                        .size(ButtonSize::Sm)
-                        .disabled(!enabled || self.edited_offline())
-                        .on_click(move |_, _, cx| {
-                            let input = input_for_start.read(cx).value().trim().to_owned();
-                            let wf = flow_start.clone();
-                            desk_start.update(cx, |this, cx| {
-                                this.call(
-                                    host,
-                                    Call::StartFlow {
-                                        workflow: wf,
-                                        input,
-                                    },
-                                );
-                                cx.notify();
-                            });
-                        }),
-                    ),
-            )
-            .into_search_row()
+        let row = WorkflowRow::new(SharedString::from(format!("wf-def-{ix}")), fname.clone())
+            .when(!desc.is_empty(), |r| r.description(desc.clone()))
+            .steps(flow.steps.len())
+            .trigger(trigger)
+            .when_some(last_run, WorkflowRow::last_run)
+            .texts(WorkflowRowTexts {
+                steps: std::rc::Rc::new(|n| {
+                    if n == 1 {
+                        crate::tr_with("%{n} step", &[("n", &n)])
+                    } else {
+                        crate::tr_with("%{n} steps", &[("n", &n)])
+                    }
+                }),
+                start: crate::tr("Start"),
+            })
+            .when(can_start, |r| {
+                r.on_start(move |_, cx| {
+                    let wf = flow_start.clone();
+                    desk_start.update(cx, |this, cx| {
+                        this.call(
+                            host,
+                            Call::StartFlow {
+                                workflow: wf,
+                                input: String::new(),
+                            },
+                        );
+                        cx.notify();
+                    });
+                })
+            });
+        whole_row(
+            SharedString::from(format!("wf-def-wrap-{ix}")),
+            format!("{fname} {desc} {step_summary} workflow start run"),
+            row,
+        )
     }
 
     fn workflows_runs_group(&self, faces: &Faces, cx: &mut Context<Self>) -> SGroup {

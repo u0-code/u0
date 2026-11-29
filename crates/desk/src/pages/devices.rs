@@ -13,22 +13,20 @@ use u0ui::{
         alert::{AlertAction, AlertVariant},
         badge::{Badge, BadgeSize, BadgeVariant},
         button::{Button as CarbonButton, ButtonSize, ButtonVariant},
-        dropdown_menu::{DropdownMenu, DropdownMenuKind, DropdownMenuSize},
         empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle},
         form::FieldSize,
         input::Input as CarbonInput,
-        menu::MenuItem,
         tabs::{Tabs, TabsTrigger, TabsVariant},
     },
     icons::{CarbonIcon, Icon as CarbonGlyph},
-    t3::{
-        ConnectionStatus, MachineKind,
-        workspace::{EnvironmentRow, EnvironmentRowTexts},
-    },
+    t3::MachineKind,
     theme::LayerLevel,
     tokens::ColorRole,
     u0::{
-        devices::{DeviceRow, DeviceRowTexts, TunnelRow, TunnelRowTexts, TunnelState},
+        devices::{
+            DeviceRow, DeviceRowTexts, MacRow, MacRowTexts, MacState, TunnelRow, TunnelRowTexts,
+            TunnelState,
+        },
         primitives::CopyField,
     },
 };
@@ -376,7 +374,7 @@ impl Desk {
         groups
     }
 
-    fn devices_control_groups(&self, faces: &Faces, cx: &mut Context<Self>) -> Vec<SGroup> {
+    fn devices_control_groups(&self, _faces: &Faces, cx: &mut Context<Self>) -> Vec<SGroup> {
         let control = self.controls();
         let desk_ctl = cx.entity();
         let mut groups: Vec<SGroup> = Vec::new();
@@ -431,7 +429,7 @@ impl Desk {
         if control || self.pages.servers_refused.is_some() {
             groups.push(SGroup::of(
                 crate::tr("Macs this Mac controls"),
-                self.machines_rows(faces, cx),
+                self.machines_rows(cx),
             ));
             if control {
                 groups.push(SGroup::of(
@@ -842,11 +840,7 @@ impl Desk {
             .into_any_element()
     }
 
-    fn machines_rows(
-        &self,
-        faces: &Faces,
-        cx: &mut Context<Self>,
-    ) -> Vec<(SharedString, AnyElement)> {
+    fn machines_rows(&self, cx: &mut Context<Self>) -> Vec<(SharedString, AnyElement)> {
         let port = crate::access::Access::new(&self.home)
             .kept()
             .map_or(0, |k| k.port);
@@ -868,132 +862,55 @@ impl Desk {
         for s in self.pages.servers.held(port) {
             let name = s.name.clone();
             let held = (self.machines.iter()).find(|m| m.host != Host::HERE && m.name == name);
-            let status = match held.map(|m| &m.up) {
-                Some(Up::On) => ConnectionStatus::Connected,
-                Some(Up::Reaching) => ConnectionStatus::Connecting,
-                Some(Up::Refused(_)) => ConnectionStatus::Error,
-                Some(Up::Lost(_)) | None => ConnectionStatus::Offline,
+            let mac_state = match held.map(|m| &m.up) {
+                Some(Up::On) => MacState::Online,
+                Some(Up::Reaching) => MacState::Reaching,
+                Some(Up::Refused(_)) => MacState::TurnedAway,
+                Some(Up::Lost(_)) | None => MacState::Offline,
             };
-            let state_word = match held.map(|m| &m.up) {
-                Some(Up::On) => crate::tr("In this window"),
-                Some(Up::Reaching) => crate::tr("Reaching it"),
-                Some(Up::Refused(_)) => crate::tr("Turned away"),
-                Some(Up::Lost(_)) | None => crate::tr("Offline"),
-            };
-            let fp = short_fingerprint(&key::fingerprint(&s.key));
-            let ver = held
-                .and_then(|m| m.version.as_deref())
-                .map(|v| format!("u0 {v}"))
-                .unwrap_or_default();
-            let detail = if ver.is_empty() {
-                format!("{state_word} · {fp}")
-            } else {
-                format!("{state_word} · {ver} · {fp}")
-            };
-
-            let (d_reach, d_sel, d_forget) = (cx.entity(), cx.entity(), cx.entity());
+            let ver = held.and_then(|m| m.version.clone());
+            let (d_reach, d_forget) = (cx.entity(), cx.entity());
             let host_opt = held.map(|m| m.host);
-            let name_sel = name.clone();
             let name_forget = name.clone();
 
-            let actions = div()
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .when_some(host_opt, |d, host| {
-                    d.child(
-                        CarbonButton::new(
-                            SharedString::from(format!("mac-reach-{name}")),
-                            crate::tr("Reach again"),
-                        )
-                        .variant(ButtonVariant::Ghost)
-                        .size(ButtonSize::Sm)
-                        .on_click(move |_, _, cx| {
-                            d_reach.update(cx, |this, cx| this.reach_again(host, cx));
-                        }),
-                    )
+            let row = MacRow::new(SharedString::from(format!("mac-{name}")), name.clone())
+                .state(mac_state)
+                .when_some(ver, MacRow::version)
+                .reach_label(crate::tr("Reach again"))
+                .action_label(Some(crate::tr("Forget")))
+                .texts(MacRowTexts {
+                    state: Rc::new(|st| {
+                        crate::tr(match st {
+                            MacState::Online => "In this window",
+                            MacState::Reaching => "Reaching it",
+                            MacState::TurnedAway => "Turned away",
+                            MacState::Offline => "Offline",
+                        })
+                    }),
+                    latency: Rc::new(|ms| crate::tr_with("%{n} ms", &[("n", &ms)])),
                 })
-                .child(
-                    DropdownMenu::new(SharedString::from(format!("mac-more-{name}")))
-                        .kind(DropdownMenuKind::Ghost)
-                        .size(DropdownMenuSize::Sm)
-                        .overflow_icon(CarbonIcon::OverflowMenuVertical)
-                        .overflow_label(crate::tr("More actions"))
-                        .item(MenuItem::item(crate::tr("How it is reached")).on_select(
-                            move |_, cx| {
-                                let n = name_sel.clone();
-                                d_sel.update(cx, |this, cx| {
-                                    this.pages.selected_server =
-                                        if this.pages.selected_server.as_ref() == Some(&n) {
-                                            None
-                                        } else {
-                                            Some(n)
-                                        };
-                                    cx.notify();
-                                });
-                            },
-                        ))
-                        .item(MenuItem::divider())
-                        .item(MenuItem::item(crate::tr("Forget")).danger(true).on_select(
-                            move |_, cx| {
-                                let n = name_forget.clone();
-                                d_forget.update(cx, |this, cx| {
-                                    this.change_servers(|sv| {
-                                        sv.forget(&n);
-                                        Ok(())
-                                    });
-                                    this.hold_servers();
-                                    cx.notify();
-                                });
-                            },
-                        )),
-                );
+                .when_some(host_opt, |r, host| {
+                    r.on_reach(move |_, cx| {
+                        d_reach.update(cx, |this, cx| this.reach_again(host, cx));
+                    })
+                })
+                .on_forget(move |_, cx| {
+                    let n = name_forget.clone();
+                    d_forget.update(cx, |this, cx| {
+                        this.change_servers(|sv| {
+                            sv.forget(&n);
+                            Ok(())
+                        });
+                        this.hold_servers();
+                        cx.notify();
+                    });
+                });
 
             rows.push(whole_row(
                 SharedString::from(format!("machine-{name}")),
                 format!("{name} {}", s.host),
-                EnvironmentRow::new(SharedString::from(format!("env-{name}")), name.clone())
-                    .kind(MachineKind::Laptop)
-                    .transport(s.host.clone())
-                    .status(status)
-                    .detail(detail)
-                    .texts(EnvironmentRowTexts {
-                        current: crate::tr("This computer"),
-                        options: crate::tr("Options"),
-                    })
-                    .actions(actions),
+                row,
             ));
-
-            if self.pages.selected_server.as_ref() == Some(&name) {
-                rows.push(whole_row(
-                    SharedString::from(format!("machine-detail-{name}")),
-                    "",
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.))
-                        .p(px(16.))
-                        .w_full()
-                        .bg(theme::role(ColorRole::Layer02))
-                        .child(
-                            ui::text(
-                                faces,
-                                crate::tr_with("How %{name} is reached", &[("name", &name)]),
-                            )
-                            .text_size(px(13.))
-                            .weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(theme::text()),
-                        )
-                        .child(
-                            CopyField::new(
-                                SharedString::from(format!("mac-host-{name}")),
-                                s.host.clone(),
-                            )
-                            .label(crate::tr("Endpoint"))
-                            .level(LayerLevel::Two),
-                        ),
-                ));
-            }
         }
         if rows.is_empty() {
             rows.push(whole_row(

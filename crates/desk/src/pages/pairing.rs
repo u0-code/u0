@@ -4,13 +4,14 @@
 
 use std::{rc::Rc, time::SystemTime};
 
-use gpui::component::{WindowExt as _, scroll::ScrollableElement as _};
+use gpui::component::scroll::ScrollableElement as _;
 use gpui::{AnyElement, Context, Div, ElementId, SharedString, Window, div, prelude::*, px};
 use u0ui::{
     components::{
         alert::{Alert, AlertAction, AlertVariant},
         button::{Button, ButtonSize, ButtonVariant},
         checkbox::Checkbox,
+        dialog::ModalLook,
         form::FieldSize,
         input::Input,
         list_box::ListItem,
@@ -29,7 +30,7 @@ use u0ui::{
 
 use crate::{
     access::{Device, Scope},
-    desk::{Desk, Over, Place},
+    desk::{Desk, Place},
     fonts::{Faces, Weighted as _},
     hub::Host,
     key::{self, Key},
@@ -425,7 +426,7 @@ impl Desk {
         self.share(Share::Serve(true));
         self.call(Host::HERE, crate::proto::Call::Share(Share::Look));
         self.new_link();
-        self.show_pairing_modal(PairingModal::Offer, 560., window, cx);
+        self.show_pairing_modal(PairingModal::Offer, window, cx);
     }
 
     /// Open `"Control another Mac from this one"` (`u0 › Pair a Device…` or a
@@ -437,60 +438,41 @@ impl Desk {
         cx: &mut Context<Self>,
     ) {
         self.set_control(true, window, cx);
-        let width = if confirm.is_some() { 820. } else { 520. };
-        self.show_pairing_modal(PairingModal::Control { confirm }, width, window, cx);
+        self.show_pairing_modal(PairingModal::Control { confirm }, window, cx);
     }
 
     fn show_pairing_modal(
         &mut self,
         modal: PairingModal,
-        width: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.pages.open {
             self.close_settings(window, cx);
         }
-        if self.pages.pairing_modal.is_some() {
-            window.close_dialog(cx);
-        }
         self.pages.pairing_modal = Some(modal);
-        let desk = cx.entity();
-        let shown = cx.new(|cx| Over::new(desk.clone(), Desk::pairing_dialog, cx));
-        window.open_dialog(cx, move |dialog, _, _| {
-            let desk = desk.clone();
-            dialog
-                .w(px(width))
-                .p_0()
-                .border_0()
-                .rounded(px(0.))
-                .close_button(false)
-                .on_close(move |_, _, cx| {
-                    desk.update(cx, |d, cx| {
-                        d.pages.pairing_modal = None;
-                        cx.notify();
-                    });
-                })
-                .child(shown.clone())
-        });
         cx.notify();
     }
 
     /// Close any open pairing modal dialog.
-    pub(crate) fn close_pairing_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close_pairing_dialog(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if self.pages.pairing_modal.take().is_some() {
-            window.close_dialog(cx);
             cx.notify();
         }
     }
 
-    /// Render the active [`PairingModal`].
-    pub(crate) fn pairing_dialog(
-        &mut self,
+    /// Render the active [`PairingModal`] as a Carbon top-layer modal.
+    pub(crate) fn pairing_dialog_overlay(
+        &self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let _ = window;
+    ) -> Option<AnyElement> {
+        let modal = self.pages.pairing_modal.clone()?;
+        let width = match &modal {
+            PairingModal::Offer => 560.,
+            PairingModal::Control { confirm: Some(_) } => 820.,
+            PairingModal::Control { confirm: None } => 520.,
+        };
         let faces = crate::fonts::faces(cx).clone();
         let desk_close = cx.entity();
         let close_btn = Button::new("close-pairing-modal", crate::tr("Close"))
@@ -503,23 +485,58 @@ impl Desk {
             })
             .into_any_element();
 
-        let content: AnyElement = match self.pages.pairing_modal.clone() {
-            Some(PairingModal::Offer) => self
+        let content: AnyElement = match modal {
+            PairingModal::Offer => self
                 .render_offer_pairing_modal(&faces, close_btn, cx)
                 .into_any_element(),
-            Some(PairingModal::Control { confirm }) => self
+            PairingModal::Control { confirm } => self
                 .render_control_pairing_modal(&faces, confirm, close_btn, cx)
                 .into_any_element(),
-            None => div().into_any_element(),
         };
 
-        div()
+        let look = ModalLook::current();
+        let focus = window
+            .use_keyed_state("pairing-modal-focus", cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
+        let surface = div()
             .id("pairing-modal-scroll")
+            .w(px(width))
             .max_h(px(780.))
             .overflow_y_scrollbar()
-            .bg(theme::role(ColorRole::Layer01))
-            .child(content)
-            .into_any_element()
+            .bg(look.container)
+            .border_1()
+            .border_color(look.border)
+            .occlude()
+            .child(content);
+        let (desk_scrim, desk_cancel) = (cx.entity(), cx.entity());
+        let scrim = div()
+            .id("pairing-modal-scrim")
+            .size_full()
+            .bg(look.scrim)
+            .occlude()
+            .on_mouse_down(gpui::MouseButton::Left, move |_, w, cx| {
+                cx.stop_propagation();
+                desk_scrim.update(cx, |this, cx| this.close_pairing_dialog(w, cx));
+            });
+        Some(
+            gpui::base::Dialog::new(cx)
+                .open(true)
+                .focus_handle(focus)
+                .accessibility_label(crate::tr("Pair a device"))
+                .close_on_backdrop_press(true)
+                .on_ok(|_, _, cx| {
+                    cx.propagate();
+                    false
+                })
+                .on_cancel(move |_, w, cx| {
+                    desk_cancel.update(cx, |this, cx| this.close_pairing_dialog(w, cx));
+                    false
+                })
+                .backdrop(scrim)
+                .popup(surface)
+                .into_any_element(),
+        )
     }
 
     ///Waiting-device approval card (`Pairing.dc.html` `"Let “iPhone 16 Pro” in?"`).

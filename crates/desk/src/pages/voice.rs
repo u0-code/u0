@@ -378,7 +378,7 @@ impl Desk {
         id: &'static str,
         title: &'static str,
         about: &'static str,
-        field: &gpui::Entity<gpui::component::input::InputState>,
+        field: &gpui::Entity<u0ui::components::input::InputState>,
         faces: &Faces,
     ) -> SRow {
         self.local_srow(id, crate::tr(title), crate::tr(about))

@@ -4,9 +4,9 @@
 
 use std::path::PathBuf;
 
-use gpui::{AnyElement, Context, SharedString, prelude::*, rems};
+use gpui::{AnyElement, Context, SharedString, Window, prelude::*, rems};
 use u0ui::{
-    components::{Button, ButtonSize, ButtonVariant},
+    components::{Button, ButtonSize, ButtonVariant, alert_dialog::AlertDialog},
     u0::primitives::Stepper,
 };
 
@@ -24,6 +24,7 @@ impl Desk {
         &self,
         query: &str,
         faces: &Faces,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let defaults = Settings::default();
@@ -143,11 +144,13 @@ impl Desk {
         #[cfg(target_os = "macos")]
         {
             groups.push(
-                SGroup::new(crate::tr("Preview's data"), vec![self.website_data()]).description(
-                    crate::tr(
-                        "Cookies, storage and cache the pages you opened kept, in a store of u0's own, apart from your browser's.",
-                    ),
-                ),
+                SGroup::new(
+                    crate::tr("Preview's data"),
+                    vec![self.website_data(window, cx)],
+                )
+                .description(crate::tr(
+                    "Cookies, storage and cache the pages you opened kept, in a store of u0's own, apart from your browser's.",
+                )),
             );
         }
         groups.push(
@@ -299,33 +302,43 @@ impl Desk {
 
     /// The website data the pages kept, and Clear…, asked first.
     #[cfg(target_os = "macos")]
-    fn website_data(&self) -> SRow {
+    fn website_data(&self, window: &mut Window, cx: &mut Context<Self>) -> SRow {
         let tx = self.tx.clone();
+        let confirm_open = window.use_keyed_state("website-data-clear-confirm", cx, |_, _| false);
+        let confirm_open_val = *confirm_open.read(cx);
+        let confirm_open_chg = confirm_open.clone();
+        let confirm_open_act = confirm_open;
         SRow::new("website-data", crate::tr("Website data"))
             .description(crate::tr(
                 "Cookies, storage and cache, kept apart from your browser's.",
             ))
             .control(
-                Button::new("website-data-clear", crate::tr("Clear…"))
-                    .variant(ButtonVariant::Ghost)
-                    .size(ButtonSize::Sm)
-                    .on_click(move |_, window, cx| {
-                        use gpui::component::WindowExt as _;
-                        let tx = tx.clone();
-                        window.open_alert_dialog(cx, move |alert, _, _| {
-                            let tx = tx.clone();
-                            alert
-                                .title(crate::tr("Clear website data?"))
-                                .description(crate::tr(
-                                    "Preview forgets all cookies, storage and cache. Your browser is untouched.",
-                                ))
-                                .ok_text(crate::tr("Clear"))
-                                .show_cancel(true)
-                                .on_ok(move |_, _, _| {
-                                    crate::macos::clear_website_data(tx.clone());
-                                    true
-                                })
+                AlertDialog::new("website-data-clear-alert")
+                    .open(confirm_open_val)
+                    .on_open_change(move |open, _, cx| {
+                        confirm_open_chg.update(cx, |s, cx| {
+                            *s = open;
+                            cx.notify();
                         });
+                    })
+                    .trigger(
+                        Button::new("website-data-clear", crate::tr("Clear…"))
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Sm),
+                    )
+                    .title(crate::tr("Clear website data?"))
+                    .description(crate::tr(
+                        "Preview forgets all cookies, storage and cache. Your browser is untouched.",
+                    ))
+                    .action_text(crate::tr("Clear"))
+                    .cancel_text(crate::tr("Cancel"))
+                    .close_label(crate::tr("Close"))
+                    .on_action(move |_, cx| {
+                        confirm_open_act.update(cx, |s, cx| {
+                            *s = false;
+                            cx.notify();
+                        });
+                        crate::macos::clear_website_data(tx.clone());
                     }),
             )
     }

@@ -5,12 +5,7 @@
 //! command of yours (`SRow` with red error border when failing) and models of
 //! yours.
 
-use gpui::component::{
-    Sizable as _,
-    input::{InputEvent, InputState},
-    progress::Progress,
-    scroll::ScrollableElement as _,
-};
+use gpui::component::{input::InputEvent, scroll::ScrollableElement as _};
 use gpui::{AnyElement, Context, Div, SharedString, Window, div, prelude::*, px};
 use u0ui::{
     components::{
@@ -19,7 +14,8 @@ use u0ui::{
         button::{Button, ButtonSize, ButtonVariant},
         checkbox::Checkbox,
         form::FieldSize,
-        input::Input as CarbonInput,
+        input::{Input as CarbonInput, InputState},
+        progress::{Progress, ProgressSize},
     },
     icons::CarbonIcon,
     t3::workspace::settings::SettingsSection,
@@ -499,9 +495,8 @@ impl Desk {
                     .mt(px(8.))
                     .children(install.share.map(|share| {
                         Progress::new("install-share")
-                            .xsmall()
+                            .size(ProgressSize::Small)
                             .value(share * 100.)
-                            .color(theme::accent())
                     }))
                     .child(ui::fine(faces, install.what.clone())),
             ),

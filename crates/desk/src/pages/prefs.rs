@@ -407,7 +407,7 @@ impl Desk {
             }
             Tab::NewThreads => self.new_threads_tab(query, faces, cx),
             Tab::Chat => self.chat_tab(query, faces, cx),
-            Tab::Browser => self.browser_tab(query, faces, cx),
+            Tab::Browser => self.browser_tab(query, faces, window, cx),
             Tab::Snapshots => self.snapshots_tab(query, faces, cx),
             Tab::Writing => self.writing_tab(query, faces, cx),
             Tab::Agents => self.agents_tab(query, faces, cx),
@@ -417,7 +417,7 @@ impl Desk {
             Tab::Diagnostics => self.diagnostics_tab(query, faces, cx),
             Tab::Devices => self.devices_tab(query, faces, cx),
             Tab::Tasks => self.tasks_tab(query, faces, window, cx),
-            Tab::Workflows => self.workflows_settings_tab(query, faces, window, cx),
+            Tab::Workflows => self.workflows_settings_tab(query, faces, cx),
             Tab::Usage => div()
                 .id(self.page_id("settings-usage"))
                 .flex_1()
@@ -435,7 +435,7 @@ impl Desk {
             Tab::Simulators => self.simulators_tab(query, faces, cx),
             Tab::Secrets => self.secrets_tab(query, faces, cx),
             Tab::Appearance => self.appearance_tab(query, faces, cx),
-            Tab::Keybindings => self.keybindings_tab(query, faces, cx),
+            Tab::Keybindings => self.keybindings_tab(query, faces, window, cx),
             Tab::Voice => self.voice_tab(query, faces, cx),
         }
     }

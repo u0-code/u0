@@ -42,8 +42,9 @@ pub use settings::{Tab, height as settings_height};
 
 use std::{cell::Cell, rc::Rc};
 
-use gpui::component::input::{InputEvent, InputState, TextareaState};
+use gpui::component::input::InputEvent;
 use gpui::{Context, Entity, ScrollHandle, SharedString, Window, prelude::*};
+use u0ui::components::{input::InputState, textarea::TextareaState};
 
 use crate::{desk::Desk, settings::Settings};
 
@@ -184,6 +185,8 @@ pub struct Pages {
     pub(super) telemetry_preview_open: bool,
     /// Whether the Settings › Telemetry "Install id reset" alert is shown.
     pub(super) telemetry_reset_alert: bool,
+    /// Whether the first-run Carbon `ConsentSheet` modal is open.
+    pub(super) telemetry_consent_open: bool,
     /// Focus handle on General › Confirmations for the managed alert jump button.
     pub(super) confirmations_focus: gpui::FocusHandle,
     /// Expand the ACP registry list in Settings › Agents beyond the first 7 rows.
@@ -212,9 +215,8 @@ pub struct Pages {
     pub(super) worktree_dir_input: Entity<InputState>,
     pub(super) branch_template_input: Entity<InputState>,
     pub(super) otlp_input: Entity<InputState>,
-    /// Devices subtab (`0 = This Mac, shared`, `1 = Macs this one controls`) and selected remote Mac.
+    /// Devices subtab (`0 = This Mac, shared`, `1 = Macs this one controls`).
     pub(super) devices_subtab: u8,
-    pub(super) selected_server: Option<String>,
     /// Inline add-reference state in Settings › Secrets.
     pub(super) secrets_adding: bool,
     pub(super) secret_new_name: Entity<InputState>,
@@ -224,16 +226,11 @@ pub struct Pages {
     pub(super) threads_snooze_open: bool,
     /// Forge host whose token input is currently expanded in Source control.
     pub(super) hosts_editing: Option<crate::forge::Host>,
-    /// Inline add-action / add-env / paste-.env forms in Settings › Projects.
+    /// Inline add-action form & remove-project confirmation in Settings › Projects.
     pub(super) proj_adding_action: bool,
     pub(super) proj_action_name: Entity<InputState>,
     pub(super) proj_action_cmd: Entity<InputState>,
-    pub(super) proj_adding_env: bool,
-    pub(super) proj_env_name: Entity<InputState>,
-    pub(super) proj_env_val: Entity<InputState>,
-    pub(super) proj_env_secret: bool,
-    pub(super) proj_pasting_env: bool,
-    pub(super) proj_env_paste: Entity<TextareaState>,
+    pub(super) confirm_remove_project: Option<crate::desk::Place>,
 }
 
 impl Pages {
@@ -415,16 +412,6 @@ impl Pages {
                 .placeholder(crate::tr("Secret value or op://vault/item/field"))
                 .masked(true)
         });
-        let proj_env_val = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(crate::tr("value"))
-                .masked(false)
-        });
-        let proj_env_paste = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(3, 8)
-                .placeholder("KEY=value\nTOKEN=secret:API_TOKEN")
-        });
         Self {
             open: false,
             tab: Tab::General,
@@ -499,6 +486,7 @@ impl Pages {
             telemetry_level: settings.telemetry.unwrap_or(crate::telemetry::Level::Usage),
             telemetry_preview_open: false,
             telemetry_reset_alert: false,
+            telemetry_consent_open: false,
             confirmations_focus: cx.focus_handle(),
             show_all_agents: false,
             show_add_custom_agent: false,
@@ -517,7 +505,6 @@ impl Pages {
             branch_template_input,
             otlp_input,
             devices_subtab: 0,
-            selected_server: None,
             secrets_adding: false,
             secret_new_name: field("API_KEY", window, cx),
             secret_new_val,
@@ -527,12 +514,7 @@ impl Pages {
             proj_adding_action: false,
             proj_action_name: field("test", window, cx),
             proj_action_cmd: field("npm test", window, cx),
-            proj_adding_env: false,
-            proj_env_name: field("NODE_ENV", window, cx),
-            proj_env_val,
-            proj_env_secret: false,
-            proj_pasting_env: false,
-            proj_env_paste,
+            confirm_remove_project: None,
             pair_link: field("u0://pair?host=…", window, cx),
             pairing: false,
             grant: crate::access::Grant::default(),
