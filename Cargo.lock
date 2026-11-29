@@ -5982,7 +5982,7 @@ version = "0.7.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "680998035259dcfcafe653688bf2aa6d3e2dc05e98be6ab46afb089dc84f1df8"
 dependencies = [
- "proc-macro-crate 2.0.0",
+ "proc-macro-crate 1.3.1",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -9863,9 +9863,9 @@ dependencies = [
 
 [[package]]
 name = "u0ui"
-version = "0.3.10"
+version = "0.3.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a3b79f98cd90c1fec37a30d3c26c12b73f9ab95d3dee706f28dda49d1acf2887"
+checksum = "c091c4c0595f006bfb4cc9ed2f88b1faca45474aab7670f1b968718bb15d8611"
 dependencies = [
  "chrono",
  "gpui-base",

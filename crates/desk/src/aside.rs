@@ -731,11 +731,13 @@ impl Desk {
             let key = c.key;
             let desk = cx.entity();
             let d_stop = desk.clone();
+            let mark = ui::mark(crate::fonts::faces(cx), &self.mark_of(&c.meta.agent), 16.);
             let mut row = SubagentRow::new(
                 SharedString::from(format!("bg-sub-{key}")),
                 self.name_of(&c.meta.agent),
                 c.meta.title.clone(),
             )
+            .mark(mark)
             .status(crate::thread::subagent::status(c))
             .texts(sub_texts.clone())
             .on_open(move |window, cx| {

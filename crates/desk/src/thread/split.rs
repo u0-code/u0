@@ -9,7 +9,7 @@ use gpui::{
 use u0ui::{
     components::{Button, ButtonSize, ButtonVariant},
     icons::{CarbonIcon, Icon, IconSize},
-    t3::{IdentitySize, ProjectMonogram, ProviderIcon, Spin},
+    t3::{IdentitySize, ProjectMonogram, Spin},
     tokens::{ColorRole, TypeStyle},
     typography::TypeStyled as _,
 };
@@ -337,7 +337,7 @@ impl Desk {
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.focus_split_other(window, cx);
                         }))
-                        .child(ProviderIcon::new(agent_name.clone()).size(IdentitySize::Xs))
+                        .child(ui::mark(faces, &self.mark_of(&s.meta.agent), 16.))
                         .child(
                             div()
                                 .flex_1()
@@ -515,10 +515,11 @@ impl Desk {
                         .gap(px(12.))
                         .pt(px(14.))
                         .child(status_mark)
-                        .child(
-                            ProviderIcon::new(self.name_of(&other.meta.agent))
-                                .size(IdentitySize::Xs),
-                        )
+                        .child(ui::mark(
+                            crate::fonts::faces(cx),
+                            &self.mark_of(&other.meta.agent),
+                            16.,
+                        ))
                         .child(ProjectMonogram::new(project).size(IdentitySize::Xs)),
                 ),
         )

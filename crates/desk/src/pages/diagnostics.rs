@@ -39,7 +39,7 @@ fn build_process_tree(procs: &[Proc], agents: &[(String, u32)], desk: &Desk) -> 
             };
             let mut node = Process::new(p.pid, name, p.cpu, p.kb as f32 / 1024.);
             if let Some(a) = agent {
-                node = node.kind(desk.name_of(a));
+                node = node.kind(a.clone());
             }
             if !children.is_empty() {
                 node = node.children(children);
@@ -440,10 +440,21 @@ impl Desk {
             .first()
             .filter(|p| p.depth == 0)
             .map(|p| p.pid);
+        let faces = crate::fonts::faces(cx).clone();
+        let marks: std::collections::HashMap<SharedString, ui::Mark> = agents
+            .iter()
+            .map(|(a, _)| (SharedString::from(a.clone()), self.mark_of(a)))
+            .collect();
         let desk = cx.entity();
         let mut texts = ProcessTreeTexts::default();
         texts.headers[4] = crate::tr("Stop");
         ProcessTree::new("diagnostics-procs-tree", tree)
+            .render_mark(move |p| {
+                p.kind
+                    .as_ref()
+                    .and_then(|k| marks.get(k))
+                    .map(|m| ui::mark(&faces, m, 14.))
+            })
             .texts(texts)
             .on_stop(move |pid, _, cx| {
                 if root_pid == Some(pid) {

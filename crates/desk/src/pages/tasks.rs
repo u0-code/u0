@@ -101,11 +101,13 @@ impl Desk {
         let desk_run = cx.entity();
         let desk_tog = cx.entity();
 
+        let agent_mark = ui::mark(crate::fonts::faces(cx), &self.mark_of(&task.agent), 16.);
         let mut row = TaskRow::new(
             SharedString::from(format!("task-row-{id}")),
             task.title.clone(),
         )
         .icon(icon)
+        .agent_mark(agent_mark)
         .show_monograms(false)
         .selected(selected)
         .schedule(schedule_text)

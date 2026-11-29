@@ -891,10 +891,12 @@ impl Desk {
             cx.entity(),
         );
 
+        let mark = ui::mark(crate::fonts::faces(cx), &self.mark_of(&id), 24.);
         let mut row = AgentRow::new(
             SharedString::from(format!("reg-agent-{}-{id}", host.0)),
             self.name_of(&id),
         )
+        .mark(mark)
         .version(version)
         .state(agent_state)
         .progress(progress)

@@ -164,35 +164,25 @@ fn text_face(faces: &Faces) -> Div {
         .text_color(theme::text())
 }
 
-/// An agent's mark: its logo from the ACP registry, `u0ui`'s Simple Icons /
-/// provider glyph where the registry has none, or its initial.
+/// An agent's mark: its logo from the ACP registry, `u0ui`'s vendored Simple
+/// Icons brand mark where the registry has none, or its initial.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mark {
     /// The logo the registry publishes for the agent with this id.
     Logo(SharedString),
-    /// `u0ui`'s vendored Simple Icons brand mark or provider glyph (`Codex`,
-    /// `Antigravity`).
-    Provider(u0ui::t3::shell::ProviderMark),
+    /// `u0ui`'s vendored Simple Icons brand mark.
+    Brand(&'static u0ui::icons::brands::BrandMark),
     Letter(char),
 }
 
-/// Resolve `u0ui`'s vendored Simple Icons brand mark or `t3` provider glyph
-/// for an agent `(id, display_name)` when the ACP registry has no SVG in
-/// `<home>/icons/`.
-pub fn provider_mark(agent_id: &str, display_name: &str) -> Option<u0ui::t3::shell::ProviderMark> {
-    use u0ui::t3::shell::ProviderMark;
+/// Resolve `u0ui`'s vendored Simple Icons brand mark for an agent
+/// `(id, display_name)` when the ACP registry has no SVG in `<home>/icons/`.
+pub fn agent_brand(
+    agent_id: &str,
+    display_name: &str,
+) -> Option<&'static u0ui::icons::brands::BrandMark> {
     let base = crate::registry::instance(agent_id).0;
-    for candidate in [base, display_name] {
-        let mark = ProviderMark::of(candidate);
-        if mark != ProviderMark::Generic {
-            return Some(mark);
-        }
-    }
-    match base {
-        "codex-acp" => Some(ProviderMark::Glyph("Codex")),
-        "antigravity-acp" => Some(ProviderMark::Glyph("Antigravity")),
-        _ => None,
-    }
+    u0ui::icons::brands::brand_mark(base).or_else(|| u0ui::icons::brands::brand_mark(display_name))
 }
 
 /// A vendored Simple Icons brand mark from `u0ui::icons::brands` at `size` px,
@@ -231,9 +221,8 @@ pub fn title_bar(inset_lights: bool) -> Div {
 }
 
 /// An agent's mark at `size`: its logo in its brand's colour, `u0ui`'s Simple
-/// Icons / provider fallback, or its letter on a Carbon 4px-radius neutral tile.
+/// Icons brand mark, or its letter on a Carbon 4px-radius neutral tile.
 pub fn mark(faces: &Faces, mark: &Mark, size: f32) -> AnyElement {
-    use u0ui::t3::shell::ProviderMark;
     match mark {
         Mark::Logo(id) => svg()
             .path(format!("agent/{id}.svg"))
@@ -241,18 +230,9 @@ pub fn mark(faces: &Faces, mark: &Mark, size: f32) -> AnyElement {
             .text_color(theme::brand(id))
             .flex_none()
             .into_any_element(),
-        Mark::Provider(ProviderMark::Brand(b)) => brand_icon(b.slug, size)
+        Mark::Brand(b) => brand_icon(b.slug, size)
             .expect("vendored brand mark")
             .into_any_element(),
-        Mark::Provider(p @ ProviderMark::Glyph(key)) => svg()
-            .path(format!("u0ui/t3/provider-{key}.svg"))
-            .size(px(size))
-            .text_color(p.ink())
-            .flex_none()
-            .into_any_element(),
-        Mark::Provider(ProviderMark::Generic) => {
-            icon(u0ui::t3::shell::GENERIC_PROVIDER_SYMBOL, size).into_any_element()
-        }
         Mark::Letter(letter) => div()
             .flex()
             .flex_none()
@@ -612,9 +592,20 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing brand SVG for {brand} ({path})"));
             assert!(bytes.starts_with(b"<svg"), "{brand} ({path}) is not SVG");
         }
-        assert!(provider_mark("claude-acp+work", "Claude Code").is_some());
-        assert!(provider_mark("codex-acp", "Codex").is_some());
-        assert!(provider_mark("antigravity-acp", "Antigravity").is_some());
+        assert_eq!(
+            agent_brand("claude-acp+work", "Claude Code").map(|b| b.slug),
+            Some("claude")
+        );
+        assert_eq!(
+            agent_brand("gemini", "Gemini CLI").map(|b| b.slug),
+            Some("googlegemini")
+        );
+        assert_eq!(
+            agent_brand("cline-acp", "Cline").map(|b| b.slug),
+            Some("cline")
+        );
+        assert!(agent_brand("codex-acp", "Codex").is_none());
+        assert!(agent_brand("antigravity-acp", "Antigravity").is_none());
     }
 
     #[test]

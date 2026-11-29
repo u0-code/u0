@@ -211,7 +211,9 @@ impl Desk {
             let desk_cancel = cx.entity();
             let (id_inst, id_sign, id_tog, id_cancel) =
                 (id.clone(), id.clone(), id.clone(), id.clone());
+            let mark = crate::ui::mark(crate::fonts::faces(cx), &self.mark_of(&id), 24.);
             let mut row = AgentRow::new(SharedString::from(format!("wl-agent-{id}")), name)
+                .mark(mark)
                 .state(state)
                 .progress(progress)
                 .enabled(enabled)
