@@ -410,51 +410,57 @@ impl Desk {
             ));
         }
 
-        for (n, m) in self.composer.mentions.iter().enumerate() {
-            if !typed.contains(&m.token) {
-                continue;
+        if self.settings.rich_composer {
+            for (n, m) in self.composer.mentions.iter().enumerate() {
+                if !typed.contains(&m.token) {
+                    continue;
+                }
+                let (icon, label) = match &m.what {
+                    Offer::File(f) => (CarbonIcon::Document, f.clone()),
+                    Offer::Session { title, .. } => (CarbonIcon::Chat, ui::fit(title, 32)),
+                    Offer::Pr { number, title } => (
+                        CarbonIcon::PullRequest,
+                        format!("#{number} {}", ui::fit(title, 24)),
+                    ),
+                    Offer::Issue {
+                        number, key, title, ..
+                    } => {
+                        let tag = key
+                            .as_deref()
+                            .map_or_else(|| format!("#{number}"), str::to_owned);
+                        (CarbonIcon::Ticket, format!("{tag} {}", ui::fit(title, 24)))
+                    }
+                    Offer::Model { label, .. } => (CarbonIcon::Bot, format!("@{label}")),
+                    Offer::Command { .. } | Offer::Own { .. } => continue,
+                };
+                let remove_label = crate::tr_with("Remove %{name}", &[("name", &label)]);
+                let tok = m.token.clone();
+                let desk = cx.entity();
+                pills.push(tc_pill(
+                    faces,
+                    SharedString::from(format!("tc-mention-{n}")),
+                    icon,
+                    label,
+                    Some((
+                        remove_label,
+                        Box::new(move |window: &mut Window, cx: &mut gpui::App| {
+                            desk.update(cx, |this, cx| {
+                                let cur = this.composer.input.read(cx).value().to_string();
+                                let cleaned = cur
+                                    .replace(&format!("{tok} "), "")
+                                    .replace(&tok, "")
+                                    .trim_start()
+                                    .to_owned();
+                                this.put_line(&cleaned, window, cx);
+                                if n < this.composer.mentions.len() {
+                                    this.composer.mentions.remove(n);
+                                }
+                                cx.notify();
+                            });
+                        }),
+                    )),
+                ));
             }
-            let (icon, label) = match &m.what {
-                Offer::File(f) => (CarbonIcon::Document, f.clone()),
-                Offer::Session { title, .. } => (CarbonIcon::Chat, ui::fit(title, 32)),
-                Offer::Pr { number, title } => (
-                    CarbonIcon::PullRequest,
-                    format!("#{number} {}", ui::fit(title, 24)),
-                ),
-                Offer::Issue { number, title } => (
-                    CarbonIcon::Ticket,
-                    format!("#{number} {}", ui::fit(title, 24)),
-                ),
-                Offer::Model { label, .. } => (CarbonIcon::Bot, format!("@{label}")),
-                Offer::Command { .. } | Offer::Own { .. } => continue,
-            };
-            let remove_label = crate::tr_with("Remove %{name}", &[("name", &label)]);
-            let tok = m.token.clone();
-            let desk = cx.entity();
-            pills.push(tc_pill(
-                faces,
-                SharedString::from(format!("tc-mention-{n}")),
-                icon,
-                label,
-                Some((
-                    remove_label,
-                    Box::new(move |window: &mut Window, cx: &mut gpui::App| {
-                        desk.update(cx, |this, cx| {
-                            let cur = this.composer.input.read(cx).value().to_string();
-                            let cleaned = cur
-                                .replace(&format!("{tok} "), "")
-                                .replace(&tok, "")
-                                .trim_start()
-                                .to_owned();
-                            this.put_line(&cleaned, window, cx);
-                            if n < this.composer.mentions.len() {
-                                this.composer.mentions.remove(n);
-                            }
-                            cx.notify();
-                        });
-                    }),
-                )),
-            ));
         }
 
         (!pills.is_empty()).then(|| {
@@ -495,7 +501,7 @@ impl Desk {
             }))
             .capture_action(cx.listener(|this, enter: &Enter, window, cx| {
                 let breaks = !enter.secondary && (enter.shift || !this.return_sends(cx));
-                if breaks && this.continue_list(window, cx) {
+                if this.settings.rich_composer && breaks && this.continue_list(window, cx) {
                     cx.stop_propagation();
                 }
             }))
@@ -1329,13 +1335,23 @@ impl Desk {
                         .icon(CarbonIcon::PullRequest)
                         .detail(crate::tr("open")),
                 ),
-                Offer::Issue { number, title } => (
-                    crate::tr("Issues"),
-                    MentionKind::File,
-                    MentionItem::new(format!("#{number} {title}"))
-                        .icon(CarbonIcon::Ticket)
-                        .detail(crate::tr("issue")),
-                ),
+                Offer::Issue {
+                    number,
+                    key,
+                    title,
+                    detail,
+                } => {
+                    let tag = key
+                        .as_deref()
+                        .map_or_else(|| format!("#{number}"), str::to_owned);
+                    (
+                        crate::tr("Issues"),
+                        MentionKind::File,
+                        MentionItem::new(format!("{tag} {title}"))
+                            .icon(CarbonIcon::Ticket)
+                            .detail(detail),
+                    )
+                }
                 Offer::Model { label, .. } => (
                     crate::tr("Models"),
                     MentionKind::File,
@@ -1350,6 +1366,7 @@ impl Desk {
                 _ => groups.push(MentionGroup::new(label, kind, vec![item])),
             }
         }
+        let desk = cx.entity();
         Some(
             div().w(px(column)).mb(px(8.)).child(
                 div()
@@ -1360,6 +1377,9 @@ impl Desk {
                     .child(
                         MentionList::new(query.to_owned(), groups)
                             .active_index(chosen)
+                            .on_select(move |idx, window, cx| {
+                                desk.update(cx, |this, cx| this.take_offer(idx, window, cx));
+                            })
                             .texts(MentionListTexts {
                                 empty: std::rc::Rc::new(|q| {
                                     crate::tr_with(

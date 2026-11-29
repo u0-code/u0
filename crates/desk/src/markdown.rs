@@ -36,25 +36,35 @@ use crate::{
     theme, ui,
 };
 
+type SelectionAnchor = gpui::Entity<Option<gpui::Point<gpui::Pixels>>>;
+
 /// A message, drawn as prose: the sans, in prose's size, headings in
 /// theirs. `key` tells this message's view apart from every other's.
 pub fn render(faces: &Faces, key: &str, text: &str, cx: &mut Context<Desk>) -> impl IntoElement {
-    render_highlighted(faces, key, text, None, false, None, cx)
+    render_highlighted(faces, key, text, None, false, None, None, cx)
 }
 
 /// Same as [`render`], highlighting case-insensitive occurrences of `query`
-/// when `window` is provided (`active_hit` uses the stronger current-match ink).
+/// when `window` is provided (`active_hit` uses the stronger current-match ink)
+/// and showing the inline floating `.sel-bar` citation toolbar
+/// (`ThreadQuestions.dc.html`) when `cite` (`(session_key, item_ix, can_side)`)
+/// is `Some` and words are selected.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "find-in-thread highlighting and selection citation share one Markdown view state"
+)]
 pub fn render_highlighted(
     faces: &Faces,
     key: &str,
     text: &str,
     query: Option<&str>,
     active_hit: bool,
+    cite: Option<(u64, usize, bool)>,
     window: Option<&mut Window>,
     cx: &mut Context<Desk>,
 ) -> Div {
     let desk = cx.entity().downgrade();
-    let (links, blocks) = (desk.clone(), desk.clone());
+    let (links, blocks, desk_cite) = (desk.clone(), desk.clone(), desk.clone());
     // A code block wraps: the kit's cannot scroll sideways, its lines laid
     // out no wider than the block. Its first line starts under the buttons
     // in its corner, as under the kit's own label there.
@@ -84,22 +94,38 @@ pub fn render_highlighted(
     };
     let source = bulleted(text);
     let active_query = query.map(str::trim).filter(|q| !q.is_empty());
-    let view = if let (Some(q), Some(win)) = (active_query, window) {
+    let mut sel_overlay: Option<gpui::AnyElement> = None;
+    let mut mouse_state: Option<(gpui::Entity<TextViewState>, SelectionAnchor)> = None;
+    let view = if let Some(win) = window.filter(|_| active_query.is_some() || cite.is_some()) {
         let state = win.use_keyed_state(
-            SharedString::from(format!("md-find-{view_id}")),
+            SharedString::from(format!("md-view-{view_id}")),
             cx,
             |_, cx| TextViewState::markdown(&source, cx),
+        );
+        let observed = win.use_keyed_state(
+            SharedString::from(format!("md-obs-{view_id}")),
+            cx,
+            |_, _| false,
+        );
+        if !*observed.read(cx) {
+            observed.update(cx, |v, _| *v = true);
+            cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        }
+        let anchor_pt = win.use_keyed_state(
+            SharedString::from(format!("md-sel-pt-{view_id}")),
+            cx,
+            |_, _| None::<gpui::Point<gpui::Pixels>>,
         );
         let tracked = win.use_keyed_state(
             SharedString::from(format!("md-find-meta-{key}")),
             cx,
             |_, _| (String::new(), String::new(), false),
         );
-        let target = (source.to_string(), q.to_owned(), active_hit);
+        let q_str = active_query.unwrap_or_default().to_owned();
+        let target = (source.to_string(), q_str.clone(), active_hit);
         if *tracked.read(cx) != target {
             tracked.update(cx, |m, _| *m = target.clone());
             let st = state.clone();
-            let q_owned = q.to_owned();
             let src_owned = source.to_string();
             let hit_bg = theme::role(if active_hit {
                 u0ui::tokens::ColorRole::Highlight
@@ -111,29 +137,112 @@ pub fn render_highlighted(
                     if s.rendered_text().source() != src_owned {
                         s.set_text(&src_owned, cx);
                     }
-                    let rendered = s.rendered_text();
-                    let hay = rendered.as_str();
-                    let hay_low = hay.to_lowercase();
-                    let needle = q_owned.to_lowercase();
-                    let mut ranges = Vec::new();
-                    if !needle.is_empty() && hay_low.len() == hay.len() {
-                        let mut from = 0;
-                        while let Some(pos) = hay_low[from..].find(&needle) {
-                            let start = from + pos;
-                            let end = start + needle.len();
-                            if hay.is_char_boundary(start) && hay.is_char_boundary(end) {
-                                ranges.push(RangeHighlight::new(start..end, hit_bg));
+                    if q_str.is_empty() {
+                        s.clear_range_highlights(cx);
+                    } else {
+                        let rendered = s.rendered_text();
+                        let hay = rendered.as_str();
+                        let hay_low = hay.to_lowercase();
+                        let needle = q_str.to_lowercase();
+                        let mut ranges = Vec::new();
+                        if !needle.is_empty() && hay_low.len() == hay.len() {
+                            let mut from = 0;
+                            while let Some(pos) = hay_low[from..].find(&needle) {
+                                let start = from + pos;
+                                let end = start + needle.len();
+                                if hay.is_char_boundary(start) && hay.is_char_boundary(end) {
+                                    ranges.push(RangeHighlight::new(start..end, hit_bg));
+                                }
+                                from = end.max(start + 1);
                             }
-                            from = end.max(start + 1);
                         }
+                        let _ = s.set_range_highlights(ranges, cx);
                     }
-                    let _ = s.set_range_highlights(ranges, cx);
                 });
             });
         }
+        if let Some((session_key, item_ix, can_side)) = cite {
+            let chosen = state.read(cx).selected_text();
+            let selecting = state.read(cx).is_selecting();
+            if !chosen.trim().is_empty() && !selecting {
+                let bounds = state.read(cx).bounds();
+                let rel = anchor_pt
+                    .read(cx)
+                    .unwrap_or_else(|| gpui::point(px(0.), px(0.)));
+                let bar_pos = gpui::point(
+                    (bounds.origin.x + rel.x - px(24.)).max(bounds.origin.x),
+                    (bounds.origin.y + rel.y - px(40.)).max(px(44.)),
+                );
+                let cite_text = chosen.clone();
+                let side_text = chosen;
+                let desk_q = desk_cite.clone();
+                let state_q = state.clone();
+                let state_s = state.clone();
+                let bar = div()
+                    .id(SharedString::from(format!("sel-bar-{view_id}")))
+                    .flex()
+                    .items_center()
+                    .bg(theme::role(u0ui::tokens::ColorRole::Layer01))
+                    .border_1()
+                    .border_color(theme::role(u0ui::tokens::ColorRole::BorderSubtle01))
+                    .shadow(vec![
+                        gpui::BoxShadow::new(
+                            px(0.),
+                            px(2.),
+                            theme::role(u0ui::tokens::ColorRole::Shadow),
+                        )
+                        .blur_radius(px(6.)),
+                    ])
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        u0ui::components::Button::new(
+                            SharedString::from(format!("sel-cite-{view_id}")),
+                            crate::tr("Cite in composer"),
+                        )
+                        .variant(u0ui::components::ButtonVariant::Ghost)
+                        .size(u0ui::components::ButtonSize::Sm)
+                        .icon(u0ui::icons::CarbonIcon::Quotes)
+                        .on_click(move |_, window, cx| {
+                            state_q.update(cx, TextViewState::clear_selection);
+                            let _ = desk_q.update(cx, |d, cx| {
+                                d.quote(&cite_text, Some((session_key, item_ix)), window, cx);
+                            });
+                        }),
+                    )
+                    .when(can_side, |d| {
+                        d.child(
+                            u0ui::components::Button::new(
+                                SharedString::from(format!("sel-side-{view_id}")),
+                                crate::tr("Ask in side chat"),
+                            )
+                            .variant(u0ui::components::ButtonVariant::Ghost)
+                            .size(u0ui::components::ButtonSize::Sm)
+                            .icon(u0ui::icons::CarbonIcon::Chat)
+                            .on_click(move |_, _, cx| {
+                                state_s.update(cx, TextViewState::clear_selection);
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                    side_text.clone(),
+                                ));
+                                let _ = desk_cite.update(cx, |d, cx| d.ask_beside(session_key, cx));
+                            }),
+                        )
+                    });
+                sel_overlay = Some(
+                    gpui::deferred(
+                        gpui::anchored()
+                            .position(bar_pos)
+                            .snap_to_window_with_margin(px(8.))
+                            .child(bar),
+                    )
+                    .with_priority(10)
+                    .into_any_element(),
+                );
+            }
+            mouse_state = Some((state.clone(), anchor_pt));
+        }
         TextView::new(&state)
     } else {
-        TextView::markdown(SharedString::from(view_id), source)
+        TextView::markdown(SharedString::from(view_id.clone()), source)
     };
     div()
         .w_full()
@@ -142,6 +251,18 @@ pub fn render_highlighted(
         .text_size(px(PROSE))
         .line_height(px(prose_line()))
         .text_color(theme::text())
+        .when_some(mouse_state, |d, (st, pt)| {
+            d.on_mouse_up(gpui::MouseButton::Left, move |ev, _, cx| {
+                let origin = st.read(cx).bounds().origin;
+                pt.update(cx, |slot, cx| {
+                    *slot = Some(gpui::point(
+                        ev.position.x - origin.x,
+                        ev.position.y - origin.y,
+                    ));
+                    cx.notify();
+                });
+            })
+        })
         .child(
             view.style(style)
                 .selectable(true)
@@ -157,6 +278,7 @@ pub fn render_highlighted(
                     code_actions(&blocks, &block.lang().unwrap_or_default(), &block.code())
                 }),
         )
+        .children(sel_overlay)
 }
 
 /// The pictures asked of a server for what Markdown shows, and the texts

@@ -510,7 +510,9 @@ pub enum Offer {
     },
     Issue {
         number: u64,
+        key: Option<String>,
         title: String,
+        detail: String,
     },
 }
 
@@ -575,8 +577,10 @@ type Copied = Vec<(String, String, String)>;
 /// A paste this long or longer is attached, not put in the line.
 pub const LONG_PASTE: usize = 32 * 1024;
 
-/// At most this many offers show.
-const OFFERS: usize = 8;
+/// Maximum file path candidates included in `@` mention autocomplete so very
+/// large repositories stay responsive while keeping every matching thread, PR,
+/// issue, and model visible in the scrollable popup.
+const MAX_FILE_OFFERS: usize = 64;
 
 impl Desk {
     /// What to offer for what is typed: where the word being completed
@@ -586,21 +590,25 @@ impl Desk {
         if let Some(name) = text.strip_prefix('/')
             && !name.contains(char::is_whitespace)
         {
-            let commands = if s.commands.is_empty() {
-                self.slot(s.host, &s.meta.agent)
-                    .map(|x| x.commands.clone())
-                    .unwrap_or_default()
+            let mut offers: Vec<Offer> = if self.settings.slash_skills {
+                let commands = if s.commands.is_empty() {
+                    self.slot(s.host, &s.meta.agent)
+                        .map(|x| x.commands.clone())
+                        .unwrap_or_default()
+                } else {
+                    s.commands.clone()
+                };
+                commands
+                    .into_iter()
+                    .filter(|c| c.name.starts_with(name))
+                    .map(|c| Offer::Command {
+                        name: c.name,
+                        about: c.description,
+                    })
+                    .collect()
             } else {
-                s.commands.clone()
+                Vec::new()
             };
-            let mut offers: Vec<Offer> = commands
-                .into_iter()
-                .filter(|c| c.name.starts_with(name))
-                .map(|c| Offer::Command {
-                    name: c.name,
-                    about: c.description,
-                })
-                .collect();
             offers.extend(
                 OWN.iter()
                     .filter(|(own, _)| own.starts_with(name))
@@ -615,8 +623,29 @@ impl Desk {
         let query = word.strip_prefix('@')?.to_lowercase();
         let typed = super::rank::Query::new(&query);
         let found = |text: &str| super::rank::terms(&typed, text, &[], true).is_some();
-        let mut offers = Vec::new();
+        let mut offers: Vec<Offer> = crate::repo::paths(
+            (self.files.get(&super::Place::folder_of(s)))
+                .into_iter()
+                .flatten(),
+            &query,
+        )
+        .into_iter()
+        .take(MAX_FILE_OFFERS)
+        .map(|(f, _)| Offer::File(f.clone()))
+        .collect();
         let project = super::Place::project_of(s);
+        for other in self.sessions.all.iter().filter(|o| {
+            o.meta.project == s.meta.project
+                && o.key != s.key
+                && (o.recorded || !o.items.is_empty())
+        }) {
+            if query.is_empty() || found(&other.meta.title) {
+                offers.push(Offer::Session {
+                    key: other.key,
+                    title: other.meta.title.clone(),
+                });
+            }
+        }
         for (n, title) in self.prs.get(&project).into_iter().flatten() {
             if query.is_empty() || found(title) || n.to_string().starts_with(&query) {
                 offers.push(Offer::Pr {
@@ -625,11 +654,39 @@ impl Desk {
                 });
             }
         }
+        let rich_issues = if self.forge.kind == crate::github::Kind::Issue {
+            self.forge.rows.of(Some(&project))
+        } else {
+            &[]
+        };
+        let linear_bound = self.prefs(&project).linear.is_some();
         for (n, title) in self.issues.get(&project).into_iter().flatten() {
-            if query.is_empty() || found(title) || n.to_string().starts_with(&query) {
+            let rich = rich_issues.iter().find(|it| it.number == *n);
+            let key = rich.and_then(|it| it.key.clone());
+            let key_matches = key
+                .as_deref()
+                .is_some_and(|k| k.to_lowercase().starts_with(&query) || found(k));
+            if query.is_empty() || found(title) || n.to_string().starts_with(&query) || key_matches
+            {
+                let tracker = if key.is_some() || linear_bound {
+                    "Linear"
+                } else {
+                    "GitHub"
+                };
+                let status_raw = rich
+                    .and_then(|it| it.issue_state.as_deref())
+                    .unwrap_or_else(|| rich.map_or("open", |it| it.state.as_str()))
+                    .to_lowercase();
+                let status_label = match status_raw.as_str() {
+                    "open" => crate::tr("open").to_string(),
+                    "closed" => crate::tr("closed").to_string(),
+                    other => other.to_owned(),
+                };
                 offers.push(Offer::Issue {
                     number: *n,
+                    key,
                     title: title.clone(),
+                    detail: format!("{tracker} · {status_label}"),
                 });
             }
         }
@@ -649,31 +706,6 @@ impl Desk {
                 }
             }
         }
-        for other in self.sessions.all.iter().filter(|o| {
-            o.meta.project == s.meta.project
-                && o.key != s.key
-                && (o.recorded || !o.items.is_empty())
-        }) {
-            if query.is_empty() || found(&other.meta.title) {
-                offers.push(Offer::Session {
-                    key: other.key,
-                    title: other.meta.title.clone(),
-                });
-            }
-        }
-        offers.truncate(3);
-        offers.extend(
-            crate::repo::paths(
-                (self.files.get(&super::Place::folder_of(s)))
-                    .into_iter()
-                    .flatten(),
-                &query,
-            )
-            .into_iter()
-            .take(OFFERS)
-            .map(|(f, _)| Offer::File(f.clone())),
-        );
-        offers.truncate(OFFERS);
         Some((start, offers))
     }
 
@@ -738,7 +770,10 @@ impl Desk {
             Offer::File(f) => format!("@{f}"),
             Offer::Session { title, .. } => token_of(title),
             Offer::Pr { number, .. } => format!("@pr#{number}"),
-            Offer::Issue { number, .. } => format!("@issue#{number}"),
+            Offer::Issue { number, key, .. } => match key {
+                Some(k) => format!("@{k}"),
+                None => format!("@issue#{number}"),
+            },
         };
         let line = format!("{}{token} ", &text[..start]);
         self.put_line(&line, window, cx);
@@ -1114,10 +1149,15 @@ impl Desk {
                         blocks.push(text_resource(&format!("u0://pr/{number}"), t));
                     }
                 }
-                Offer::Issue { number, title } => {
+                Offer::Issue {
+                    number, key, title, ..
+                } => {
+                    let tag = key
+                        .as_deref()
+                        .map_or_else(|| format!("#{number}"), str::to_owned);
                     blocks.push(text_resource(
                         &format!("u0://issue/{number}"),
-                        &format!("Issue #{number}: {title}"),
+                        &format!("Issue {tag}: {title}"),
                     ));
                 }
                 Offer::Command { .. } | Offer::Own { .. } | Offer::Model { .. } => {}

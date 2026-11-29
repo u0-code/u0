@@ -1,32 +1,23 @@
 //! What an agent asks a person for beyond a permission (ACP's
-//! elicitation): a form, drawn as gpui-kit's questionnaire in place of the
-//! composer, one question at a time, answered or declined; or a page to
-//! open. While it waits, the agent may go on with its turn.
+//! elicitation): inline Carbon cards (`RequestCard` for URL sign-ins,
+//! `UserInputCard` for single- and multi-select choice questions, and
+//! `Layer01` Carbon field cards for freeform and mixed-type schemas) above
+//! the open composer.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use agent_client_protocol::v1::schema::{
     CreateElicitationResponse, ElicitationAcceptAction, ElicitationAction, ElicitationContentValue,
     ElicitationPropertySchema, ElicitationSchema, MultiSelectItems,
 };
-use gpui::component::{
-    Sizable as _,
-    input::{Input as KitInput, InputEvent, InputState},
-    questionnaire::{
-        Questionnaire, QuestionnaireActions, QuestionnaireChoice, QuestionnaireChoiceDefinition,
-        QuestionnaireChoices, QuestionnaireDescription, QuestionnaireError, QuestionnaireEvent,
-        QuestionnaireInput, QuestionnaireInputDefinition, QuestionnaireItem,
-        QuestionnaireItemDefinition, QuestionnaireNext, QuestionnairePrevious,
-        QuestionnaireProgress, QuestionnaireSkip, QuestionnaireState, QuestionnaireSubmission,
-        QuestionnaireSubmit, QuestionnaireTitle,
-    },
-};
-use gpui::{AppContext as _, Context, FontWeight, SharedString, Window, div, prelude::*, px};
+use gpui::component::input::{InputEvent, InputState};
+use gpui::{Context, Entity, FontWeight, SharedString, Window, div, prelude::*, px};
 use u0ui::{
     components::button::{Button as CarbonButton, ButtonSize, ButtonVariant},
     icons::{CarbonIcon, Icon as CarbonGlyph},
     tokens::{ColorRole, TypeStyle},
     typography::TypeStyled as _,
+    u0::fields::{InlineCheck, field_fill, line_input},
 };
 
 use crate::{
@@ -71,133 +62,95 @@ fn listed(p: &ElicitationPropertySchema) -> Vec<(String, String)> {
     out
 }
 
-/// The questions of one form, in its schema's order, each with its
-/// choices; a question with none is answered in words.
-fn questions(
-    schema: &ElicitationSchema,
-    window: &mut Window,
-    cx: &mut Context<Desk>,
-) -> Vec<QuestionnaireItemDefinition> {
-    let required = schema.required.clone().unwrap_or_default();
-    schema
-        .properties
-        .iter()
-        .map(|(name, p)| {
-            let (title, about) = match p {
-                ElicitationPropertySchema::String(p) => (&p.title, &p.description),
-                ElicitationPropertySchema::Number(p) => (&p.title, &p.description),
-                ElicitationPropertySchema::Integer(p) => (&p.title, &p.description),
-                ElicitationPropertySchema::Boolean(p) => (&p.title, &p.description),
-                ElicitationPropertySchema::Array(p) => (&p.title, &p.description),
-                _ => (&None, &None),
-            };
-            let mut item = QuestionnaireItemDefinition::new(
-                name.clone(),
-                title.clone().unwrap_or(name.clone()),
-            )
-            .with_required(required.contains(name));
-            if let Some(about) = about {
-                item = item.with_description(about.clone());
+/// Schema properties ordered with `schema.required` keys first (preserving the
+/// agent's authored question sequence when `properties` was deserialized into
+/// `BTreeMap`), followed by any remaining optional keys.
+fn ordered_properties(schema: &ElicitationSchema) -> Vec<(&String, &ElicitationPropertySchema)> {
+    let mut out = Vec::with_capacity(schema.properties.len());
+    let mut seen = std::collections::HashSet::new();
+    if let Some(req) = &schema.required {
+        for key in req {
+            if let Some((k, p)) = schema.properties.get_key_value(key)
+                && seen.insert(k.as_str())
+            {
+                out.push((k, p));
             }
-            // What the agent gave as the default is chosen to begin with.
-            let on = |v: &str| match p {
-                ElicitationPropertySchema::String(p) => p.default.as_deref() == Some(v),
-                ElicitationPropertySchema::Boolean(p) => {
-                    p.default.map(|d| d.to_string()).as_deref() == Some(v)
-                }
-                ElicitationPropertySchema::Array(p) => {
-                    p.default.as_ref().is_some_and(|d| d.iter().any(|x| x == v))
-                }
-                _ => false,
-            };
-            let choices = listed(p);
-            match p {
-                _ if !choices.is_empty() => item
-                    .with_multiple(matches!(p, ElicitationPropertySchema::Array(_)))
-                    .with_choices(choices.iter().map(|(v, l)| {
-                        QuestionnaireChoiceDefinition::new(v.clone(), l.clone())
-                            .with_default_selected(on(v))
-                    })),
-                _ => {
-                    let start = match p {
-                        ElicitationPropertySchema::String(p) => p.default.clone(),
-                        ElicitationPropertySchema::Number(p) => p.default.map(|d| d.to_string()),
-                        ElicitationPropertySchema::Integer(p) => p.default.map(|d| d.to_string()),
-                        _ => None,
-                    };
-                    let input = cx.new(|cx| {
-                        let input =
-                            InputState::new(window, cx).placeholder(crate::tr("Your answer"));
-                        match start {
-                            Some(s) => input.default_value(s),
-                            None => input,
-                        }
-                    });
-                    let number = matches!(
-                        p,
-                        ElicitationPropertySchema::Number(_)
-                            | ElicitationPropertySchema::Integer(_)
-                    );
-                    item.with_input(QuestionnaireInputDefinition::new(
-                        input,
-                        crate::tr("Your answer"),
-                    ))
-                    .with_validator(move |c| match c.answer().freeform() {
-                        Some(v) if number && v.parse::<f64>().is_err() => {
-                            Err(crate::tr("A number, please."))
-                        }
-                        _ => Ok(()),
-                    })
-                }
-            }
-        })
-        .collect()
-}
-
-/// What was put in the form, as the agent asked for it: each answer in
-/// its property's type; an answer left out is not sent.
-fn content(
-    schema: &ElicitationSchema,
-    submission: &QuestionnaireSubmission,
-) -> BTreeMap<String, ElicitationContentValue> {
-    let mut out = BTreeMap::new();
-    for item in submission.items() {
-        let name = item.name().to_string();
-        let answer = item.answer();
-        let first = answer
-            .choices()
-            .first()
-            .map(ToString::to_string)
-            .or_else(|| answer.freeform().map(ToString::to_string))
-            .filter(|v| !v.is_empty());
-        let value = match schema.properties.get(&name) {
-            Some(ElicitationPropertySchema::Boolean(_)) => {
-                first.map(|v| ElicitationContentValue::Boolean(v == "true"))
-            }
-            Some(ElicitationPropertySchema::Integer(_)) => first
-                .and_then(|v| v.parse().ok())
-                .map(ElicitationContentValue::Integer),
-            Some(ElicitationPropertySchema::Number(_)) => first
-                .and_then(|v| v.parse().ok())
-                .map(ElicitationContentValue::Number),
-            Some(ElicitationPropertySchema::Array(_)) => {
-                let mut all: Vec<String> =
-                    answer.choices().iter().map(ToString::to_string).collect();
-                all.extend(
-                    answer
-                        .freeform()
-                        .map(ToString::to_string)
-                        .filter(|v| !v.is_empty()),
-                );
-                (!all.is_empty()).then_some(ElicitationContentValue::StringArray(all))
-            }
-            _ => first.map(ElicitationContentValue::String),
-        };
-        if let Some(value) = value {
-            out.insert(name, value);
+        }
+    }
+    for (k, p) in &schema.properties {
+        if seen.insert(k.as_str()) {
+            out.push((k, p));
         }
     }
     out
+}
+
+/// Convert a `UserInputCard` submitted answer text back into its typed
+/// `ElicitationContentValue`, mapping option labels back to schema values and
+/// splitting `\n`-joined multi-select answers for `Array` properties.
+fn parse_choice_answer(
+    p: &ElicitationPropertySchema,
+    opts: &[(String, String)],
+    chosen: &str,
+) -> Option<ElicitationContentValue> {
+    let resolve = |label: &str| {
+        opts.iter()
+            .find(|(_, l)| l == label)
+            .map_or_else(|| label.to_owned(), |(v, _)| v.clone())
+    };
+    match p {
+        ElicitationPropertySchema::Boolean(_) => {
+            let raw = resolve(chosen.trim());
+            (!raw.is_empty()).then_some(ElicitationContentValue::Boolean(raw == "true"))
+        }
+        ElicitationPropertySchema::Array(_) => {
+            let vals: Vec<String> = chosen
+                .split('\n')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(resolve)
+                .collect();
+            (!vals.is_empty()).then_some(ElicitationContentValue::StringArray(vals))
+        }
+        _ => {
+            let trimmed = chosen.trim();
+            (!trimmed.is_empty()).then(|| ElicitationContentValue::String(resolve(trimmed)))
+        }
+    }
+}
+
+/// Metadata `(title, description)` of an elicitation property.
+fn property_text(p: &ElicitationPropertySchema) -> (Option<String>, Option<String>) {
+    match p {
+        ElicitationPropertySchema::String(s) => (s.title.clone(), s.description.clone()),
+        ElicitationPropertySchema::Number(n) => (n.title.clone(), n.description.clone()),
+        ElicitationPropertySchema::Integer(i) => (i.title.clone(), i.description.clone()),
+        ElicitationPropertySchema::Boolean(b) => (b.title.clone(), b.description.clone()),
+        ElicitationPropertySchema::Array(a) => (a.title.clone(), a.description.clone()),
+        _ => (None, None),
+    }
+}
+
+/// Initial choice selection(s) seeded from a property's `default`.
+fn default_choices(p: &ElicitationPropertySchema, opts: &[(String, String)]) -> BTreeSet<String> {
+    let mut set = BTreeSet::new();
+    for (val, _) in opts {
+        let on = match p {
+            ElicitationPropertySchema::String(s) => s.default.as_deref() == Some(val.as_str()),
+            ElicitationPropertySchema::Boolean(b) => {
+                b.default.map(|d| d.to_string()).as_deref() == Some(val.as_str())
+            }
+            ElicitationPropertySchema::Array(a) => a
+                .default
+                .as_ref()
+                .is_some_and(|d| d.iter().any(|x| x == val)),
+            _ => false,
+        };
+        if on {
+            set.insert(val.clone());
+        }
+    }
+    set
 }
 
 /// What was answered, in words, for the thread.
@@ -221,48 +174,33 @@ fn said(content: &BTreeMap<String, ElicitationContentValue>) -> String {
         .join(" · ")
 }
 
+type ChoicePairs = Vec<(String, String)>;
+
+/// Keyed state for a multi-field Carbon elicitation form.
+struct MixedFormState {
+    inputs: Vec<Entity<InputState>>,
+    choices: Vec<BTreeSet<String>>,
+    error: Option<SharedString>,
+}
+
 impl Desk {
-    /// The agent `agent` asks, in the session `key`, for the form `id`:
-    /// its questions made ready to be drawn over the composer.
+    /// Elicitations now render inline in the timeline via `u0ui` cards; clear
+    /// any stale entry for `id`.
     pub(crate) fn form_asked(
         &mut self,
-        agent: &str,
-        key: u64,
+        _agent: &str,
+        _key: u64,
         id: u64,
-        window: &mut Window,
-        cx: &mut Context<Self>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
     ) {
-        let Some(schema) = self
-            .sessions
-            .at(key)
-            .and_then(Session::eliciting)
-            .and_then(|e| e.form.clone())
-        else {
-            return;
-        };
-        let items = questions(&schema, window, cx);
-        // Its choices are each once and at most one is the default (see
-        // `listed`), all a questionnaire asks of its questions.
-        let state = cx.new(|cx| QuestionnaireState::new(items, cx).expect("a well-formed form"));
-        let agent = agent.to_owned();
-        cx.subscribe(&state, move |this, _, e: &QuestionnaireEvent, cx| {
-            if let QuestionnaireEvent::Submit(submission) = e {
-                let content = content(&schema, submission);
-                let words = said(&content);
-                let answer = CreateElicitationResponse::new(ElicitationAction::Accept(
-                    ElicitationAcceptAction::new().content(content),
-                ));
-                this.answer_form(&agent, key, id, Answer::Form(answer), &words, cx);
-            }
-        })
-        .detach();
-        self.forms.insert(id, state);
+        self.forms.remove(&id);
     }
 
     /// Inline card in the thread for an unanswered elicitation (`ThreadQuestions`
     /// board): `RequestCard` for URL elicitations, `UserInputCard` for choice
-    /// questionnaires, Carbon `Layer01` card for freeform `ask_user`, and
-    /// `Questionnaire` for multi-field numeric/freeform schemas, while leaving
+    /// questionnaires (single- and multi-select), and Carbon `Layer01` field
+    /// cards for freeform `ask_user` or mixed multi-field schemas, while leaving
     /// the main composer open below.
     pub(super) fn inline_elicit_card(
         &self,
@@ -273,7 +211,7 @@ impl Desk {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         use u0ui::t3::timeline::{
-            InputOption, InputQuestion, RequestCard, UserInputCard, UserInputTexts,
+            InputOption, InputQuestion, RequestCard, UserInputCard, UserInputTexts, option_colors,
         };
         let (agent, key, id) = (s.meta.agent.clone(), s.key, e.id);
         let short_name = self.short_name_of(&agent);
@@ -282,9 +220,6 @@ impl Desk {
             let desk_yes = cx.entity();
             let desk_no = cx.entity();
             let (agent_yes, agent_no) = (agent.clone(), agent);
-            // A page to open is how an agent asks you to sign in (the
-            // Guest board): what opens, who keeps what you enter there,
-            // and what going on without it does.
             let name = self.name_of(&agent_yes);
             let row = |k: gpui::SharedString, v: gpui::SharedString| {
                 div()
@@ -367,56 +302,34 @@ impl Desk {
             && !schema.properties.is_empty()
             && schema.properties.values().all(|p| !listed(p).is_empty())
         {
-            type ChoicePairs = Vec<(String, String)>;
-            let prop_meta: Vec<(String, ElicitationPropertySchema, ChoicePairs)> = schema
-                .properties
-                .iter()
-                .map(|(name, p)| (name.clone(), p.clone(), listed(p)))
-                .collect();
+            let prop_meta: Vec<(String, ElicitationPropertySchema, ChoicePairs)> =
+                ordered_properties(schema)
+                    .into_iter()
+                    .map(|(name, p)| (name.clone(), p.clone(), listed(p)))
+                    .collect();
             let qs: Vec<InputQuestion> = prop_meta
                 .iter()
                 .map(|(name, p, opts)| {
-                    let q_text = match p {
-                        ElicitationPropertySchema::String(s) => {
-                            s.title.clone().or_else(|| s.description.clone())
-                        }
-                        ElicitationPropertySchema::Boolean(b) => {
-                            b.title.clone().or_else(|| b.description.clone())
-                        }
-                        ElicitationPropertySchema::Array(a) => {
-                            a.title.clone().or_else(|| a.description.clone())
-                        }
-                        _ => None,
-                    }
-                    .unwrap_or_else(|| {
+                    let (t_opt, d_opt) = property_text(p);
+                    let q_text = t_opt.or(d_opt).unwrap_or_else(|| {
                         if prop_meta.len() == 1 && !e.message.trim().is_empty() {
                             e.message.clone()
                         } else {
                             name.clone()
                         }
                     });
+                    let is_multi = matches!(p, ElicitationPropertySchema::Array(_));
                     let allow_other = matches!(p, ElicitationPropertySchema::String(_));
+                    let defaults = default_choices(p, opts);
                     let options = opts
                         .iter()
                         .map(|(val, label)| {
-                            let is_def = match p {
-                                ElicitationPropertySchema::String(s) => {
-                                    s.default.as_deref() == Some(val.as_str())
-                                }
-                                ElicitationPropertySchema::Boolean(b) => {
-                                    b.default.map(|d| d.to_string()).as_deref()
-                                        == Some(val.as_str())
-                                }
-                                ElicitationPropertySchema::Array(a) => a
-                                    .default
-                                    .as_ref()
-                                    .is_some_and(|d| d.iter().any(|x| x == val)),
-                                _ => false,
-                            };
-                            InputOption::new(label.clone()).default_choice(is_def)
+                            InputOption::new(label.clone()).default_choice(defaults.contains(val))
                         })
                         .collect();
-                    InputQuestion::new(q_text, options).allow_other(allow_other)
+                    InputQuestion::new(q_text, options)
+                        .allow_other(allow_other)
+                        .multiple(is_multi)
                 })
                 .collect();
             let desk_sub = cx.entity();
@@ -443,20 +356,9 @@ impl Desk {
                         let Some((name, p, opts)) = prop_meta.get(idx) else {
                             continue;
                         };
-                        let raw = opts
-                            .iter()
-                            .find(|(_, l)| l == chosen_label.as_ref())
-                            .map_or_else(|| chosen_label.to_string(), |(v, _)| v.clone());
-                        let val = match p {
-                            ElicitationPropertySchema::Boolean(_) => {
-                                ElicitationContentValue::Boolean(raw == "true")
-                            }
-                            ElicitationPropertySchema::Array(_) => {
-                                ElicitationContentValue::StringArray(vec![raw])
-                            }
-                            _ => ElicitationContentValue::String(raw),
-                        };
-                        out.insert(name.clone(), val);
+                        if let Some(val) = parse_choice_answer(p, opts, chosen_label.as_ref()) {
+                            out.insert(name.clone(), val);
+                        }
                     }
                     let words = said(&out);
                     let resp = CreateElicitationResponse::new(ElicitationAction::Accept(
@@ -481,211 +383,576 @@ impl Desk {
                 })
                 .into_any_element();
         }
-        // Freeform `ask_user` (or single-field text schema): clean Carbon
-        // `Layer01` card matching `#h-ask` on `PermissionCards.dc.html`.
+        // Freeform `ask_user` (or single-field text/numeric schema): clean
+        // Carbon `Layer01` card matching `#h-ask` on `PermissionCards.dc.html`.
         let single_prop = e
             .form
             .as_ref()
             .filter(|f| f.properties.len() == 1)
             .and_then(|f| {
-                f.properties
-                    .iter()
+                ordered_properties(f)
+                    .into_iter()
                     .next()
                     .map(|(k, v)| (k.clone(), v.clone()))
             });
-        if let Some(win) = window
-            && (e.form.is_none() || single_prop.is_some())
-        {
-            let default_val = single_prop
-                .as_ref()
-                .and_then(|(_, p)| match p {
-                    ElicitationPropertySchema::String(s) => s.default.clone(),
-                    ElicitationPropertySchema::Number(n) => n.default.map(|v| v.to_string()),
-                    ElicitationPropertySchema::Integer(i) => i.default.map(|v| v.to_string()),
-                    _ => None,
-                })
-                .unwrap_or_default();
-            let input_state = win.use_keyed_state(
-                SharedString::from(format!("ask-user-input-{id}")),
-                cx,
-                |win, cx| {
-                    let st = InputState::new(win, cx).placeholder(crate::tr("Your answer"));
-                    if default_val.is_empty() {
-                        st
-                    } else {
-                        st.default_value(default_val)
-                    }
-                },
-            );
-            let field_name = single_prop
-                .as_ref()
-                .map_or_else(|| "answer".to_owned(), |(k, _)| k.clone());
-            let field_schema = single_prop.map(|(_, p)| p);
-            let submit_freeform = {
-                let agent = agent.clone();
-                let input_state = input_state.clone();
-                let field_name = field_name.clone();
-                let field_schema = field_schema.clone();
-                let desk = cx.entity();
-                move |cx: &mut gpui::App| {
-                    let val_str = input_state.read(cx).value().trim().to_owned();
-                    if val_str.is_empty() {
-                        return;
-                    }
-                    let val = match &field_schema {
-                        Some(ElicitationPropertySchema::Integer(_)) => {
-                            let Ok(n) = val_str.parse::<i64>() else {
-                                return;
-                            };
-                            ElicitationContentValue::Integer(n)
+        if let Some(win) = window {
+            if e.form.is_none() || single_prop.is_some() {
+                let default_val = single_prop
+                    .as_ref()
+                    .and_then(|(_, p)| match p {
+                        ElicitationPropertySchema::String(s) => s.default.clone(),
+                        ElicitationPropertySchema::Number(n) => n.default.map(|v| v.to_string()),
+                        ElicitationPropertySchema::Integer(i) => i.default.map(|v| v.to_string()),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                let input_state = win.use_keyed_state(
+                    SharedString::from(format!("ask-user-input-{id}")),
+                    cx,
+                    |win, cx| {
+                        let st = InputState::new(win, cx);
+                        if default_val.is_empty() {
+                            st
+                        } else {
+                            st.default_value(default_val)
                         }
-                        Some(ElicitationPropertySchema::Number(_)) => {
-                            let Ok(n) = val_str.parse::<f64>() else {
-                                return;
-                            };
-                            ElicitationContentValue::Number(n)
+                    },
+                );
+                let field_err = win.use_keyed_state(
+                    SharedString::from(format!("ask-user-err-{id}")),
+                    cx,
+                    |_, _| None::<SharedString>,
+                );
+                let field_name = single_prop
+                    .as_ref()
+                    .map_or_else(|| "answer".to_owned(), |(k, _)| k.clone());
+                let field_schema = single_prop.map(|(_, p)| p);
+                let submit_freeform = {
+                    let agent = agent.clone();
+                    let input_state = input_state.clone();
+                    let field_err = field_err.clone();
+                    let field_name = field_name.clone();
+                    let field_schema = field_schema.clone();
+                    let desk = cx.entity();
+                    move |cx: &mut gpui::App| {
+                        let val_str = input_state.read(cx).value().trim().to_owned();
+                        if val_str.is_empty() {
+                            return;
                         }
-                        _ => ElicitationContentValue::String(val_str.clone()),
-                    };
-                    let mut out = BTreeMap::new();
-                    out.insert(field_name.clone(), val);
-                    let resp = CreateElicitationResponse::new(ElicitationAction::Accept(
-                        ElicitationAcceptAction::new().content(out),
-                    ));
-                    desk.update(cx, |this, cx| {
-                        this.answer_form(&agent, key, id, Answer::Form(resp), &val_str, cx);
-                    });
+                        let val = match &field_schema {
+                            Some(ElicitationPropertySchema::Integer(_)) => {
+                                let Ok(n) = val_str.parse::<i64>() else {
+                                    field_err.update(cx, |e, cx| {
+                                        *e = Some(crate::tr("A number, please."));
+                                        cx.notify();
+                                    });
+                                    return;
+                                };
+                                ElicitationContentValue::Integer(n)
+                            }
+                            Some(ElicitationPropertySchema::Number(_)) => {
+                                let Ok(n) = val_str.parse::<f64>() else {
+                                    field_err.update(cx, |e, cx| {
+                                        *e = Some(crate::tr("A number, please."));
+                                        cx.notify();
+                                    });
+                                    return;
+                                };
+                                ElicitationContentValue::Number(n)
+                            }
+                            _ => ElicitationContentValue::String(val_str.clone()),
+                        };
+                        let mut out = BTreeMap::new();
+                        out.insert(field_name.clone(), val);
+                        let resp = CreateElicitationResponse::new(ElicitationAction::Accept(
+                            ElicitationAcceptAction::new().content(out),
+                        ));
+                        desk.update(cx, |this, cx| {
+                            this.answer_form(&agent, key, id, Answer::Form(resp), &val_str, cx);
+                        });
+                    }
+                };
+                let hooked = win.use_keyed_state(
+                    SharedString::from(format!("ask-user-hook-{id}")),
+                    cx,
+                    |_, _| false,
+                );
+                if !*hooked.read(cx) {
+                    hooked.update(cx, |h, _| *h = true);
+                    let submit_enter = submit_freeform.clone();
+                    cx.subscribe(&input_state, move |_, _, ev: &InputEvent, cx| {
+                        if matches!(ev, InputEvent::PressEnter { .. }) {
+                            submit_enter(cx);
+                        }
+                    })
+                    .detach();
                 }
-            };
-            let hooked = win.use_keyed_state(
-                SharedString::from(format!("ask-user-hook-{id}")),
-                cx,
-                |_, _| false,
-            );
-            if !*hooked.read(cx) {
-                hooked.update(cx, |h, _| *h = true);
-                let submit_enter = submit_freeform.clone();
-                cx.subscribe(&input_state, move |_, _, ev: &InputEvent, cx| {
-                    if matches!(ev, InputEvent::PressEnter { .. }) {
-                        submit_enter(cx);
-                    }
-                })
-                .detach();
-            }
-            let decline_agent = agent.clone();
-            let desk_decline = cx.entity();
-            let ask_heading = crate::tr_with("%{name} asks you", &[("name", &short_name)]);
-            return div()
-                .flex()
-                .flex_col()
-                .gap(px(12.))
-                .w_full()
-                .p(px(16.))
-                .bg(theme::role(ColorRole::Layer01))
-                .border_1()
-                .border_color(theme::role(ColorRole::BorderStrong01))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(
-                            CarbonGlyph::carbon(CarbonIcon::Chat)
-                                .size_length(px(16.))
-                                .color(theme::role(ColorRole::IconPrimary))
-                                .flex_none(),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .type_style(TypeStyle::BodyCompact01)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme::role(ColorRole::TextPrimary))
-                                .child(ask_heading),
-                        )
-                        .child(
+                let decline_agent = agent.clone();
+                let desk_decline = cx.entity();
+                let ask_heading = crate::tr_with("%{name} asks you", &[("name", &short_name)]);
+                let err_msg = field_err.read(cx).clone();
+                let field_box = line_input(
+                    &input_state,
+                    false,
+                    field_fill(true),
+                    Some(crate::tr("Your answer")),
+                    win,
+                    cx,
+                );
+                return div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .w_full()
+                    .p(px(16.))
+                    .bg(theme::role(ColorRole::Layer01))
+                    .border_1()
+                    .border_color(theme::role(ColorRole::BorderStrong01))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                CarbonGlyph::carbon(CarbonIcon::Chat)
+                                    .size_length(px(16.))
+                                    .color(theme::role(ColorRole::IconPrimary))
+                                    .flex_none(),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .type_style(TypeStyle::BodyCompact01)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme::role(ColorRole::TextPrimary))
+                                    .child(ask_heading),
+                            )
+                            .child(
+                                div()
+                                    .type_style(TypeStyle::Label01)
+                                    .text_color(theme::role(ColorRole::TextSecondary))
+                                    .child("ask_user"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .type_style(TypeStyle::Body01)
+                            .text_color(theme::role(ColorRole::TextPrimary))
+                            .child(e.message.clone()),
+                    )
+                    .child(field_box)
+                    .when_some(err_msg, |d, msg| {
+                        d.child(
                             div()
                                 .type_style(TypeStyle::Label01)
-                                .text_color(theme::role(ColorRole::TextSecondary))
-                                .child("ask_user"),
-                        ),
-                )
-                .child(
-                    div()
-                        .type_style(TypeStyle::Body01)
-                        .text_color(theme::role(ColorRole::TextPrimary))
-                        .child(e.message.clone()),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(32.))
-                        .px(px(12.))
-                        .flex()
-                        .items_center()
-                        .bg(theme::role(ColorRole::Field02))
-                        .border_b_1()
-                        .border_color(theme::role(ColorRole::BorderStrong01))
-                        .child(KitInput::new(&input_state).appearance(false).small()),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(
-                            CarbonButton::new(
-                                SharedString::from(format!("ask-answer-{id}")),
-                                crate::tr("Answer"),
-                            )
-                            .variant(ButtonVariant::Primary)
-                            .size(ButtonSize::Sm)
-                            .on_click(move |_, _, cx| submit_freeform(cx)),
+                                .text_color(theme::role(ColorRole::TextError))
+                                .child(msg),
                         )
-                        .child(
-                            CarbonButton::new(
-                                SharedString::from(format!("ask-decline-{id}")),
-                                crate::tr("Decline"),
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                CarbonButton::new(
+                                    SharedString::from(format!("ask-answer-{id}")),
+                                    crate::tr("Answer"),
+                                )
+                                .variant(ButtonVariant::Primary)
+                                .size(ButtonSize::Sm)
+                                .on_click(move |_, _, cx| submit_freeform(cx)),
                             )
-                            .variant(ButtonVariant::Ghost)
-                            .size(ButtonSize::Sm)
-                            .on_click(move |_, _, cx| {
-                                desk_decline.update(cx, |this, cx| {
-                                    let no =
-                                        CreateElicitationResponse::new(ElicitationAction::Decline);
-                                    this.answer_form(
-                                        &decline_agent,
-                                        key,
-                                        id,
-                                        Answer::Form(no),
-                                        &crate::tr("Declined"),
-                                        cx,
-                                    );
-                                });
-                            }),
-                        ),
-                )
-                .into_any_element();
-        }
-        let decline = {
-            let agent = agent.clone();
-            CarbonButton::new("form-decline", crate::tr("Decline"))
-                .variant(ButtonVariant::Ghost)
-                .size(ButtonSize::Sm)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let no = CreateElicitationResponse::new(ElicitationAction::Decline);
-                    this.answer_form(
-                        &agent,
-                        key,
-                        id,
-                        Answer::Form(no),
-                        &crate::tr("Declined"),
-                        cx,
+                            .child(
+                                CarbonButton::new(
+                                    SharedString::from(format!("ask-decline-{id}")),
+                                    crate::tr("Decline"),
+                                )
+                                .variant(ButtonVariant::Ghost)
+                                .size(ButtonSize::Sm)
+                                .on_click(move |_, _, cx| {
+                                    desk_decline.update(cx, |this, cx| {
+                                        let no = CreateElicitationResponse::new(
+                                            ElicitationAction::Decline,
+                                        );
+                                        this.answer_form(
+                                            &decline_agent,
+                                            key,
+                                            id,
+                                            Answer::Form(no),
+                                            &crate::tr("Declined"),
+                                            cx,
+                                        );
+                                    });
+                                }),
+                            ),
+                    )
+                    .into_any_element();
+            }
+
+            // Multi-field schema with freeform / numeric / mixed properties:
+            // Carbon `Layer01` form card in `schema.required` order.
+            if let Some(schema) = &e.form {
+                let props: Vec<(String, ElicitationPropertySchema, ChoicePairs)> =
+                    ordered_properties(schema)
+                        .into_iter()
+                        .map(|(k, p)| (k.clone(), p.clone(), listed(p)))
+                        .collect();
+                let required: BTreeSet<String> = schema
+                    .required
+                    .clone()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect();
+                let state =
+                    win.use_keyed_state(SharedString::from(format!("mixed-elicit-{id}")), cx, {
+                        let props = props.clone();
+                        move |win, cx| {
+                            let inputs = props
+                                .iter()
+                                .map(|(_, p, _)| {
+                                    let start = match p {
+                                        ElicitationPropertySchema::String(s) => s.default.clone(),
+                                        ElicitationPropertySchema::Number(n) => {
+                                            n.default.map(|v| v.to_string())
+                                        }
+                                        ElicitationPropertySchema::Integer(i) => {
+                                            i.default.map(|v| v.to_string())
+                                        }
+                                        _ => None,
+                                    };
+                                    cx.new(|cx| {
+                                        let st = InputState::new(win, cx);
+                                        match start {
+                                            Some(v) if !v.is_empty() => st.default_value(v),
+                                            _ => st,
+                                        }
+                                    })
+                                })
+                                .collect();
+                            let choices = props
+                                .iter()
+                                .map(|(_, p, opts)| default_choices(p, opts))
+                                .collect();
+                            MixedFormState {
+                                inputs,
+                                choices,
+                                error: None,
+                            }
+                        }
+                    });
+                let inputs_snapshot = state.read(cx).inputs.clone();
+                let choices_snapshot = state.read(cx).choices.clone();
+                let err_snapshot = state.read(cx).error.clone();
+
+                let mut field_rows = div().flex().flex_col().gap(px(12.));
+                for (idx, (name, p, opts)) in props.iter().enumerate() {
+                    let (t_opt, d_opt) = property_text(p);
+                    let heading = t_opt.unwrap_or_else(|| name.clone());
+                    let is_req = required.contains(name);
+                    let label_text: SharedString = if is_req {
+                        heading.into()
+                    } else {
+                        crate::tr_with("%{name} (optional)", &[("name", &heading)])
+                    };
+                    let control: gpui::AnyElement = if !opts.is_empty() {
+                        let is_multi = matches!(p, ElicitationPropertySchema::Array(_));
+                        let selected = choices_snapshot.get(idx).cloned().unwrap_or_default();
+                        if is_multi {
+                            let mut col = div().flex().flex_col().gap(px(6.));
+                            for (opt_ix, (val, label)) in opts.iter().enumerate() {
+                                let checked = selected.contains(val);
+                                let val_owned = val.clone();
+                                let st = state.clone();
+                                col = col.child(
+                                    InlineCheck::new(SharedString::from(format!(
+                                        "elicit-{id}-{idx}-chk-{opt_ix}"
+                                    )))
+                                    .checked(checked)
+                                    .label(label.clone())
+                                    .on_change(
+                                        move |on, _, cx| {
+                                            st.update(cx, |s, cx| {
+                                                if let Some(set) = s.choices.get_mut(idx) {
+                                                    if on {
+                                                        set.insert(val_owned.clone());
+                                                    } else {
+                                                        set.remove(&val_owned);
+                                                    }
+                                                }
+                                                s.error = None;
+                                                cx.notify();
+                                            });
+                                        },
+                                    ),
+                                );
+                            }
+                            col.into_any_element()
+                        } else {
+                            let mut col = div().flex().flex_col().gap(px(4.));
+                            for (opt_ix, (val, label)) in opts.iter().enumerate() {
+                                let chosen = selected.contains(val);
+                                let (fill, frame) = option_colors(false, chosen);
+                                let val_owned = val.clone();
+                                let st = state.clone();
+                                col = col.child(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "elicit-{id}-{idx}-opt-{opt_ix}"
+                                        )))
+                                        .flex()
+                                        .items_center()
+                                        .min_h(px(32.))
+                                        .px(px(12.))
+                                        .bg(fill)
+                                        .when_some(frame, |d, c| d.border_2().border_color(c))
+                                        .when(frame.is_none(), |d| {
+                                            d.border_1().border_color(theme::role(
+                                                ColorRole::BorderSubtle01,
+                                            ))
+                                        })
+                                        .cursor_pointer()
+                                        .type_style(TypeStyle::BodyCompact01)
+                                        .text_color(theme::role(ColorRole::TextPrimary))
+                                        .on_click(move |_, _, cx| {
+                                            st.update(cx, |s, cx| {
+                                                if let Some(set) = s.choices.get_mut(idx) {
+                                                    set.clear();
+                                                    set.insert(val_owned.clone());
+                                                }
+                                                s.error = None;
+                                                cx.notify();
+                                            });
+                                        })
+                                        .child(label.clone()),
+                                );
+                            }
+                            col.into_any_element()
+                        }
+                    } else if let Some(inp) = inputs_snapshot.get(idx) {
+                        line_input(
+                            inp,
+                            false,
+                            field_fill(true),
+                            Some(crate::tr("Your answer")),
+                            win,
+                            cx,
+                        )
+                        .into_any_element()
+                    } else {
+                        div().into_any_element()
+                    };
+
+                    field_rows = field_rows.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(
+                                div()
+                                    .type_style(TypeStyle::Label01)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme::role(ColorRole::TextPrimary))
+                                    .child(label_text),
+                            )
+                            .when_some(d_opt, |d, desc| {
+                                d.child(
+                                    div()
+                                        .type_style(TypeStyle::Label01)
+                                        .text_color(theme::role(ColorRole::TextSecondary))
+                                        .child(desc),
+                                )
+                            })
+                            .child(control),
                     );
-                }))
-        };
-        let panel = div()
+                }
+
+                let submit_all = {
+                    let state = state.clone();
+                    let props = props.clone();
+                    let required = required.clone();
+                    let desk = cx.entity();
+                    let agent = agent.clone();
+                    move |cx: &mut gpui::App| {
+                        let mut out = BTreeMap::new();
+                        let inputs = state.read(cx).inputs.clone();
+                        let choices = state.read(cx).choices.clone();
+                        for (idx, (name, p, opts)) in props.iter().enumerate() {
+                            let is_req = required.contains(name);
+                            if !opts.is_empty() {
+                                let picked: Vec<String> = opts
+                                    .iter()
+                                    .filter(|(v, _)| {
+                                        choices.get(idx).is_some_and(|s| s.contains(v))
+                                    })
+                                    .map(|(v, _)| v.clone())
+                                    .collect();
+                                if picked.is_empty() {
+                                    if is_req {
+                                        return;
+                                    }
+                                    continue;
+                                }
+                                let val = match p {
+                                    ElicitationPropertySchema::Boolean(_) => {
+                                        ElicitationContentValue::Boolean(picked[0] == "true")
+                                    }
+                                    ElicitationPropertySchema::Array(_) => {
+                                        ElicitationContentValue::StringArray(picked)
+                                    }
+                                    _ => ElicitationContentValue::String(picked[0].clone()),
+                                };
+                                out.insert(name.clone(), val);
+                            } else if let Some(inp) = inputs.get(idx) {
+                                let raw = inp.read(cx).value().trim().to_owned();
+                                if raw.is_empty() {
+                                    if is_req {
+                                        return;
+                                    }
+                                    continue;
+                                }
+                                let val = match p {
+                                    ElicitationPropertySchema::Integer(_) => {
+                                        let Ok(n) = raw.parse::<i64>() else {
+                                            state.update(cx, |s, cx| {
+                                                s.error = Some(crate::tr("A number, please."));
+                                                cx.notify();
+                                            });
+                                            return;
+                                        };
+                                        ElicitationContentValue::Integer(n)
+                                    }
+                                    ElicitationPropertySchema::Number(_) => {
+                                        let Ok(n) = raw.parse::<f64>() else {
+                                            state.update(cx, |s, cx| {
+                                                s.error = Some(crate::tr("A number, please."));
+                                                cx.notify();
+                                            });
+                                            return;
+                                        };
+                                        ElicitationContentValue::Number(n)
+                                    }
+                                    _ => ElicitationContentValue::String(raw),
+                                };
+                                out.insert(name.clone(), val);
+                            }
+                        }
+                        let words = said(&out);
+                        let resp = CreateElicitationResponse::new(ElicitationAction::Accept(
+                            ElicitationAcceptAction::new().content(out),
+                        ));
+                        desk.update(cx, |this, cx| {
+                            this.answer_form(&agent, key, id, Answer::Form(resp), &words, cx);
+                        });
+                    }
+                };
+                let desk_decline = cx.entity();
+                let decline_agent = agent;
+                return div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .w_full()
+                    .p(px(16.))
+                    .bg(theme::role(ColorRole::Layer01))
+                    .border_1()
+                    .border_color(theme::role(ColorRole::BorderStrong01))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                CarbonGlyph::carbon(CarbonIcon::Chat)
+                                    .size_length(px(16.))
+                                    .color(theme::role(ColorRole::IconPrimary))
+                                    .flex_none(),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .type_style(TypeStyle::BodyCompact01)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme::role(ColorRole::TextPrimary))
+                                    .child(title),
+                            ),
+                    )
+                    .when(!e.message.trim().is_empty(), |d| {
+                        d.child(
+                            div()
+                                .type_style(TypeStyle::Body01)
+                                .text_color(theme::role(ColorRole::TextPrimary))
+                                .child(e.message.clone()),
+                        )
+                    })
+                    .child(field_rows)
+                    .when_some(err_snapshot, |d, err| {
+                        d.child(
+                            div()
+                                .type_style(TypeStyle::Label01)
+                                .text_color(theme::role(ColorRole::TextError))
+                                .child(err),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                CarbonButton::new(
+                                    SharedString::from(format!("form-submit-{id}")),
+                                    crate::tr("Submit answers"),
+                                )
+                                .variant(ButtonVariant::Primary)
+                                .size(ButtonSize::Sm)
+                                .on_click(move |_, _, cx| submit_all(cx)),
+                            )
+                            .child(
+                                CarbonButton::new(
+                                    SharedString::from(format!("form-decline-{id}")),
+                                    crate::tr("Decline"),
+                                )
+                                .variant(ButtonVariant::Ghost)
+                                .size(ButtonSize::Sm)
+                                .on_click(move |_, _, cx| {
+                                    desk_decline.update(cx, |this, cx| {
+                                        let no = CreateElicitationResponse::new(
+                                            ElicitationAction::Decline,
+                                        );
+                                        this.answer_form(
+                                            &decline_agent,
+                                            key,
+                                            id,
+                                            Answer::Form(no),
+                                            &crate::tr("Declined"),
+                                            cx,
+                                        );
+                                    });
+                                }),
+                            ),
+                    )
+                    .into_any_element();
+            }
+        }
+
+        let decline = CarbonButton::new("form-decline", crate::tr("Decline"))
+            .variant(ButtonVariant::Ghost)
+            .size(ButtonSize::Sm)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let no = CreateElicitationResponse::new(ElicitationAction::Decline);
+                this.answer_form(
+                    &agent,
+                    key,
+                    id,
+                    Answer::Form(no),
+                    &crate::tr("Declined"),
+                    cx,
+                );
+            }));
+        div()
             .flex()
             .flex_col()
             .gap(px(10.))
@@ -714,34 +981,7 @@ impl Desk {
                     )
                     .child(decline),
             )
-            .child(ui::text(faces, e.message.clone()).text_size(px(crate::style::BODY)));
-        let (Some(state), Some(schema)) = (self.forms.get(&id), &e.form) else {
-            return panel.into_any_element();
-        };
-        let mut form = Questionnaire::new(state).child(QuestionnaireProgress::new(state));
-        for (name, p) in &schema.properties {
-            let mut choices = QuestionnaireChoices::new(state, name.clone());
-            for (v, _) in listed(p) {
-                choices = choices.child(QuestionnaireChoice::new(state, name.clone(), v));
-            }
-            form = form.child(
-                QuestionnaireItem::new(state, name.clone())
-                    .child(QuestionnaireTitle::new(state, name.clone()))
-                    .child(QuestionnaireDescription::new(state, name.clone()))
-                    .child(choices.child(QuestionnaireInput::new(state, name.clone())))
-                    .child(QuestionnaireError::new(state, name.clone())),
-            );
-        }
-        panel
-            .child(
-                form.child(
-                    QuestionnaireActions::new(state)
-                        .child(QuestionnairePrevious::new(state))
-                        .child(QuestionnaireSkip::new(state))
-                        .child(QuestionnaireNext::new(state))
-                        .child(QuestionnaireSubmit::new(state)),
-                ),
-            )
+            .child(ui::text(faces, e.message.clone()).text_size(px(crate::style::BODY)))
             .into_any_element()
     }
 }
@@ -770,5 +1010,54 @@ mod tests {
         answers.insert("port".to_owned(), ElicitationContentValue::Integer(8080));
         assert_eq!(said(&answers), "db: pg · port: 8080 · tests: yes");
         assert!(schema.properties.contains_key("port"));
+    }
+
+    #[test]
+    fn schema_properties_follow_required_order_before_remaining_keys() {
+        let schema: ElicitationSchema = serde_json::from_value(serde_json::json!({
+            "type": "object",
+            "required": ["second_date", "single_api"],
+            "properties": {
+                "alpha_note": {"type": "string"},
+                "second_date": {"type": "string", "enum": ["beside", "dash"]},
+                "single_api": {"type": "boolean"},
+            },
+        }))
+        .unwrap();
+        let keys: Vec<&str> = ordered_properties(&schema)
+            .into_iter()
+            .map(|(k, _)| k.as_str())
+            .collect();
+        assert_eq!(keys, vec!["second_date", "single_api", "alpha_note"]);
+    }
+
+    #[test]
+    fn array_multi_select_answers_parse_newline_joined_choices_into_values() {
+        let schema: ElicitationSchema = serde_json::from_value(serde_json::json!({
+            "type": "object",
+            "properties": {
+                "targets": {
+                    "type": "array",
+                    "items": {
+                        "anyOf": [
+                            {"const": "ios", "title": "iOS Simulator"},
+                            {"const": "android", "title": "Android Emulator"},
+                            {"const": "web", "title": "Web Preview"}
+                        ]
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        let prop = schema.properties.get("targets").unwrap();
+        let opts = listed(prop);
+        let parsed = parse_choice_answer(prop, &opts, "iOS Simulator\nWeb Preview");
+        assert_eq!(
+            parsed,
+            Some(ElicitationContentValue::StringArray(vec![
+                "ios".into(),
+                "web".into()
+            ]))
+        );
     }
 }

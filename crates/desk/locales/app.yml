@@ -33381,3 +33381,13 @@ _version: 2
   pt-BR: "%{why}. Os controles ficam desativados e mostram os padrões até que o arquivo possa ser lido."
   ru: "%{why}. Элементы управления отключены и показывают значения по умолчанию, пока файл не прочитается."
   sv: "%{why}. Reglagen är avstängda och visar standardvärden tills filen kan läsas."
+"%{name} (optional)":
+  zh-CN: "%{name}（选填）"
+  de: "%{name} (optional)"
+  es: "%{name} (opcional)"
+  fr: "%{name} (facultatif)"
+  ja: "%{name}（任意）"
+  ko: "%{name} (선택)"
+  pt-BR: "%{name} (opcional)"
+  ru: "%{name} (необязательно)"
+  sv: "%{name} (valfritt)"

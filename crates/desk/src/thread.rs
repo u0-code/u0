@@ -40,7 +40,7 @@ use agent_client_protocol::v1::schema::{
     SessionConfigSelectOption, SessionConfigSelectOptions, ToolCall, ToolCallContent,
     ToolCallStatus, ToolKind,
 };
-use gpui::component::{input::Textarea, scroll::ScrollableElement as _};
+use gpui::component::scroll::ScrollableElement as _;
 use gpui::{AnyElement, Context, Div, FontWeight, SharedString, div, prelude::*, px};
 use u0ui::{
     components::{
@@ -60,9 +60,8 @@ use u0ui::{
         fmt_elapsed,
         review::{BranchToolbar, BranchToolbarTexts, WorkspaceMode},
         timeline::{
-            DividerKind, StageStatus, SubagentBar, SubagentStatus, TimelineDivider, UserMessage,
-            UserMessageTexts, WorktreeSetupCard, WorktreeStage, WorktreeState, WorktreeTexts,
-            exit_tag,
+            DividerKind, StageStatus, TimelineDivider, UserMessage, UserMessageTexts,
+            WorktreeSetupCard, WorktreeStage, WorktreeState, WorktreeTexts, exit_tag,
         },
     },
     theme::LayerLevel,
@@ -1211,11 +1210,12 @@ impl Desk {
                 msg.into_any_element()
             }
             Item::Agent(text) => {
-                let streaming = self.settings.paragraphs
+                let place = crate::desk::Place::project_of(s);
+                let hold_stream = !self.settings_in(Some(&place)).streaming
                     && i + 1 == s.items.len()
                     && matches!(s.state, crate::session::State::Working);
                 let streamed = |t: &str| -> String {
-                    if streaming {
+                    if hold_stream {
                         t[..t.rfind("\n\n").unwrap_or(0)].to_owned()
                     } else {
                         t.to_owned()
@@ -1232,66 +1232,20 @@ impl Desk {
                         .find_hits(cx)
                         .get(self.find.at)
                         .is_some_and(|&hit_ix| hit_ix == i);
-                let group = SharedString::from(format!("{key}-said"));
-                let idle = matches!(
-                    s.state,
-                    crate::session::State::Idle | crate::session::State::Closed
-                );
-                let after = idle && s.through(i).is_some() && self.can_fork(s);
                 let at = s.key;
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .group(group.clone())
-                    .child(markdown::render_highlighted(
-                        faces,
-                        &key,
-                        &streamed(text),
-                        find_query.as_deref(),
-                        active_hit,
-                        window,
-                        cx,
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .invisible()
-                            .group_hover(group, Styled::visible)
-                            .child(
-                                CarbonButton::new(
-                                    SharedString::from(format!("{key}-choose")),
-                                    crate::tr("Choose words from it"),
-                                )
-                                .variant(ButtonVariant::Ghost)
-                                .size(ButtonSize::Sm)
-                                .icon(CarbonIcon::List)
-                                .icon_only(true)
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| {
-                                        this.read_from(at, i, window, cx);
-                                    },
-                                )),
-                            )
-                            .when(after && s.beside.is_none(), |d| {
-                                d.child(
-                                    CarbonButton::new(
-                                        SharedString::from(format!("{key}-beside")),
-                                        crate::tr("Ask a side question of it"),
-                                    )
-                                    .variant(ButtonVariant::Ghost)
-                                    .size(ButtonSize::Sm)
-                                    .icon(CarbonIcon::Idea)
-                                    .icon_only(true)
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            this.ask_beside(at, cx);
-                                        },
-                                    )),
-                                )
-                            }),
-                    )
-                    .into_any_element()
+                let can_side = self.can_fork(s) && s.beside.is_none();
+                let cite = self.guest_machine().is_none().then_some((at, i, can_side));
+                markdown::render_highlighted(
+                    faces,
+                    &key,
+                    &streamed(text),
+                    find_query.as_deref(),
+                    active_hit,
+                    cite,
+                    window,
+                    cx,
+                )
+                .into_any_element()
             }
             Item::Asked(asked) => self.asked(faces, s, &key, asked, cx).into_any_element(),
             Item::Elicited(e) => match &e.answered {
@@ -1658,150 +1612,6 @@ impl Desk {
         )
     }
 
-    /// Open the agent's message at `item` of the session `key` to choose
-    /// words from: to copy them, or quote them in your reply.
-    pub fn read_from(
-        &mut self,
-        key: u64,
-        item: usize,
-        window: &mut gpui::Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(Item::Agent(text)) = self.sessions.at(key).and_then(|s| s.items.get(item)) else {
-            return;
-        };
-        let text = text.clone();
-        self.reader
-            .update(cx, |i, cx| i.set_value(&text, window, cx));
-        self.reading = Some((key, item));
-        window.focus(&gpui::Focusable::focus_handle(self.reader.read(cx), cx), cx);
-        cx.notify();
-    }
-
-    /// The message open to choose words from, over the thread.
-    pub(crate) fn reading_view(
-        &self,
-        faces: &Faces,
-        cx: &mut Context<Self>,
-    ) -> Option<gpui::AnyElement> {
-        self.reading?;
-        Some(
-            div()
-                .id("reading")
-                .absolute()
-                .inset_0()
-                .flex()
-                .justify_center()
-                .pt(px(72.))
-                .bg(gpui::black().opacity(0.45))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.reading = None;
-                    cx.notify();
-                }))
-                .child(
-                    div()
-                        .id("reading-panel")
-                        .flex()
-                        .flex_col()
-                        .gap(px(10.))
-                        .w(px(680.))
-                        .max_h(px(560.))
-                        .p(px(14.))
-                        .bg(theme::panel())
-                        .border_1()
-                        .border_color(theme::border2())
-                        .shadow_lg()
-                        .on_click(|_, _, cx| cx.stop_propagation())
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.))
-                                .child(
-                                    meta(
-                                        faces,
-                                        crate::tr("Choose the words, then copy them or quote them"),
-                                    )
-                                    .flex_1(),
-                                )
-                                .child(
-                                    ui::button(
-                                        "reading-quote",
-                                        crate::tr("Cite in composer"),
-                                        ui::Weight::Secondary,
-                                    )
-                                    .on_click(cx.listener(
-                                        |this, _, window, cx| {
-                                            let reader = this.reader.read(cx);
-                                            let chosen = reader.selected_value();
-                                            let text = if chosen.is_empty() {
-                                                reader.value().to_string()
-                                            } else {
-                                                chosen.to_string()
-                                            };
-                                            let from = this.reading.take();
-                                            this.quote(&text, from, window, cx);
-                                        },
-                                    )),
-                                )
-                                .when(
-                                    self.reading
-                                        .and_then(|(k, _)| self.sessions.at(k))
-                                        .is_some_and(|s| self.can_fork(s) && s.beside.is_none()),
-                                    |d| {
-                                        d.child(
-                                            ui::button(
-                                                "reading-side",
-                                                crate::tr("Ask in side chat"),
-                                                ui::Weight::Quiet,
-                                            )
-                                            .on_click(
-                                                cx.listener(|this, _, _, cx| {
-                                                    let reader = this.reader.read(cx);
-                                                    let chosen = reader.selected_value();
-                                                    let text = if chosen.is_empty() {
-                                                        reader.value().to_string()
-                                                    } else {
-                                                        chosen.to_string()
-                                                    };
-                                                    if let Some((key, _)) = this.reading.take() {
-                                                        this.ask_beside(key, cx);
-                                                        if !text.trim().is_empty() {
-                                                            cx.write_to_clipboard(
-                                                                gpui::ClipboardItem::new_string(
-                                                                    text,
-                                                                ),
-                                                            );
-                                                        }
-                                                    }
-                                                    cx.notify();
-                                                }),
-                                            ),
-                                        )
-                                    },
-                                )
-                                .child(
-                                    ui::icon_button("reading-close", "x", crate::tr("Close"))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.reading = None;
-                                            cx.notify();
-                                        })),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .id("reading-text")
-                                .overflow_y_scroll()
-                                .px(px(4.))
-                                .child(
-                                    Textarea::new(&self.reader).appearance(false).readonly(true),
-                                ),
-                        ),
-                )
-                .into_any_element(),
-        )
-    }
-
     /// Whether `tool` is open: collapsed by default in `Normal` / `Thinking`
     /// unless clicked open, and open by default in `View::Verbose`.
     fn tool_open(&self, session: u64, tool: &Tool) -> bool {
@@ -1894,7 +1704,7 @@ impl Desk {
             }
         }
         if !w.children.is_empty() {
-            list = list.children(self.work_subagents(s, &w.children, cx));
+            list = list.children(self.work_subagents(faces, s, &w.children, cx));
         }
 
         div()
@@ -1967,61 +1777,6 @@ impl Desk {
                     .child(text.to_owned()),
             )
         })
-    }
-
-    fn work_subagents(
-        &self,
-        s: &Session,
-        children: &[usize],
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
-        let statuses: Vec<SubagentStatus> = children
-            .iter()
-            .filter_map(|&idx| match &s.items[idx] {
-                Item::Child { id, .. } => Some(
-                    self.sessions
-                        .all
-                        .iter()
-                        .find(|c| c.parent == Some(s.key) && c.meta.id.as_ref() == Some(id))
-                        .map_or(SubagentStatus::Completed, subagent::status),
-                ),
-                _ => None,
-            })
-            .collect();
-        if statuses.is_empty() {
-            return None;
-        }
-        let desk = cx.entity();
-        Some(
-            div().my(px(4.)).child(
-                SubagentBar::new(
-                    SharedString::from(format!("subbar-{}-{}", s.key, children[0])),
-                    statuses,
-                )
-                .texts(
-                    |n| {
-                        if n == 1 {
-                            crate::tr("1 subagent")
-                        } else {
-                            crate::tr_with("%{n} subagents", &[("n", &n)])
-                        }
-                    },
-                    |n| {
-                        if n == 0 {
-                            SharedString::default()
-                        } else {
-                            crate::tr_with("%{n} running", &[("n", &n)])
-                        }
-                    },
-                    crate::tr("View all"),
-                )
-                .on_view_all(move |_, cx| {
-                    desk.update(cx, |this, cx| {
-                        this.open_surface(crate::aside::Surface::Details, cx);
-                    });
-                }),
-            ),
-        )
     }
 
     fn work_tool(&self, faces: &Faces, s: &Session, tool: &Tool, cx: &mut Context<Self>) -> Div {
@@ -2375,45 +2130,15 @@ impl Desk {
         if let Some(url) = tool.external_url() {
             body = body.child(
                 div().flex().justify_end().child(
-                    ui::button(
+                    CarbonButton::new(
                         SharedString::from(format!("{key}-open-web")),
                         crate::tr("Open in your browser"),
-                        ui::Weight::Quiet,
                     )
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Sm)
+                    .icon(CarbonIcon::Launch)
                     .on_click(cx.listener(move |this, _, _, cx| this.browse(&url, cx))),
                 ),
-            );
-        }
-        for (n, (mime, pic)) in tool.images().into_iter().enumerate() {
-            let bytes = pic.bytes.clone();
-            body = body.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.))
-                    .p(px(10.))
-                    .bg(theme::well())
-                    .child(gpui::img(picture(&pic)).max_w(px(480.)).max_h(px(320.)))
-                    .child(
-                        div().flex().justify_end().child(
-                            ui::button(
-                                SharedString::from(format!("{key}-attach-img-{n}")),
-                                crate::tr("Add the image to chat"),
-                                ui::Weight::Secondary,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.add_attached(
-                                        crate::desk::mention::Attached::Image {
-                                            mime: mime.clone(),
-                                            bytes: bytes.clone(),
-                                        },
-                                        cx,
-                                    );
-                                },
-                            )),
-                        ),
-                    ),
             );
         }
         let fields = tool.output_facts();
@@ -2460,6 +2185,13 @@ impl Desk {
         };
         let empty_sub = subtitle.is_empty();
         let ext_url = tool.external_url();
+        let tool_glyph: AnyElement = tool_brand_icon(&tool_name).unwrap_or_else(|| {
+            CarbonGlyph::carbon(CarbonIcon::Plug)
+                .size_length(px(14.))
+                .color(theme::role(ColorRole::IconSecondary))
+                .flex_none()
+                .into_any_element()
+        });
         let header = div()
             .flex()
             .items_center()
@@ -2467,12 +2199,7 @@ impl Desk {
             .h(px(36.))
             .pl(px(16.))
             .pr(px(4.))
-            .child(
-                CarbonGlyph::carbon(CarbonIcon::Plug)
-                    .size_length(px(14.))
-                    .color(theme::role(ColorRole::IconSecondary))
-                    .flex_none(),
-            )
+            .child(tool_glyph)
             .child(
                 div()
                     .type_style(TypeStyle::BodyCompact01)
@@ -2488,7 +2215,7 @@ impl Desk {
                         .truncate()
                         .type_style(TypeStyle::Label01)
                         .text_color(theme::role(ColorRole::TextSecondary))
-                        .child(subtitle),
+                        .child(subtitle.clone()),
                 )
             })
             .when(empty_sub, |d| d.child(div().flex_1()))
@@ -2507,35 +2234,36 @@ impl Desk {
 
         let images = tool.images();
         let fields = tool.output_facts();
-        let first_image = images.first().cloned();
-        let left_stage = first_image.clone().map(|(_, pic)| {
-            let dims = imagesize::blob_size(&pic.bytes)
-                .ok()
-                .map_or_else(String::new, |dim| {
-                    format!("{} × {} · image", dim.width, dim.height)
-                });
-            div()
-                .flex_1()
-                .min_w(px(0.))
-                .flex()
-                .flex_col()
-                .gap(px(4.))
-                .child(
+        let total_images = images.len();
+        let left_stage = (!images.is_empty()).then(|| {
+            let mut stage_col = div().flex_1().min_w(px(0.)).flex().flex_col().gap(px(12.));
+            for (idx, (mime, pic)) in images.iter().enumerate() {
+                let caption =
+                    tool_image_caption(call, &subtitle, mime, idx, total_images, &pic.bytes);
+                stage_col = stage_col.child(
                     div()
-                        .p(px(12.))
-                        .bg(theme::role(ColorRole::Layer02))
                         .flex()
-                        .justify_center()
-                        .child(gpui::img(picture(&pic)).max_w_full().max_h(px(280.))),
-                )
-                .when(!dims.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .type_style(TypeStyle::Label01)
-                            .text_color(theme::role(ColorRole::TextSecondary))
-                            .child(dims),
-                    )
-                })
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .p(px(12.))
+                                .bg(theme::role(ColorRole::Layer02))
+                                .flex()
+                                .justify_center()
+                                .child(gpui::img(picture(pic)).max_w_full().max_h(px(280.))),
+                        )
+                        .when(!caption.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .type_style(TypeStyle::Label01)
+                                    .text_color(theme::role(ColorRole::TextSecondary))
+                                    .child(caption),
+                            )
+                        }),
+                );
+            }
+            stage_col
         });
 
         let mut right_col = div()
@@ -2575,8 +2303,11 @@ impl Desk {
             }
             right_col = right_col.child(table);
         }
-        if let Some((mime, pic)) = first_image {
-            let bytes = pic.bytes.clone();
+        if !images.is_empty() {
+            let attach_all: Vec<(String, Vec<u8>)> = images
+                .into_iter()
+                .map(|(m, p)| (m, p.bytes.clone()))
+                .collect();
             right_col = right_col.child(
                 div().child(
                     CarbonButton::new(
@@ -2587,13 +2318,15 @@ impl Desk {
                     .size(ButtonSize::Sm)
                     .icon(CarbonIcon::Add)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.add_attached(
-                            crate::desk::mention::Attached::Image {
-                                mime: mime.clone(),
-                                bytes: bytes.clone(),
-                            },
-                            cx,
-                        );
+                        for (mime, bytes) in &attach_all {
+                            this.add_attached(
+                                crate::desk::mention::Attached::Image {
+                                    mime: mime.clone(),
+                                    bytes: bytes.clone(),
+                                },
+                                cx,
+                            );
+                        }
                     })),
                 ),
             );
@@ -2632,11 +2365,95 @@ impl Desk {
     }
 }
 
-/// Whether a call has anything to open: a diff, an image, structured output,
+/// Resolve a vendored Simple Icons brand glyph (`14px`) from an MCP tool name
+/// such as `figma.get_frame`, `mcp__github__get_issue`, or `linear:create_issue`.
+fn tool_brand_icon(tool_name: &str) -> Option<AnyElement> {
+    tool_name
+        .split(['.', '_', ':', '/', '-'])
+        .filter(|seg| !seg.is_empty() && !seg.eq_ignore_ascii_case("mcp"))
+        .find_map(|seg| ui::brand_icon(seg, 14.).map(IntoElement::into_any_element))
+}
+
+/// Format `<figcaption>` (`"frame-12-408.png · 720 × 160 · image"`) for a tool
+/// image from `raw_output`, `ResourceLink`, or subtitle slug plus image bounds.
+fn tool_image_caption(
+    call: &ToolCall,
+    subtitle: &str,
+    mime: &str,
+    idx: usize,
+    total: usize,
+    bytes: &[u8],
+) -> String {
+    let ext = match mime.split('/').nth(1).unwrap_or("png") {
+        "jpeg" => "jpg",
+        "svg+xml" => "svg",
+        other => other,
+    };
+    let explicit_name = call
+        .raw_output
+        .as_ref()
+        .and_then(|v| v.as_object())
+        .and_then(|obj| {
+            ["filename", "file_name", "name", "file", "path"]
+                .into_iter()
+                .find_map(|k| obj.get(k).and_then(|v| v.as_str()))
+        })
+        .and_then(|s| Path::new(s).file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .or_else(|| {
+            call.content.iter().find_map(|c| match c {
+                ToolCallContent::Content(x) => match &x.content {
+                    agent_client_protocol::v1::schema::ContentBlock::ResourceLink(r)
+                        if !r.name.trim().is_empty() =>
+                    {
+                        Some(r.name.clone())
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+        });
+    let file_name = explicit_name
+        .map(|name| {
+            if Path::new(&name).extension().is_some() {
+                name
+            } else {
+                format!("{name}.{ext}")
+            }
+        })
+        .or_else(|| {
+            let head = subtitle.split('·').next().unwrap_or(subtitle).trim();
+            let slug = git::slug(head);
+            if !slug.is_empty() {
+                Some(if total > 1 {
+                    format!("{slug}-{}.{ext}", idx + 1)
+                } else {
+                    format!("{slug}.{ext}")
+                })
+            } else if total > 1 {
+                Some(format!("image-{}.{ext}", idx + 1))
+            } else {
+                None
+            }
+        });
+    let dims = imagesize::blob_size(bytes)
+        .ok()
+        .map(|dim| format!("{} × {}", dim.width, dim.height));
+    let mut parts = Vec::new();
+    if let Some(f) = file_name {
+        parts.push(f);
+    }
+    if let Some(d) = dims {
+        parts.push(d);
+    }
+    parts.push("image".to_owned());
+    parts.join(" · ")
+}
+
+/// Whether a call has anything to open: a diff, structured output,
 /// or output with words in it.
 fn has_body(tool: &Tool) -> bool {
     whole_command(&tool.call).is_some()
-        || !tool.images().is_empty()
         || tool.external_url().is_some()
         || !tool.output_facts().is_empty()
         || tool.call.content.iter().any(|c| match c {

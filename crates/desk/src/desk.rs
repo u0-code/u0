@@ -171,10 +171,6 @@ pub struct Desk {
     /// What is being renamed, and the line for it.
     pub renaming: Option<lists::Renaming>,
     pub rename: Entity<InputState>,
-    /// A message open to choose words from: the session's key and its
-    /// item, and the line it is in.
-    pub reading: Option<(u64, usize)>,
-    pub reader: Entity<TextareaState>,
     /// A permission card's inline reply (`(session, request, is_revise)`),
     /// and the text area typed in on that card.
     pub telling: Option<(u64, u64, bool)>,
@@ -498,7 +494,6 @@ impl Desk {
             window,
             cx,
         );
-        let reader = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 24));
         let tell_input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 6)
@@ -645,8 +640,6 @@ impl Desk {
             browsers: Vec::new(),
             menu_search,
             menu_changed: 0,
-            reading: None,
-            reader,
             telling: None,
             tell_input,
             rename,
@@ -2550,7 +2543,6 @@ impl Render for Desk {
                 )
             })
             .children(self.zoomed(&faces, window, cx))
-            .children(self.reading_view(&faces, cx))
             .children(self.palette_overlay(window, cx))
             .children(self.notices_overlay(window, cx))
     }
