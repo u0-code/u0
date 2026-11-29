@@ -75,6 +75,7 @@ impl Desk {
         let close_key = key.clone();
         let close_title = item.title.clone();
         let close_place = self.forge.folder.clone().unwrap_or_default();
+        let readonly = self.is_read_only_host(close_place.host);
         let close_n = item.number;
         let said: Vec<String> = [Some(key), host.map(|h| h.name().to_owned())]
             .into_iter()
@@ -115,33 +116,35 @@ impl Desk {
                     .icon_only(true)
                     .on_click(cx.listener(move |this, _, _, cx| this.browse(&url, cx))),
             )
-            .child(
-                Button::new(
-                    "issue-close",
-                    crate::tr(if open { "Close issue" } else { "Reopen issue" }),
-                )
-                .variant(ButtonVariant::Ghost)
-                .size(ButtonSize::Sm)
-                .icon(if open {
-                    CarbonIcon::Close
-                } else {
-                    CarbonIcon::Renew
-                })
-                .icon_only(true)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if open {
-                        this.forge.confirm_close_issue = Some((
-                            close_place.clone(),
-                            close_n,
-                            close_key.clone(),
-                            close_title.clone(),
-                        ));
-                        cx.notify();
+            .when(!readonly, |d| {
+                d.child(
+                    Button::new(
+                        "issue-close",
+                        crate::tr(if open { "Close issue" } else { "Reopen issue" }),
+                    )
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Sm)
+                    .icon(if open {
+                        CarbonIcon::Close
                     } else {
-                        this.act_forge(Act::Reopen, cx);
-                    }
-                })),
-            )
+                        CarbonIcon::Renew
+                    })
+                    .icon_only(true)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if open {
+                            this.forge.confirm_close_issue = Some((
+                                close_place.clone(),
+                                close_n,
+                                close_key.clone(),
+                                close_title.clone(),
+                            ));
+                            cx.notify();
+                        } else {
+                            this.act_forge(Act::Reopen, cx);
+                        }
+                    })),
+                )
+            })
             .child(self.forge_actions(item, cx))
     }
 
@@ -209,6 +212,7 @@ impl Desk {
         let Some(place) = self.forge.folder.clone() else {
             return div();
         };
+        let readonly = self.is_read_only_host(place.host);
         let n = d.item.number;
         let threads = self.issue_threads(&place, n);
         let now = std::time::SystemTime::now();
@@ -260,46 +264,67 @@ impl Desk {
         let title = d.item.title.clone();
         let primary_btn = if let Some(first) = threads.first().copied() {
             let first_key = first.key;
-            let q_count = first
-                .eliciting()
-                .and_then(|e| e.form.as_ref())
-                .map(|f| f.properties.len())
-                .filter(|&c| c > 0)
-                .or_else(|| first.asks().then_some(1));
+            let q_count = (!readonly)
+                .then(|| {
+                    first
+                        .eliciting()
+                        .and_then(|e| e.form.as_ref())
+                        .map(|f| f.properties.len())
+                        .filter(|&c| c > 0)
+                        .or_else(|| first.asks().then_some(1))
+                })
+                .flatten();
             let label = match q_count {
                 Some(c) if c > 1 => crate::tr_with("Answer %{n} questions", &[("n", &c)]),
                 Some(_) => crate::tr("Answer question"),
                 None => crate::tr("Open thread"),
             };
-            Button::new("issue-primary-thread", label)
-                .variant(ButtonVariant::Primary)
-                .size(ButtonSize::Sm)
-                .icon(CarbonIcon::ArrowRight)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.show(first_key, window, cx);
-                }))
-        } else {
+            Some(
+                Button::new("issue-primary-thread", label)
+                    .variant(ButtonVariant::Primary)
+                    .size(ButtonSize::Sm)
+                    .icon(CarbonIcon::ArrowRight)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.show(first_key, window, cx);
+                    })),
+            )
+        } else if !readonly {
             let (p2, t2) = (place.clone(), title.clone());
-            Button::new("issue-start", crate::tr("Start thread"))
-                .variant(ButtonVariant::Primary)
-                .size(ButtonSize::Sm)
-                .icon(CarbonIcon::Add)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.start_from_issue(p2.clone(), n, &t2, false, None, window, cx);
-                }))
-        };
-        let mut acts = div().flex().gap(px(8.)).mt(px(4.)).child(primary_btn);
-        if !threads.is_empty() {
-            acts = acts.child(
-                Button::new("issue-start", crate::tr("New thread"))
-                    .variant(ButtonVariant::Ghost)
+            Some(
+                Button::new("issue-start", crate::tr("Start thread"))
+                    .variant(ButtonVariant::Primary)
                     .size(ButtonSize::Sm)
                     .icon(CarbonIcon::Add)
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.start_from_issue(place.clone(), n, &title, false, None, window, cx);
+                        this.start_from_issue(p2.clone(), n, &t2, false, None, window, cx);
                     })),
-            );
-        }
+            )
+        } else {
+            None
+        };
+        let acts = primary_btn.map(|btn| {
+            let mut row = div().flex().gap(px(8.)).mt(px(4.)).child(btn);
+            if !threads.is_empty() && !readonly {
+                row = row.child(
+                    Button::new("issue-start", crate::tr("New thread"))
+                        .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::Sm)
+                        .icon(CarbonIcon::Add)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.start_from_issue(
+                                place.clone(),
+                                n,
+                                &title,
+                                false,
+                                None,
+                                window,
+                                cx,
+                            );
+                        })),
+                );
+            }
+            row
+        });
         div()
             .flex()
             .flex_col()
@@ -315,7 +340,7 @@ impl Desk {
                     })),
             )
             .children(rows)
-            .child(acts)
+            .children(acts)
     }
 
     /// Linked pull requests associated with threads on this issue.
@@ -384,127 +409,142 @@ impl Desk {
             unlink: std::rc::Rc::new(|id| crate::tr_with("Unlink %{id}", &[("id", &id)])),
             empty: crate::tr("No pull requests or issues linked to this session."),
         };
-        let picker = self.forge.issue_prs.as_ref().map(|loaded_prs| {
-            let candidate_prs: Vec<(u64, String)> = loaded_prs
-                .iter()
-                .filter(|pr| !seen.contains(&pr.number))
-                .map(|pr| (pr.number, pr.title.clone()))
-                .collect();
-            if candidate_prs.is_empty() {
-                div()
-                    .px(px(12.))
-                    .py(px(8.))
-                    .bg(theme::role(ColorRole::Layer02))
-                    .border_1()
-                    .border_color(theme::role(ColorRole::BorderSubtle01))
-                    .type_style(TypeStyle::Label01)
-                    .text_color(theme::role(ColorRole::TextSecondary))
-                    .child(crate::tr(
-                        "No unlinked open pull requests in this repository.",
-                    ))
-            } else {
-                div()
-                    .flex()
-                    .flex_col()
-                    .bg(theme::role(ColorRole::Layer02))
-                    .border_1()
-                    .border_color(theme::role(ColorRole::BorderSubtle01))
-                    .children(candidate_prs.into_iter().map(|(pr_n, pr_title)| {
-                        let d_row = desk_pick.clone();
-                        let p_row = place_pick.clone();
-                        let iss_t = issue_title.clone();
-                        let row_label = format!("#{pr_n} · {pr_title}");
-                        div()
-                            .id(SharedString::from(format!("issue-link-pr-{pr_n}")))
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .px(px(12.))
-                            .py(px(6.))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme::role(ColorRole::LayerHover02)))
-                            .on_click(move |_, window, cx| {
-                                let pr_t = pr_title.clone();
-                                let p_in = p_row.clone();
-                                let i_title = iss_t.clone();
-                                d_row.update(cx, |this, cx| {
-                                    let link = Link {
-                                        kind: Kind::Pr,
-                                        number: pr_n,
-                                        title: pr_t,
-                                    };
-                                    if let Some(key) = target_thread {
-                                        this.link(key, link);
-                                    } else {
-                                        this.start_from_issue(
-                                            p_in,
-                                            issue_num,
-                                            &i_title,
-                                            false,
-                                            Some(link),
-                                            window,
-                                            cx,
-                                        );
-                                    }
-                                    this.forge.issue_prs = None;
-                                    cx.notify();
-                                });
-                            })
-                            .child(
-                                Icon::carbon(CarbonIcon::PullRequest)
-                                    .size_length(px(14.))
-                                    .color(theme::role(ColorRole::IconSecondary)),
-                            )
-                            .child(
-                                ui::one_line(
-                                    div()
-                                        .type_style(TypeStyle::BodyCompact01)
-                                        .text_color(theme::role(ColorRole::TextPrimary))
-                                        .child(row_label),
+        let readonly = self.is_read_only_host(place.host);
+        let picker = (!readonly)
+            .then_some(self.forge.issue_prs.as_ref())
+            .flatten()
+            .map(|loaded_prs| {
+                let candidate_prs: Vec<(u64, String)> = loaded_prs
+                    .iter()
+                    .filter(|pr| !seen.contains(&pr.number))
+                    .map(|pr| (pr.number, pr.title.clone()))
+                    .collect();
+                if candidate_prs.is_empty() {
+                    div()
+                        .px(px(12.))
+                        .py(px(8.))
+                        .bg(theme::role(ColorRole::Layer02))
+                        .border_1()
+                        .border_color(theme::role(ColorRole::BorderSubtle01))
+                        .type_style(TypeStyle::Label01)
+                        .text_color(theme::role(ColorRole::TextSecondary))
+                        .child(crate::tr(
+                            "No unlinked open pull requests in this repository.",
+                        ))
+                } else {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .bg(theme::role(ColorRole::Layer02))
+                        .border_1()
+                        .border_color(theme::role(ColorRole::BorderSubtle01))
+                        .children(candidate_prs.into_iter().map(|(pr_n, pr_title)| {
+                            let d_row = desk_pick.clone();
+                            let p_row = place_pick.clone();
+                            let iss_t = issue_title.clone();
+                            let row_label = format!("#{pr_n} · {pr_title}");
+                            div()
+                                .id(SharedString::from(format!("issue-link-pr-{pr_n}")))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .px(px(12.))
+                                .py(px(6.))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(theme::role(ColorRole::LayerHover02)))
+                                .on_click(move |_, window, cx| {
+                                    let pr_t = pr_title.clone();
+                                    let p_in = p_row.clone();
+                                    let i_title = iss_t.clone();
+                                    d_row.update(cx, |this, cx| {
+                                        let link = Link {
+                                            kind: Kind::Pr,
+                                            number: pr_n,
+                                            title: pr_t,
+                                        };
+                                        if let Some(key) = target_thread {
+                                            this.link(key, link);
+                                        } else {
+                                            this.start_from_issue(
+                                                p_in,
+                                                issue_num,
+                                                &i_title,
+                                                false,
+                                                Some(link),
+                                                window,
+                                                cx,
+                                            );
+                                        }
+                                        this.forge.issue_prs = None;
+                                        cx.notify();
+                                    });
+                                })
+                                .child(
+                                    Icon::carbon(CarbonIcon::PullRequest)
+                                        .size_length(px(14.))
+                                        .color(theme::role(ColorRole::IconSecondary)),
                                 )
-                                .flex_1()
-                                .min_w(px(0.)),
-                            )
-                    }))
-            }
-        });
+                                .child(
+                                    ui::one_line(
+                                        div()
+                                            .type_style(TypeStyle::BodyCompact01)
+                                            .text_color(theme::role(ColorRole::TextPrimary))
+                                            .child(row_label),
+                                    )
+                                    .flex_1()
+                                    .min_w(px(0.)),
+                                )
+                        }))
+                }
+            });
+        let mut section =
+            LinkedItemsSection::new("issue-linked", entries.into_iter().map(|(it, _, _)| it))
+                .texts(texts);
+        if !readonly {
+            section = section
+                .on_link(move |_, cx| {
+                    let p = place.clone();
+                    desk_link.update(cx, |this, cx| {
+                        if this.forge.issue_prs.is_some() {
+                            this.forge.issue_prs = None;
+                        } else {
+                            this.forge.issue_prs = Some(Vec::new());
+                            this.ask_forge_of(
+                                p,
+                                Kind::Pr,
+                                Ask::List {
+                                    state: "open".into(),
+                                    search: String::new(),
+                                },
+                            );
+                        }
+                        cx.notify();
+                    });
+                })
+                .on_unlink(move |id, _, cx| {
+                    if let Some((_, key, link)) = unlink_map.iter().find(|(i, _, _)| i == &id) {
+                        let link = link.clone();
+                        let key = *key;
+                        desk_unlink.update(cx, |this, cx| {
+                            this.link(key, link);
+                            cx.notify();
+                        });
+                    }
+                });
+        }
         div()
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(
-                LinkedItemsSection::new("issue-linked", entries.into_iter().map(|(it, _, _)| it))
-                    .texts(texts)
-                    .on_link(move |_, cx| {
-                        let p = place.clone();
-                        desk_link.update(cx, |this, cx| {
-                            if this.forge.issue_prs.is_some() {
-                                this.forge.issue_prs = None;
-                            } else {
-                                this.forge.issue_prs = Some(Vec::new());
-                                this.ask_forge_of(
-                                    p,
-                                    Kind::Pr,
-                                    Ask::List {
-                                        state: "open".into(),
-                                        search: String::new(),
-                                    },
-                                );
-                            }
-                            cx.notify();
-                        });
-                    })
-                    .on_unlink(move |id, _, cx| {
-                        if let Some((_, key, link)) = unlink_map.iter().find(|(i, _, _)| i == &id) {
-                            let link = link.clone();
-                            let key = *key;
-                            desk_unlink.update(cx, |this, cx| {
-                                this.link(key, link);
-                                cx.notify();
-                            });
-                        }
-                    }),
-            )
+            .child(div().relative().child(section).when(readonly, |d| {
+                d.child(
+                    div()
+                        .id("issue-linked-readonly")
+                        .absolute()
+                        .inset_0()
+                        .occlude(),
+                )
+            }))
             .children(picker)
     }
 
@@ -552,44 +592,51 @@ impl Desk {
                     )),
             );
         }
-        said.child(div().h(px(12.)))
-            .child(
-                Textarea::new("issue-comment", &self.forge.line)
-                    .placeholder(crate::tr("Leave a comment"))
-                    .rows(2)
-                    .layer(u0ui::theme::LayerLevel::Two),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .mt(px(8.))
-                    .child(
-                        ui::one_line(
-                            div()
-                                .type_style(TypeStyle::Label01)
-                                .text_color(theme::role(ColorRole::TextHelper))
-                                .child(match &self.forge.doing {
-                                    Some(doing) => format!("{doing}…"),
-                                    None => crate::tr_with(
-                                        "⌘↵ to post · syncs to %{host}",
-                                        &[("host", &host)],
-                                    )
-                                    .to_string(),
-                                }),
+        let readonly = self
+            .forge
+            .folder
+            .as_ref()
+            .is_some_and(|p| self.is_read_only_host(p.host));
+        said.when(!readonly, |said| {
+            said.child(div().h(px(12.)))
+                .child(
+                    Textarea::new("issue-comment", &self.forge.line)
+                        .placeholder(crate::tr("Leave a comment"))
+                        .rows(2)
+                        .layer(u0ui::theme::LayerLevel::Two),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .mt(px(8.))
+                        .child(
+                            ui::one_line(
+                                div()
+                                    .type_style(TypeStyle::Label01)
+                                    .text_color(theme::role(ColorRole::TextHelper))
+                                    .child(match &self.forge.doing {
+                                        Some(doing) => format!("{doing}…"),
+                                        None => crate::tr_with(
+                                            "⌘↵ to post · syncs to %{host}",
+                                            &[("host", &host)],
+                                        )
+                                        .to_string(),
+                                    }),
+                            )
+                            .flex_1(),
                         )
-                        .flex_1(),
-                    )
-                    .child(
-                        Button::new("issue-comment", crate::tr("Comment"))
-                            .variant(ButtonVariant::Secondary)
-                            .size(ButtonSize::Sm)
-                            .disabled(empty)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.say_forge(window, cx)),
-                            ),
-                    ),
-            )
+                        .child(
+                            Button::new("issue-comment", crate::tr("Comment"))
+                                .variant(ButtonVariant::Secondary)
+                                .size(ButtonSize::Sm)
+                                .disabled(empty)
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.say_forge(window, cx)),
+                                ),
+                        ),
+                )
+        })
     }
 }

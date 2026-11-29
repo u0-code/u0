@@ -463,7 +463,7 @@ impl Desk {
         cx.intercept_keystrokes(move |e, window, cx| {
             let took = me
                 .update(cx, |d, cx| {
-                    d.escape_closes(&e.keystroke, window, cx)
+                    d.escape_closes(&e.keystroke, &e.context_stack, window, cx)
                         || d.palette_keys(&e.keystroke, window, cx)
                         || d.offer_keys(&e.keystroke, window, cx)
                         || d.picker_keys(&e.keystroke, window, cx)
@@ -1874,6 +1874,7 @@ impl Desk {
     fn escape_closes(
         &mut self,
         k: &gpui::Keystroke,
+        contexts: &[gpui::KeyContext],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -1885,13 +1886,30 @@ impl Desk {
         };
         if self.popup != Popup::Closed {
             self.close_popup(window, cx);
+        } else if escape_yields_to_inner_surface(contexts) {
+            return false;
         } else if self.pending_push.take().is_some()
             || self.dialogs.active.take().is_some()
             || self.confirming.take().is_some()
             || self.pages.pending_about.take().is_some()
             || self.pages.pending_link_prompt.take().is_some()
+            || self.pages.confirm_remove_project.take().is_some()
+            || std::mem::take(&mut self.pages.confirm_reset_keys)
+            || std::mem::take(&mut self.pages.confirm_clear_website_data)
+            || std::mem::take(&mut self.pages.confirm_delete_task)
+            || self.forge.confirm_close_issue.take().is_some()
+            || self.review.confirm_drop_stash.take().is_some()
+            || std::mem::take(&mut self.web.confirm_clear_data)
+            || self.zoom.take().is_some()
+            || self.composer.viewing_attached.take().is_some()
+            || std::mem::take(&mut self.pages.telemetry_consent_open)
         {
             cx.notify();
+        } else if let Some((_, text)) = self.pending_follow_up.take() {
+            self.put_line(&text, window, cx);
+            cx.notify();
+        } else if escape_has_nested_dialog(contexts, self.pages.open) {
+            return false;
         } else if self.palette.open {
             self.palette_back(window, cx);
         } else if self.renaming.is_some() {
@@ -2209,6 +2227,9 @@ impl Desk {
         self.pages.open = false;
         self.pages.editing_keys = None;
         self.pages.editing_theme = None;
+        self.pages.confirm_reset_keys = false;
+        self.pages.confirm_clear_website_data = false;
+        self.pages.confirm_delete_task = false;
         window.focus(&self.composer.input.focus_handle(cx), cx);
         cx.notify();
     }
@@ -3112,4 +3133,58 @@ mod tests {
             (false, false, true, true)
         );
     }
+
+    #[test]
+    fn escape_yields_to_inner_floating_recorders_and_nested_dialogs() {
+        use super::{escape_has_nested_dialog, escape_yields_to_inner_surface};
+        let ctx = |s: &str| gpui::KeyContext::parse(s).expect("valid key context");
+        let dialog_only = [ctx("Dialog")];
+        assert!(!escape_yields_to_inner_surface(&dialog_only));
+        assert!(!escape_has_nested_dialog(&dialog_only, true));
+        assert!(escape_has_nested_dialog(&dialog_only, false));
+
+        let nested_dialog = [ctx("Dialog"), ctx("Dialog")];
+        assert!(escape_has_nested_dialog(&nested_dialog, true));
+
+        for name in [
+            "U0Menu",
+            "PopupMenu",
+            "U0FloatingSurface",
+            "PopoverContent",
+            "U0DateCalendar",
+            "Select",
+            "KeyRecorder",
+        ] {
+            assert!(
+                escape_yields_to_inner_surface(&[ctx("Dialog"), ctx(name)]),
+                "{name} should take Escape ahead of Desk::escape_closes"
+            );
+        }
+    }
+}
+
+fn escape_yields_to_inner_surface(contexts: &[gpui::KeyContext]) -> bool {
+    const INNER_CONTEXTS: &[&str] = &[
+        "U0Menu",
+        "PopupMenu",
+        "U0FloatingSurface",
+        "U0FloatingTrigger",
+        "PopoverContent",
+        "U0DateCalendar",
+        "U0DateField",
+        "DatePicker",
+        "U0FilterMenuTrigger",
+        "U0FilterMenuFirst",
+        "U0FilterMenuLast",
+        "Select",
+        "Combobox",
+        "KeyRecorder",
+    ];
+    contexts
+        .iter()
+        .any(|c| INNER_CONTEXTS.iter().any(|name| c.contains(name)))
+}
+
+fn escape_has_nested_dialog(contexts: &[gpui::KeyContext], settings_open: bool) -> bool {
+    contexts.iter().filter(|c| c.contains("Dialog")).count() > usize::from(settings_open)
 }

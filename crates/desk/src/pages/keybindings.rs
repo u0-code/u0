@@ -4,7 +4,7 @@
 //! those that clash or those with none; each changed in place (its keys
 //! recorded, where they hold) and given back u0's keys, one or all.
 
-use gpui::{AnyElement, Context, ElementId, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, ElementId, SharedString, div, prelude::*, px};
 use u0ui::{
     components::{
         Button, ButtonSize, ButtonVariant, Input, InputGroup, InputGroupAddon, InputGroupInput,
@@ -83,7 +83,6 @@ impl Desk {
         &self,
         query: &str,
         faces: &Faces,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let all = keys::bound(cx, &self.keys_yours);
@@ -133,10 +132,8 @@ impl Desk {
         .description(crate::tr(
             "F6 moves between sidebar, thread, composer and right panel; ⇧F6 goes back. The iPad row is for the u0 iPad app, later.",
         ));
-        let reset_open = window.use_keyed_state("keys-reset-all-confirm", cx, |_, _| false);
-        let reset_open_val = *reset_open.read(cx);
-        let reset_open_chg = reset_open.clone();
-        let reset_open_act = reset_open;
+        let reset_open_val = self.pages.confirm_reset_keys;
+        let reset_open_chg = cx.entity();
         let q = query.trim().to_lowercase();
         let show_ipad = q.is_empty()
             || "keyboard focus and ipad hardware keyboard on ipad".contains(&q)
@@ -170,8 +167,8 @@ impl Desk {
                                     AlertDialog::new("keys-reset-all-alert")
                                         .open(reset_open_val)
                                         .on_open_change(move |open, _, cx| {
-                                            reset_open_chg.update(cx, |s, cx| {
-                                                *s = open;
+                                            reset_open_chg.update(cx, |d, cx| {
+                                                d.pages.confirm_reset_keys = open;
                                                 cx.notify();
                                             });
                                         })
@@ -192,8 +189,8 @@ impl Desk {
                                         .cancel_text(crate::tr("Cancel"))
                                         .close_label(crate::tr("Close"))
                                         .on_action(move |_, cx| {
-                                            reset_open_act.update(cx, |s, _| *s = false);
                                             desk.update(cx, |d, cx| {
+                                                d.pages.confirm_reset_keys = false;
                                                 d.pages.editing_keys = None;
                                                 d.forget_keys();
                                                 cx.notify();
@@ -441,7 +438,12 @@ impl Desk {
                     .flex()
                     .items_start()
                     .gap(px(16.))
-                    .child(div().w(px(240.)).child(keys_field))
+                    .child(
+                        div()
+                            .w(px(240.))
+                            .key_context("KeyRecorder")
+                            .child(keys_field),
+                    )
                     .child(
                         div().w(px(240.)).child(
                             Input::new("key-when", &self.pages.keys_when)

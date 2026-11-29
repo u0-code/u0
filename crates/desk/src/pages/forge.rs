@@ -424,15 +424,22 @@ impl Desk {
                 Kind::Issue => "Search",
             }))
             .filter(state);
+        let readonly = f
+            .folder
+            .as_ref()
+            .is_some_and(|p| self.is_read_only_host(p.host));
         let toolbar = match f.kind {
             Kind::Pr => toolbar
                 .filter(self.forge_repository_filter(cx))
                 .filter(yours)
                 .filter(self.forge_label_filter(cx)),
-            Kind::Issue => toolbar.filter(yours).filter(self.forge_tracker_filter(cx)),
+            Kind::Issue => toolbar
+                .filter(yours)
+                .when(!readonly, |t| t.filter(self.forge_tracker_filter(cx))),
         };
-        self.forge_views_of(toolbar, cx)
-            .when(f.kind == Kind::Issue && f.binding, |t| {
+        self.forge_views_of(toolbar, cx).when(
+            f.kind == Kind::Issue && f.binding && !readonly,
+            |t| {
                 t.action(
                     div().w(px(200.)).child(
                         Input::new("forge-linear-team", &f.team)
@@ -440,13 +447,14 @@ impl Desk {
                             .layer(LayerLevel::One),
                     ),
                 )
-            })
+            },
+        )
     }
 
     /// Which project's: every one's, or one repository's.
     fn forge_repository_filter(&self, cx: &mut Context<Self>) -> ListFilter {
         let f = &self.forge;
-        let places = self.forge_places();
+        let places = self.forge_places_for(f.kind);
         let at = match (&f.every, &f.folder) {
             (Some(_), _) | (_, None) => 0,
             (None, Some(p)) => places.iter().position(|q| q == p).map_or(0, |n| n + 1),
@@ -1065,7 +1073,12 @@ impl Desk {
                             })),
                     );
                 }
-                if f.kind == Kind::Issue && f.every.is_none() {
+                let can_create_issue = f.kind == Kind::Issue
+                    && f.every.is_none()
+                    && f.folder
+                        .as_ref()
+                        .is_some_and(|p| !self.is_read_only_host(p.host));
+                if can_create_issue {
                     actions = actions.child(
                         Button::new("forge-empty-new-issue", crate::tr("New issue"))
                             .variant(ButtonVariant::Ghost)
@@ -1084,10 +1097,7 @@ impl Desk {
                                     .child(EmptyTitle::new(crate::tr("None here.")))
                                     .child(EmptyDescription::new(desc)),
                             )
-                            .when(
-                                filtered || (f.kind == Kind::Issue && f.every.is_none()),
-                                |e| e.child(actions),
-                            ),
+                            .when(filtered || can_create_issue, |e| e.child(actions)),
                     ),
                 )
             }

@@ -664,12 +664,13 @@ impl Desk {
             None
         };
         let merge_blocked = !open || merge_waits.is_some();
+        let guest = self.is_read_only_host(s.host);
         let (key, url) = (s.key, pr.url.clone());
         let desk = cx.entity();
 
-        let has_fix_or_update = open && (pr.failed > 0 || (pr.behind && !pr.conflicts));
+        let has_fix_or_update = !guest && open && (pr.failed > 0 || (pr.behind && !pr.conflicts));
         let mut acts_top = div().flex().flex_wrap().gap(px(8.));
-        if open && pr.failed > 0 {
+        if !guest && open && pr.failed > 0 {
             let d = desk.clone();
             acts_top = acts_top.child(
                 Button::new("fix-checks", crate::tr("Have it fix the checks"))
@@ -686,7 +687,7 @@ impl Desk {
                     }),
             );
         }
-        if open && pr.behind && !pr.conflicts {
+        if !guest && open && pr.behind && !pr.conflicts {
             let (d1, d2) = (desk.clone(), desk.clone());
             acts_top = acts_top
                 .child(
@@ -717,7 +718,7 @@ impl Desk {
             .flex()
             .flex_wrap()
             .gap(px(8.))
-            .when(pr.state == "open", |d| {
+            .when(pr.state == "open" && !guest, |d| {
                 let merge = Button::new("merge-pr", merge_label)
                     .variant(ButtonVariant::Primary)
                     .size(ButtonSize::Sm)
@@ -813,7 +814,7 @@ impl Desk {
             .when(has_fix_or_update, |d| d.child(acts_top))
             .child(acts_bottom);
 
-        let watch_row = (pr.state == "open").then(|| {
+        let watch_row = (pr.state == "open" && !guest).then(|| {
             let (watching, number) = (s.meta.watch == Some(pr.number), pr.number);
             let agent_name = self.name_of(&s.meta.agent);
             let checked_at = *self
@@ -938,22 +939,24 @@ impl Desk {
                     crate::tr_with("Conflicts with %{base}", &[("base", &base_str)]),
                     conflict_files,
                 ))
-                .child(
-                    div().flex().gap(px(8.)).child(
-                        Button::new("fix-conflicts", crate::tr("Have it resolve the conflicts"))
-                            .variant(ButtonVariant::Primary)
-                            .size(ButtonSize::Sm)
-                            .icon(CarbonIcon::Chat)
-                            .on_click(move |_, _, cx| {
-                                d_conf.update(cx, |this, cx| {
-                                    this.say(
-                                        "The pull request conflicts with its base branch. Bring the base in, resolve the conflicts, run the tests, commit and push.",
-                                        cx,
-                                    );
-                                });
-                            }),
-                    ),
-                )
+                .when(!guest, |d| {
+                    d.child(
+                        div().flex().gap(px(8.)).child(
+                            Button::new("fix-conflicts", crate::tr("Have it resolve the conflicts"))
+                                .variant(ButtonVariant::Primary)
+                                .size(ButtonSize::Sm)
+                                .icon(CarbonIcon::Chat)
+                                .on_click(move |_, _, cx| {
+                                    d_conf.update(cx, |this, cx| {
+                                        this.say(
+                                            "The pull request conflicts with its base branch. Bring the base in, resolve the conflicts, run the tests, commit and push.",
+                                            cx,
+                                        );
+                                    });
+                                }),
+                        ),
+                    )
+                })
         });
 
         let loaded_detail = self

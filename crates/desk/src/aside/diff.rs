@@ -873,8 +873,11 @@ impl Desk {
         if self.use_split_diff() {
             return self.split_diff_view(s, cx).into_any_element();
         }
-        let custom_look =
-            self.settings.diff_theme_colors || self.settings.blue_orange || self.settings.diff_wrap;
+        let guest = self.is_read_only_host(s.host);
+        let custom_look = guest
+            || self.settings.diff_theme_colors
+            || self.settings.blue_orange
+            || self.settings.diff_wrap;
         let files = files_of(s, &self.review.scope).unwrap_or_default();
         let shown: Vec<&FileDiff> = files
             .iter()
@@ -924,6 +927,7 @@ impl Desk {
                     &path_buf,
                     &hunks,
                     &file_comments,
+                    guest,
                     cx,
                 ));
                 continue;
@@ -963,25 +967,33 @@ impl Desk {
             }
             let d_comment = desk.clone();
             let c_path = path_buf;
-            view = view.hunks(hunks).on_comment(move |hi, li, window, cx| {
-                if let Some(&line_no) = line_numbers.get(hi).and_then(|v| v.get(li)) {
-                    let p = c_path.clone();
-                    d_comment.update(cx, |d, cx| d.begin_comment(p, line_no, window, cx));
-                }
-            });
+            view = view.hunks(hunks);
+            if !guest {
+                view = view.on_comment(move |hi, li, window, cx| {
+                    if let Some(&line_no) = line_numbers.get(hi).and_then(|v| v.get(li)) {
+                        let p = c_path.clone();
+                        d_comment.update(cx, |d, cx| d.begin_comment(p, line_no, window, cx));
+                    }
+                });
+            }
             list = list.child(view);
         }
 
         list.into_any_element()
     }
 
-    /// Unified file renderer when `diff_theme_colors`, `blue_orange`, or `diff_wrap` is active.
+    /// Unified file renderer when `diff_theme_colors`, `blue_orange`, `diff_wrap`, or `guest` is active.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "renders file index, path, parsed hunks, existing comments, read-only guest flag, and GPUI context"
+    )]
     fn themed_unified_file(
         &self,
         fix: usize,
         path_buf: &Path,
         hunks: &[DiffHunk],
         file_comments: &[(usize, &str, std::time::SystemTime)],
+        guest: bool,
         cx: &Context<Self>,
     ) -> Div {
         let desk = cx.entity();
@@ -1063,32 +1075,34 @@ impl Desk {
                                 .when(!wrap_code, gpui::Styled::whitespace_nowrap)
                                 .child(styled_diff_code(line, &self.settings)),
                         )
-                        .child(
-                            div()
-                                .id(add_id)
-                                .absolute()
-                                .left(px(84.))
-                                .top(px(1.))
-                                .size(px(18.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .bg(theme::role(ColorRole::ButtonPrimary))
-                                .invisible()
-                                .group_hover(group, gpui::Styled::visible)
-                                .on_click(move |_, window, cx| {
-                                    let p = c_path.clone();
-                                    d_comment.update(cx, |d, cx| {
-                                        d.begin_comment(p, line_no, window, cx);
-                                    });
-                                })
-                                .child(
-                                    Icon::carbon(CarbonIcon::Add)
-                                        .size_length(px(12.))
-                                        .color(theme::role(ColorRole::TextOnColor)),
-                                ),
-                        ),
+                        .when(!guest, |d| {
+                            d.child(
+                                div()
+                                    .id(add_id)
+                                    .absolute()
+                                    .left(px(84.))
+                                    .top(px(1.))
+                                    .size(px(18.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .bg(theme::role(ColorRole::ButtonPrimary))
+                                    .invisible()
+                                    .group_hover(group, gpui::Styled::visible)
+                                    .on_click(move |_, window, cx| {
+                                        let p = c_path.clone();
+                                        d_comment.update(cx, |d, cx| {
+                                            d.begin_comment(p, line_no, window, cx);
+                                        });
+                                    })
+                                    .child(
+                                        Icon::carbon(CarbonIcon::Add)
+                                            .size_length(px(12.))
+                                            .color(theme::role(ColorRole::TextOnColor)),
+                                    ),
+                            )
+                        }),
                 );
                 if self.review.commenting.as_ref() == Some(&(path_buf.to_path_buf(), line_no)) {
                     out = out.child(
@@ -1131,6 +1145,7 @@ impl Desk {
     /// path-scoped `ReviewThreadCard` / `CarbonInput` annotations).
     fn split_diff_view(&self, s: &Session, cx: &mut Context<Self>) -> impl IntoElement {
         let desk = cx.entity();
+        let guest = self.is_read_only_host(s.host);
         let whole = self.panes.whole;
         let wrap_code = self.settings.diff_wrap;
         let mono_font = typography::font(FontFamilyKey::Mono, 400).family;
@@ -1280,7 +1295,7 @@ impl Desk {
                                     .when(!wrap_code, gpui::Styled::whitespace_nowrap)
                                     .child(styled_diff_code(dl, &self.settings)),
                             );
-                        if target_ln > 0 {
+                        if !guest && target_ln > 0 {
                             cell = cell.child(
                                 div()
                                     .id(add_id)

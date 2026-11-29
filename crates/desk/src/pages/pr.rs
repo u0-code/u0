@@ -189,9 +189,10 @@ impl Desk {
         let item = &d.item;
         let (n, title) = (item.number, item.title.clone());
         let folder = self.forge.folder.clone().unwrap_or_default();
+        let readonly = self.is_read_only_host(folder.host);
         let repo_label =
             Self::repo_slug_of_url(&item.url).unwrap_or_else(|| self.forge_repo_label(&folder));
-        PullRequestDetailHeader::new(
+        let mut head = PullRequestDetailHeader::new(
             "pr-head",
             u32::try_from(n).unwrap_or(u32::MAX),
             item.title.clone(),
@@ -209,20 +210,24 @@ impl Desk {
             edit_title: crate::tr("Edit title and description"),
             wants_to_merge: crate::tr("wants to merge"),
             into: crate::tr("into"),
-        })
-        .on_edit({
-            let desk = cx.entity();
-            move |window, cx| desk.update(cx, |this, cx| this.edit_forge(false, window, cx))
-        })
-        .top_action(
-            Button::new("pr-worktree", crate::tr("Check out in a worktree"))
-                .variant(ButtonVariant::Ghost)
-                .size(ButtonSize::Sm)
-                .icon(CarbonIcon::Branch)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.start_from_pr(folder.clone(), n, title.clone(), false, window, cx);
-                })),
-        )
+        });
+        if !readonly {
+            head = head
+                .on_edit({
+                    let desk = cx.entity();
+                    move |window, cx| desk.update(cx, |this, cx| this.edit_forge(false, window, cx))
+                })
+                .top_action(
+                    Button::new("pr-worktree", crate::tr("Check out in a worktree"))
+                        .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::Sm)
+                        .icon(CarbonIcon::Branch)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.start_from_pr(folder.clone(), n, title.clone(), false, window, cx);
+                        })),
+                );
+        }
+        head
     }
 
     /// Its tabs: the summary, its code with how many of its files you
@@ -328,6 +333,11 @@ impl Desk {
             .on_submit_review(move |verdict, said, _, cx| {
                 desk.update(cx, |d, cx| d.review_forge(verdict, &said, cx));
             });
+        let readonly = self
+            .forge
+            .folder
+            .as_ref()
+            .is_some_and(|p| self.is_read_only_host(p.host));
         div()
             .flex()
             .flex_col()
@@ -351,7 +361,9 @@ impl Desk {
                     }),
             )
             .child(section(crate::tr("Activity")).child(self.pr_timeline(d, cx)))
-            .child(section(crate::tr("Your review")).child(review))
+            .when(!readonly, |el| {
+                el.child(section(crate::tr("Your review")).child(review))
+            })
     }
 
     /// What happened on it, first to last: its commits, labels, pushes,
@@ -466,24 +478,32 @@ impl Desk {
                 ev
             })
             .collect();
+        let readonly = self
+            .forge
+            .folder
+            .as_ref()
+            .is_some_and(|p| self.is_read_only_host(p.host));
         let (desk, desk_react) = (cx.entity(), cx.entity());
-        PullRequestTimeline::new("pr-timeline")
+        let mut timeline = PullRequestTimeline::new("pr-timeline")
             .borderless_head(true)
             .square_reactions(true)
             .add_label(crate::tr("Add to thread"))
-            .events(timeline_events)
-            .on_add_to_thread(move |at, window, cx| {
-                let Some(Some(said)) = quoted.get(at).cloned() else {
-                    return;
-                };
-                desk.update(cx, |d, cx| d.put_line(&said, window, cx));
-            })
-            .on_react(move |ix, emoji, _, cx| {
-                desk_react.update(cx, |d, cx| {
-                    d.toggle_pr_reaction(pr_num, ix, emoji.to_string(), cx);
+            .events(timeline_events);
+        if !readonly {
+            timeline = timeline
+                .on_add_to_thread(move |at, window, cx| {
+                    let Some(Some(said)) = quoted.get(at).cloned() else {
+                        return;
+                    };
+                    desk.update(cx, |d, cx| d.put_line(&said, window, cx));
+                })
+                .on_react(move |ix, emoji, _, cx| {
+                    desk_react.update(cx, |d, cx| {
+                        d.toggle_pr_reaction(pr_num, ix, emoji.to_string(), cx);
+                    });
                 });
-            })
-            .into_any_element()
+        }
+        timeline.into_any_element()
     }
 
     /// Send your review: a comment where nothing else goes with it, else a
@@ -556,6 +576,11 @@ impl Desk {
                 )
                 .into_any_element();
         }
+        let readonly = self
+            .forge
+            .folder
+            .as_ref()
+            .is_some_and(|p| self.is_read_only_host(p.host));
         let desk = cx.entity();
         let highlight_words = self.settings.highlight_words;
         let diff_context = self.settings.diff_context;
@@ -635,7 +660,7 @@ impl Desk {
                         .iter()
                         .filter(|t| t.path == path && t.line == Some(line_no))
                     {
-                        annos.push(Self::pr_thread_card(t, true, cx).into_any_element());
+                        annos.push(Self::pr_thread_card(t, true, readonly, cx).into_any_element());
                     }
                     if let Some(l) = r.lines.iter().find(|l| l.path == path && l.line == line_no) {
                         let at = r
@@ -753,14 +778,17 @@ impl Desk {
             }
             let d_comment = desk.clone();
             let c_path = path.clone();
-            view = view.hunks(hunks).on_comment(move |hi, li, window, cx| {
-                if let Some(&line_no) = line_numbers.get(hi).and_then(|v| v.get(li))
-                    && line_no > 0
-                {
-                    let p = c_path.clone();
-                    d_comment.update(cx, |this, cx| this.begin_line(p, line_no, window, cx));
-                }
-            });
+            view = view.hunks(hunks);
+            if !readonly {
+                view = view.on_comment(move |hi, li, window, cx| {
+                    if let Some(&line_no) = line_numbers.get(hi).and_then(|v| v.get(li))
+                        && line_no > 0
+                    {
+                        let p = c_path.clone();
+                        d_comment.update(cx, |this, cx| this.begin_line(p, line_no, window, cx));
+                    }
+                });
+            }
             list = list.child(view);
         }
         list.into_any_element()
@@ -769,8 +797,9 @@ impl Desk {
     fn pr_thread_card(
         t: &crate::github::Thread,
         in_diff: bool,
+        readonly: bool,
         cx: &Context<Self>,
-    ) -> ReviewThreadCard {
+    ) -> AnyElement {
         let place = match t.line {
             Some(line) => format!("{}:{line}", t.path),
             None => crate::tr_with("%{path} (its line is gone)", &[("path", &t.path)]).to_string(),
@@ -783,7 +812,7 @@ impl Desk {
         let quoted = (t.said.first())
             .map(|s| format!("{place}: {}", s.body.lines().next().unwrap_or_default()));
         let desk = cx.entity();
-        ReviewThreadCard::new(SharedString::from(format!("pr-thread-{}", t.id)))
+        let mut card = ReviewThreadCard::new(SharedString::from(format!("pr-thread-{}", t.id)))
             .in_diff(in_diff)
             .comments(comments.collect::<Vec<_>>())
             .resolved(resolved)
@@ -794,34 +823,50 @@ impl Desk {
                 unresolve: crate::tr("Unresolve"),
                 add_to_chat: crate::tr("Add to thread"),
                 ..ReviewThreadTexts::default()
+            });
+        if !readonly {
+            card = card
+                .on_reply({
+                    let (desk, id) = (desk.clone(), id.clone());
+                    move |said, _, cx| {
+                        let act = Act::Reply {
+                            thread: id.clone(),
+                            body: said.to_string(),
+                        };
+                        desk.update(cx, |d, cx| d.act_forge(act, cx));
+                    }
+                })
+                .on_resolve({
+                    let (desk, id) = (desk.clone(), id.clone());
+                    move |_, cx| {
+                        let act = Act::Resolve {
+                            thread: id.clone(),
+                            resolved: !resolved,
+                        };
+                        desk.update(cx, |d, cx| d.act_forge(act, cx));
+                    }
+                })
+                .on_add_to_chat({
+                    let desk = desk.clone();
+                    move |window, cx| {
+                        let Some(quoted) = quoted.clone() else { return };
+                        desk.update(cx, |d, cx| d.put_line(&quoted, window, cx));
+                    }
+                });
+        }
+        div()
+            .relative()
+            .child(card)
+            .when(readonly, |d| {
+                d.child(
+                    div()
+                        .id(SharedString::from(format!("pr-thread-ro-{}", t.id)))
+                        .absolute()
+                        .inset_0()
+                        .occlude(),
+                )
             })
-            .on_reply({
-                let (desk, id) = (desk.clone(), id.clone());
-                move |said, _, cx| {
-                    let act = Act::Reply {
-                        thread: id.clone(),
-                        body: said.to_string(),
-                    };
-                    desk.update(cx, |d, cx| d.act_forge(act, cx));
-                }
-            })
-            .on_resolve({
-                let (desk, id) = (desk.clone(), id.clone());
-                move |_, cx| {
-                    let act = Act::Resolve {
-                        thread: id.clone(),
-                        resolved: !resolved,
-                    };
-                    desk.update(cx, |d, cx| d.act_forge(act, cx));
-                }
-            })
-            .on_add_to_chat({
-                let desk = desk.clone();
-                move |window, cx| {
-                    let Some(quoted) = quoted.clone() else { return };
-                    desk.update(cx, |d, cx| d.put_line(&quoted, window, cx));
-                }
-            })
+            .into_any_element()
     }
 
     /// The stops of the guide written for the pull request read, as it
@@ -837,6 +882,11 @@ impl Desk {
 
     /// A guide asked of the writer, or why one is not there yet.
     pub(super) fn pr_guide_ask(&self, d: &Detail, cx: &mut Context<Self>) -> AnyElement {
+        let readonly = self
+            .forge
+            .folder
+            .as_ref()
+            .is_some_and(|p| self.is_read_only_host(p.host));
         let guide = (self.forge.pr.guide.as_ref()).filter(|g| g.0 == d.item.number);
         let ask = |label: &'static str| {
             Button::new("write-guide", crate::tr(label))
@@ -864,7 +914,7 @@ impl Desk {
                     "guide-unwritten",
                     crate::tr_with("The writer couldn't write it: %{e}", &[("e", e)]),
                 ))
-                .child(div().child(ask("Try again")))
+                .when(!readonly, |el| el.child(div().child(ask("Try again"))))
                 .into_any_element(),
             _ => div()
                 .flex()
@@ -874,7 +924,9 @@ impl Desk {
                     &faces,
                     crate::tr("The writer orders the changes for reading, with what to check."),
                 ))
-                .child(div().child(ask("Write a review guide")))
+                .when(!readonly, |el| {
+                    el.child(div().child(ask("Write a review guide")))
+                })
                 .into_any_element(),
         }
     }
@@ -906,6 +958,7 @@ impl Desk {
             .folder
             .as_ref()
             .map_or(crate::hub::Host::HERE, |p| p.host);
+        let readonly = self.is_read_only_host(host);
         let settings = self.settings_on(host);
         let writer = settings
             .writer
@@ -956,12 +1009,14 @@ impl Desk {
                         cx.notify();
                     })),
                 )
-                .child(
-                    Button::new("guide-refresh", crate::tr("Refresh guide"))
-                        .variant(ButtonVariant::Tertiary)
-                        .size(ButtonSize::Sm)
-                        .on_click(cx.listener(|this, _, _, cx| this.write_guide(cx))),
-                ),
+                .when(!readonly, |el| {
+                    el.child(
+                        Button::new("guide-refresh", crate::tr("Refresh guide"))
+                            .variant(ButtonVariant::Tertiary)
+                            .size(ButtonSize::Sm)
+                            .on_click(cx.listener(|this, _, _, cx| this.write_guide(cx))),
+                    )
+                }),
         )
     }
 

@@ -4,7 +4,7 @@
 
 use std::time::SystemTime;
 
-use gpui::{AnyElement, Context, Div, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, SharedString, div, prelude::*, px};
 use u0ui::{
     components::{
         alert::{Alert, AlertAction, AlertVariant},
@@ -167,7 +167,6 @@ impl Desk {
         &self,
         query: &str,
         faces: &Faces,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let host = self.pages.on;
@@ -306,7 +305,7 @@ impl Desk {
             )]));
         }
 
-        if let Some(editor) = self.task_editor(faces, window, cx) {
+        if let Some(editor) = self.task_editor(faces, cx) {
             groups.push(SGroup::bare(vec![(
                 "edit task new task prompt workflow schedule webhook limits".into(),
                 editor.into_any_element(),
@@ -325,12 +324,7 @@ impl Desk {
     }
 
     /// Carbon `Edit task` / `New task` card (`TaskEditor.dc.html` & `SetScheduled.dc.html`).
-    fn task_editor(
-        &self,
-        faces: &Faces,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
+    fn task_editor(&self, faces: &Faces, cx: &mut Context<Self>) -> Option<Div> {
         let draft = self.tasks.draft.as_ref()?;
         let task = &draft.task;
         let is_new = task.id == 0;
@@ -819,13 +813,8 @@ impl Desk {
         } else {
             task.title.clone()
         };
-        let confirm_open = window.use_keyed_state(
-            SharedString::from(format!("task-del-open-{task_id}")),
-            cx,
-            |_, _| false,
-        );
-        let confirm_open_set = confirm_open.clone();
-        let confirm_open_act = confirm_open.clone();
+        let confirm_open_val = self.pages.confirm_delete_task;
+        let confirm_open_set = cx.entity();
         let desk_del = cx.entity();
         let desk_cancel = cx.entity();
         let desk_run_now = cx.entity();
@@ -841,10 +830,10 @@ impl Desk {
             .when(!is_new, |d| {
                 d.child(
                     AlertDialog::new(SharedString::from(format!("ed-task-del-dlg-{task_id}")))
-                        .open(*confirm_open.read(cx))
+                        .open(confirm_open_val)
                         .on_open_change(move |open, _, cx| {
-                            confirm_open_set.update(cx, |s, cx| {
-                                *s = open;
+                            confirm_open_set.update(cx, |this, cx| {
+                                this.pages.confirm_delete_task = open;
                                 cx.notify();
                             });
                         })
@@ -865,8 +854,8 @@ impl Desk {
                         .cancel_text(crate::tr("Cancel"))
                         .close_label(crate::tr("Close"))
                         .on_action(move |_, cx| {
-                            confirm_open_act.update(cx, |s, _| *s = false);
                             desk_del.update(cx, |this, cx| {
+                                this.pages.confirm_delete_task = false;
                                 this.drop_task(task_id);
                                 this.tasks.draft = None;
                                 cx.notify();
@@ -881,6 +870,7 @@ impl Desk {
                     .size(ButtonSize::Sm)
                     .on_click(move |_, _, cx| {
                         desk_cancel.update(cx, |this, cx| {
+                            this.pages.confirm_delete_task = false;
                             this.tasks.draft = None;
                             cx.notify();
                         });

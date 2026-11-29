@@ -332,10 +332,13 @@ impl Desk {
             if !all {
                 // In a project of several repositories, the one the
                 // session on screen chose, else its first.
+                let chosen = self
+                    .chosen_project()
+                    .filter(|p| self.may_read_forge(p, kind));
                 let here = (self.session().and_then(Session::git_dir))
-                    .zip(self.chosen_project())
+                    .zip(chosen.clone())
                     .map(|(dir, p)| super::Place::new(p.host, dir));
-                self.forge.folder = self.chosen_project().map(|p| {
+                self.forge.folder = chosen.map(|p| {
                     let repos = repositories(&[p], &self.held);
                     (here.clone())
                         .filter(|h| repos.contains(h))
@@ -426,13 +429,22 @@ impl Desk {
         let state = self.forge.state.to_owned();
         let ask = Ask::List { state, search };
         if self.forge.every.is_some() {
-            let projects = self.forge_places();
-            self.forge.every = Some(projects.iter().map(|p| (p.clone(), None)).collect());
-            for p in projects {
-                self.ask_forge_of(p, self.forge.kind, ask.clone());
+            let projects = self.forge_places_for(self.forge.kind);
+            if projects.is_empty() {
+                self.forge.every = Some(Vec::new());
+                self.forge.rows.list = Some(Ok(Vec::new()));
+            } else {
+                self.forge.every = Some(projects.iter().map(|p| (p.clone(), None)).collect());
+                for p in projects {
+                    self.ask_forge_of(p, self.forge.kind, ask.clone());
+                }
             }
+        } else if let Some(p) = self.forge.folder.clone()
+            && self.may_read_forge(&p, self.forge.kind)
+        {
+            self.ask_forge_of(p, self.forge.kind, ask);
         } else {
-            self.ask_forge(self.forge.kind, ask);
+            self.forge.rows.list = Some(Ok(Vec::new()));
         }
         cx.notify();
     }
@@ -513,6 +525,9 @@ impl Desk {
         let Some(p) = self.forge.folder.clone() else {
             return;
         };
+        if self.is_read_only_host(p.host) {
+            return;
+        }
         let team = self.forge.team.read(cx).value().trim().to_uppercase();
         (self.settings_on_mut(p.host).prefs)
             .entry(p.folder.clone())
@@ -559,6 +574,14 @@ impl Desk {
 
     /// Do `act` to the one numbered `n`.
     pub fn act_on(&mut self, n: u64, act: Act, cx: &mut Context<Self>) {
+        if self
+            .forge
+            .folder
+            .as_ref()
+            .is_none_or(|p| self.is_read_only_host(p.host))
+        {
+            return;
+        }
         let name = format!("{act:?}");
         let name = name.split(['(', ' ', '{']).next().unwrap_or("");
         self.forge.doing = Some(crate::tr(name).into());
@@ -568,6 +591,14 @@ impl Desk {
 
     /// Say what is on the line about the one read, as a comment.
     pub fn say_forge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .forge
+            .folder
+            .as_ref()
+            .is_none_or(|p| self.is_read_only_host(p.host))
+        {
+            return;
+        }
         let body = self.forge.line.read(cx).value().trim().to_owned();
         if body.is_empty() {
             return;
@@ -580,6 +611,14 @@ impl Desk {
 
     /// Begin editing the one read's title and words, or a new issue.
     pub fn edit_forge(&mut self, new: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .forge
+            .folder
+            .as_ref()
+            .is_none_or(|p| self.is_read_only_host(p.host))
+        {
+            return;
+        }
         let (title, body) = match (&self.forge.detail, new) {
             (Some(Ok(d)), false) => (d.item.title.clone(), d.body.clone()),
             _ => (String::new(), String::new()),
@@ -600,6 +639,14 @@ impl Desk {
 
     /// Save the title and words edited, or make the new issue.
     pub fn save_forge(&mut self, cx: &mut Context<Self>) {
+        if self
+            .forge
+            .folder
+            .as_ref()
+            .is_none_or(|p| self.is_read_only_host(p.host))
+        {
+            return;
+        }
         let title = self.forge.title.read(cx).value().trim().to_owned();
         let body = self.forge.body.read(cx).value().to_string();
         if title.is_empty() {
@@ -627,6 +674,9 @@ impl Desk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_read_only_host(folder.host) {
+            return;
+        }
         let at = folder.clone();
         let fill = Rc::new(
             move |d: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
@@ -653,6 +703,9 @@ impl Desk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_read_only_host(folder.host) {
+            return;
+        }
         let log_excerpt = self
             .forge
             .log
@@ -718,6 +771,9 @@ impl Desk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_read_only_host(folder.host) {
+            return;
+        }
         let title = title.to_owned();
         let fill = Rc::new(
             move |d: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
@@ -832,6 +888,7 @@ impl Desk {
             .session()
             .filter(|s| s.repo)
             .map(super::Place::project_of)
+            .filter(|p| self.may_read_forge(p, kind))
         else {
             return false;
         };
@@ -946,10 +1003,21 @@ impl Desk {
 }
 
 impl Desk {
-    /// The repositories of the projects, as the PRs and Issues pages read
-    /// them.
-    pub(crate) fn forge_places(&self) -> Vec<super::Place> {
+    /// Whether `kind` may be read for project `p` (false on a read-only
+    /// guest host whose `pr_sharing` is off).
+    pub(crate) fn may_read_forge(&self, p: &super::Place, kind: Kind) -> bool {
+        !(kind == Kind::Pr
+            && self.is_read_only_host(p.host)
+            && !self.settings_on(p.host).pr_sharing)
+    }
+
+    /// The repositories of the projects readable for `kind`, as the PRs and
+    /// Issues pages list them.
+    pub(crate) fn forge_places_for(&self, kind: Kind) -> Vec<super::Place> {
         repositories(&self.projects(), &self.held)
+            .into_iter()
+            .filter(|p| self.may_read_forge(p, kind))
+            .collect()
     }
 
     /// Extract `owner/repo` from a GitHub, GitLab, Bitbucket, or Azure DevOps item URL.

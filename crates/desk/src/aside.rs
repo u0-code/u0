@@ -294,8 +294,9 @@ impl Desk {
             Some(Surface::Preview) => self.preview_tab(cx).into_any_element(),
             Some(Surface::Output(id)) => self.output_tab(faces, s, &id, cx).into_any_element(),
         };
-        let split_device =
-            self.viewer.beside_device && matches!(self.surface(), Some(Surface::File(_)));
+        let split_device = !self.is_read_only_host(s.host)
+            && self.viewer.beside_device
+            && matches!(self.surface(), Some(Surface::File(_)));
         #[cfg(target_os = "macos")]
         let serve_card = (self.surface() != Some(Surface::Preview)
             || !self.web.pages.contains_key(&s.key))
@@ -362,7 +363,7 @@ impl Desk {
                 d.child(self.servers(faces, s, cx))
             })
             .when(shown(Detail::Terminals), |d| {
-                d.child(Self::commands(faces, s, cx))
+                d.child(self.commands(faces, s, cx))
             })
             .when(shown(Detail::Lineage), |d| {
                 d.child(self.lineage(faces, s, cx))
@@ -606,9 +607,12 @@ impl Desk {
             })
             .items(menu_items);
 
+        let guest = self.is_read_only_host(s.host);
         let count = s.meta.links.len();
-        let mut sec = ThreadDetailsSection::new("det-linked", crate::tr(Detail::Linked.head()))
-            .action(link_menu);
+        let mut sec = ThreadDetailsSection::new("det-linked", crate::tr(Detail::Linked.head()));
+        if !guest {
+            sec = sec.action(link_menu);
+        }
         if count > 0 {
             sec = sec.count(count);
         } else {
@@ -715,23 +719,25 @@ impl Desk {
                             )),
                     )
                     .children(checks.map(ChecksGlyph::new))
-                    .child(
-                        Button::new(
-                            SharedString::from(format!("det-unlink-{ix}")),
-                            crate::tr_with("Unlink %{id}", &[("id", &id_text)]),
+                    .when(!guest, |d| {
+                        d.child(
+                            Button::new(
+                                SharedString::from(format!("det-unlink-{ix}")),
+                                crate::tr_with("Unlink %{id}", &[("id", &id_text)]),
+                            )
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Sm)
+                            .icon(CarbonIcon::Unlink)
+                            .icon_only(true)
+                            .on_click(move |_, _, cx| {
+                                let gone = gone.clone();
+                                d_unlink.update(cx, |d, cx| {
+                                    d.link(key, gone);
+                                    cx.notify();
+                                });
+                            }),
                         )
-                        .variant(ButtonVariant::Ghost)
-                        .size(ButtonSize::Sm)
-                        .icon(CarbonIcon::Unlink)
-                        .icon_only(true)
-                        .on_click(move |_, _, cx| {
-                            let gone = gone.clone();
-                            d_unlink.update(cx, |d, cx| {
-                                d.link(key, gone);
-                                cx.notify();
-                            });
-                        }),
-                    ),
+                    }),
             );
         }
         sec.child(list)
@@ -910,7 +916,7 @@ impl Desk {
             if let Some(took) = c.sub.took() {
                 row = row.elapsed(took.as_secs());
             }
-            if c.sub.working() && c.sub.stoppable {
+            if !self.is_read_only_host(s.host) && c.sub.working() && c.sub.stoppable {
                 row = row.on_stop(move |_, cx| {
                     d_stop.update(cx, |this, cx| this.stop_sub(key, cx));
                 });
@@ -1017,6 +1023,7 @@ impl Desk {
         }
         let count = found.len();
         let host = s.host;
+        let guest = self.is_read_only_host(host);
         let desk = cx.entity();
         let mut list = div().flex().flex_col();
         for (n, (id, address)) in found.into_iter().enumerate() {
@@ -1041,17 +1048,19 @@ impl Desk {
                             });
                         }),
                     )
-                    .child(
-                        Button::new(
-                            SharedString::from(format!("serve-stop-{n}")),
-                            crate::tr("Stop"),
+                    .when(!guest, |d| {
+                        d.child(
+                            Button::new(
+                                SharedString::from(format!("serve-stop-{n}")),
+                                crate::tr("Stop"),
+                            )
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Sm)
+                            .on_click(move |_, _, cx| {
+                                d_stop.update(cx, |this, cx| this.close_terminal(id, cx));
+                            }),
                         )
-                        .variant(ButtonVariant::Ghost)
-                        .size(ButtonSize::Sm)
-                        .on_click(move |_, _, cx| {
-                            d_stop.update(cx, |this, cx| this.close_terminal(id, cx));
-                        }),
-                    ),
+                    }),
             );
         }
         ThreadDetailsSection::new("det-servers", crate::tr(Detail::Servers.head()))
@@ -1060,7 +1069,8 @@ impl Desk {
             .child(list)
     }
 
-    fn commands(faces: &Faces, s: &Session, cx: &mut Context<Self>) -> ThreadDetailsSection {
+    fn commands(&self, faces: &Faces, s: &Session, cx: &mut Context<Self>) -> ThreadDetailsSection {
+        let guest = self.is_read_only_host(s.host);
         let commands: Vec<_> = s.commands().collect();
         if commands.is_empty() {
             return ThreadDetailsSection::new("det-terminals", crate::tr(Detail::Terminals.head()))
@@ -1119,10 +1129,10 @@ impl Desk {
                             .relative()
                             .flex()
                             .items_center()
-                            .child(time.when(!live, |d| {
+                            .child(time.when(!live && !guest, |d| {
                                 d.group_hover(group.clone(), gpui::Styled::invisible)
                             }))
-                            .when(!live, |d| {
+                            .when(!live && !guest, |d| {
                                 d.child(
                                     div()
                                         .absolute()
@@ -1253,7 +1263,8 @@ impl Desk {
         }
 
         if let Some(wt) = &s.meta.worktree {
-            let removable = !matches!(s.state, State::Working | State::Opening);
+            let removable = !self.is_read_only_host(s.host)
+                && !matches!(s.state, State::Working | State::Opening);
             let wt_for_click = wt.clone();
             let desk = cx.entity();
             let base = s

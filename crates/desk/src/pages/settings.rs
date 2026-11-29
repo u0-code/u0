@@ -938,7 +938,7 @@ impl Desk {
             };
             self.agent_tab(&query, &faces, host, &id, window, cx)
         } else {
-            self.carbon_tab(self.pages.tab, &query, &faces, window, cx)
+            self.carbon_tab(self.pages.tab, &query, &faces, cx)
         };
 
         div()

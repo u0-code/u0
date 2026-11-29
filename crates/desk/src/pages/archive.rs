@@ -193,6 +193,11 @@ impl Desk {
                     })
                     .collect();
 
+                let readonly_keys: std::collections::HashSet<u64> = filtered
+                    .iter()
+                    .filter(|s| self.is_read_only_host(s.host))
+                    .map(|s| s.key)
+                    .collect();
                 let (d_act1, d_act2, d_act3) = (cx.entity(), cx.entity(), cx.entity());
                 let cols = vec![
                     DataTableColumn::new("thread", crate::tr("Thread")),
@@ -220,29 +225,10 @@ impl Desk {
                             let Ok(key) = val.parse::<u64>() else {
                                 return div().into_any_element();
                             };
+                            let readonly = readonly_keys.contains(&key);
                             let (dr, do_, dd) = (d_act1.clone(), d_act2.clone(), d_act3.clone());
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_end()
-                                .gap(px(4.))
-                                .child(
-                                    CarbonButton::new(
-                                        SharedString::from(format!("arch-restore-{key}")),
-                                        crate::tr("Restore"),
-                                    )
-                                    .variant(ButtonVariant::Ghost)
-                                    .size(ButtonSize::Sm)
-                                    .on_click(
-                                        move |_, _, cx| {
-                                            dr.update(cx, |this, cx| this.restore(key, cx));
-                                        },
-                                    ),
-                                )
-                                .child(
-                                    DropdownMenu::new(SharedString::from(format!(
-                                        "arch-more-{key}"
-                                    )))
+                            let mut more =
+                                DropdownMenu::new(SharedString::from(format!("arch-more-{key}")))
                                     .kind(DropdownMenuKind::Ghost)
                                     .size(DropdownMenuSize::Sm)
                                     .overflow_icon(CarbonIcon::OverflowMenuVertical)
@@ -253,18 +239,39 @@ impl Desk {
                                                 this.show(key, window, cx);
                                             });
                                         },
-                                    ))
-                                    .item(MenuItem::divider())
-                                    .item(
-                                        MenuItem::item(crate::tr("Delete forever…"))
-                                            .danger(true)
-                                            .on_select(move |window, cx| {
-                                                dd.update(cx, |this, cx| {
-                                                    this.ask_delete(vec![key], window, cx);
-                                                });
-                                            }),
-                                    ),
-                                )
+                                    ));
+                            if !readonly {
+                                more = more.item(MenuItem::divider()).item(
+                                    MenuItem::item(crate::tr("Delete forever…"))
+                                        .danger(true)
+                                        .on_select(move |window, cx| {
+                                            dd.update(cx, |this, cx| {
+                                                this.ask_delete(vec![key], window, cx);
+                                            });
+                                        }),
+                                );
+                            }
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_end()
+                                .gap(px(4.))
+                                .when(!readonly, |d| {
+                                    d.child(
+                                        CarbonButton::new(
+                                            SharedString::from(format!("arch-restore-{key}")),
+                                            crate::tr("Restore"),
+                                        )
+                                        .variant(ButtonVariant::Ghost)
+                                        .size(ButtonSize::Sm)
+                                        .on_click(
+                                            move |_, _, cx| {
+                                                dr.update(cx, |this, cx| this.restore(key, cx));
+                                            },
+                                        ),
+                                    )
+                                })
+                                .child(more)
                                 .into_any_element()
                         }),
                 ];
@@ -346,6 +353,7 @@ impl Desk {
                     .map_or_else(|| crate::tr("This Mac").to_string(), |m| m.name.clone());
                 let name = self.project_name(&place);
                 let icon = prefs.icon.or_else(|| self.icon_of(&place));
+                let readonly = self.is_read_only_host(host);
                 let restore_place = place.clone();
                 let desk_restore = cx.entity();
                 whole_row(
@@ -373,18 +381,21 @@ impl Desk {
                                     format!("{machine_name} · {}", Desk::shown(&place.folder)),
                                 )),
                         )
-                        .child(
-                            CarbonButton::new(
-                                SharedString::from(format!("arch-proj-restore-{n}")),
-                                crate::tr("Restore"),
+                        .when(!readonly, |d| {
+                            d.child(
+                                CarbonButton::new(
+                                    SharedString::from(format!("arch-proj-restore-{n}")),
+                                    crate::tr("Restore"),
+                                )
+                                .variant(ButtonVariant::Ghost)
+                                .size(ButtonSize::Sm)
+                                .on_click(move |_, _, cx| {
+                                    let p = restore_place.clone();
+                                    desk_restore
+                                        .update(cx, |this, cx| this.restore_project(&p, cx));
+                                }),
                             )
-                            .variant(ButtonVariant::Ghost)
-                            .size(ButtonSize::Sm)
-                            .on_click(move |_, _, cx| {
-                                let p = restore_place.clone();
-                                desk_restore.update(cx, |this, cx| this.restore_project(&p, cx));
-                            }),
-                        ),
+                        }),
                 )
             })
             .collect()

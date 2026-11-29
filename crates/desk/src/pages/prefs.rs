@@ -4,7 +4,7 @@
 
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    SharedString, Styled as _, Window, div, px,
+    SharedString, Styled as _, div, px,
 };
 use u0ui::components::alert::{Alert, AlertAction, AlertVariant};
 
@@ -92,7 +92,6 @@ impl Desk {
         tab: super::Tab,
         query: &str,
         faces: &Faces,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         use super::Tab;
@@ -407,7 +406,7 @@ impl Desk {
             }
             Tab::NewThreads => self.new_threads_tab(query, faces, cx),
             Tab::Chat => self.chat_tab(query, faces, cx),
-            Tab::Browser => self.browser_tab(query, faces, window, cx),
+            Tab::Browser => self.browser_tab(query, faces, cx),
             Tab::Snapshots => self.snapshots_tab(query, faces, cx),
             Tab::Writing => self.writing_tab(query, faces, cx),
             Tab::Agents => self.agents_tab(query, faces, cx),
@@ -416,7 +415,7 @@ impl Desk {
             Tab::SourceControl => self.source_control_tab(query, faces, cx),
             Tab::Diagnostics => self.diagnostics_tab(query, faces, cx),
             Tab::Devices => self.devices_tab(query, faces, cx),
-            Tab::Tasks => self.tasks_tab(query, faces, window, cx),
+            Tab::Tasks => self.tasks_tab(query, faces, cx),
             Tab::Workflows => self.workflows_settings_tab(query, faces, cx),
             Tab::Usage => div()
                 .id(self.page_id("settings-usage"))
@@ -435,7 +434,7 @@ impl Desk {
             Tab::Simulators => self.simulators_tab(query, faces, cx),
             Tab::Secrets => self.secrets_tab(query, faces, cx),
             Tab::Appearance => self.appearance_tab(query, faces, cx),
-            Tab::Keybindings => self.keybindings_tab(query, faces, window, cx),
+            Tab::Keybindings => self.keybindings_tab(query, faces, cx),
             Tab::Voice => self.voice_tab(query, faces, cx),
         }
     }

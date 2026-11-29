@@ -68,13 +68,18 @@ fn check_status(c: &crate::github::Check) -> ChecksStatus {
 impl Desk {
     /// The column beside its summary or guide.
     pub(super) fn pr_aside(&self, faces: &Faces, d: &Detail, cx: &mut Context<Self>) -> Div {
+        let readonly = self
+            .forge
+            .folder
+            .as_ref()
+            .is_some_and(|p| self.is_read_only_host(p.host));
         div()
             .w(px(320.))
             .flex_none()
             .flex()
             .flex_col()
             .gap(px(16.))
-            .children((d.item.state == "open").then(|| self.pr_merge(d, cx)))
+            .children((d.item.state == "open" && !readonly).then(|| self.pr_merge(d, cx)))
             .children((!d.checks.is_empty()).then(|| self.pr_checks(faces, d, cx)))
             .child(self.pr_about(d, cx))
             .children(self.pr_stack(d, cx))
@@ -249,6 +254,7 @@ impl Desk {
             });
         let failed_name = d.checks.iter().find(|c| c.failed()).map(|c| c.name.clone());
         let folder = self.forge.folder.clone().unwrap_or_default();
+        let readonly = self.is_read_only_host(folder.host);
         let (n, title, branch) = (d.item.number, d.item.title.clone(), d.item.branch.clone());
         let fix_label = match &failed_name {
             Some(name) => crate::tr_with("Fix %{check} in a thread", &[("check", name)]),
@@ -267,7 +273,7 @@ impl Desk {
         let failed_for_click = failed_name;
         card(crate::tr("Checks"), Some(counts.join(" · ").into()))
             .child(list)
-            .when(failed > 0, |el| {
+            .when(failed > 0 && !readonly, |el| {
                 el.child(
                     div().flex().flex_wrap().gap(px(8.)).pt(px(4.)).child(
                         Button::new("pr-fix-checks", fix_label)

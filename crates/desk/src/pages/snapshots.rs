@@ -132,6 +132,7 @@ impl Desk {
         keys_row = keys_row.control(
             div()
                 .relative()
+                .key_context("KeyRecorder")
                 .when(keys_locked, |d| d.opacity(0.5))
                 .child(key_recorder)
                 .when(keys_locked, |d| {

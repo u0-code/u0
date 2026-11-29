@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use gpui::{AnyElement, Context, SharedString, Window, prelude::*, rems};
+use gpui::{AnyElement, Context, SharedString, prelude::*, rems};
 use u0ui::{
     components::{Button, ButtonSize, ButtonVariant, alert_dialog::AlertDialog},
     u0::primitives::Stepper,
@@ -24,7 +24,6 @@ impl Desk {
         &self,
         query: &str,
         faces: &Faces,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let defaults = Settings::default();
@@ -146,7 +145,7 @@ impl Desk {
             groups.push(
                 SGroup::new(
                     crate::tr("Preview's data"),
-                    vec![self.website_data(window, cx)],
+                    vec![self.website_data(cx)],
                 )
                 .description(crate::tr(
                     "Cookies, storage and cache the pages you opened kept, in a store of u0's own, apart from your browser's.",
@@ -302,12 +301,10 @@ impl Desk {
 
     /// The website data the pages kept, and Clear…, asked first.
     #[cfg(target_os = "macos")]
-    fn website_data(&self, window: &mut Window, cx: &mut Context<Self>) -> SRow {
+    fn website_data(&self, cx: &mut Context<Self>) -> SRow {
         let tx = self.tx.clone();
-        let confirm_open = window.use_keyed_state("website-data-clear-confirm", cx, |_, _| false);
-        let confirm_open_val = *confirm_open.read(cx);
-        let confirm_open_chg = confirm_open.clone();
-        let confirm_open_act = confirm_open;
+        let confirm_open_val = self.pages.confirm_clear_website_data;
+        let (confirm_open_chg, confirm_open_act) = (cx.entity(), cx.entity());
         SRow::new("website-data", crate::tr("Website data"))
             .description(crate::tr(
                 "Cookies, storage and cache, kept apart from your browser's.",
@@ -316,8 +313,8 @@ impl Desk {
                 AlertDialog::new("website-data-clear-alert")
                     .open(confirm_open_val)
                     .on_open_change(move |open, _, cx| {
-                        confirm_open_chg.update(cx, |s, cx| {
-                            *s = open;
+                        confirm_open_chg.update(cx, |d, cx| {
+                            d.pages.confirm_clear_website_data = open;
                             cx.notify();
                         });
                     })
@@ -334,8 +331,8 @@ impl Desk {
                     .cancel_text(crate::tr("Cancel"))
                     .close_label(crate::tr("Close"))
                     .on_action(move |_, cx| {
-                        confirm_open_act.update(cx, |s, cx| {
-                            *s = false;
+                        confirm_open_act.update(cx, |d, cx| {
+                            d.pages.confirm_clear_website_data = false;
                             cx.notify();
                         });
                         crate::macos::clear_website_data(tx.clone());

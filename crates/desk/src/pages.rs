@@ -231,6 +231,10 @@ pub struct Pages {
     pub(super) proj_action_name: Entity<InputState>,
     pub(super) proj_action_cmd: Entity<InputState>,
     pub(super) confirm_remove_project: Option<crate::desk::Place>,
+    /// Open state of `AlertDialog` confirmations inside Settings tabs.
+    pub(super) confirm_reset_keys: bool,
+    pub(super) confirm_clear_website_data: bool,
+    pub(super) confirm_delete_task: bool,
     /// Pending draft-replace confirmation for `Desk::begin_about`.
     pub(crate) pending_about: Option<(u64, crate::desk::Place, Option<String>, crate::desk::Fill)>,
     /// Pending composer-replace confirmation for `u0://` link prompts.
@@ -519,6 +523,9 @@ impl Pages {
             proj_action_name: field("test", window, cx),
             proj_action_cmd: field("npm test", window, cx),
             confirm_remove_project: None,
+            confirm_reset_keys: false,
+            confirm_clear_website_data: false,
+            confirm_delete_task: false,
             pair_link: field("u0://pair?host=…", window, cx),
             pairing: false,
             grant: crate::access::Grant::default(),
