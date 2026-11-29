@@ -296,7 +296,14 @@ impl Desk {
         };
         let split_device =
             self.viewer.beside_device && matches!(self.surface(), Some(Surface::File(_)));
-        let main_col = frame(head).child(body);
+        #[cfg(target_os = "macos")]
+        let serve_card = (self.surface() != Some(Surface::Preview)
+            || !self.web.pages.contains_key(&s.key))
+        .then(|| self.other_thread_serve_card(faces, s.key, cx))
+        .flatten();
+        #[cfg(not(target_os = "macos"))]
+        let serve_card: Option<Div> = None;
+        let main_col = frame(head).child(body).children(serve_card);
         let container = if split_device {
             div()
                 .relative()

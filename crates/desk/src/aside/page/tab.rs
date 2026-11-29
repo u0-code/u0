@@ -7,12 +7,14 @@
 //! (`WebViewStates`); with none, the dev servers and the addresses opened
 //! lately.
 
-use gpui::{ClipboardItem, Context, Div, Entity, SharedString, canvas, div, prelude::*, px};
+use gpui::{
+    ClipboardItem, Context, Div, Entity, FontWeight, SharedString, canvas, div, prelude::*, px,
+};
 use gpui_webview::WebView;
 use u0ui::{
     components::{
-        Button, ButtonSize, ButtonVariant, Empty, EmptyContent, EmptyDescription, EmptyHeader,
-        EmptyMedia, EmptyTitle, MenuItem,
+        AlertDialog, Button, ButtonSize, ButtonVariant, Empty, EmptyContent, EmptyDescription,
+        EmptyHeader, EmptyMedia, EmptyTitle, MenuItem,
     },
     icons::{CarbonIcon, Icon},
     t3::workspace::{ForwardedPortNote, PreviewChrome, PreviewChromeTexts, PreviewStrip},
@@ -24,8 +26,9 @@ use super::{Page, VIEWPORTS, fit, one_server, openable};
 use crate::aside::rules;
 use crate::{
     desk::{Desk, runs::To},
+    fonts::Faces,
     hub::{Host, Up},
-    theme,
+    theme, ui,
 };
 
 impl Desk {
@@ -39,8 +42,35 @@ impl Desk {
     /// The Preview tab on macOS: the address bar, and under it the page
     /// with the strip naming its server, or the servers to open.
     pub(in crate::aside) fn page_tab(&self, tab: Div, key: u64, cx: &mut Context<Self>) -> Div {
+        let (d_clear_open, d_clear_act) = (cx.entity(), cx.entity());
+        let tx = self.tx.clone();
+        let clear_alert = AlertDialog::new("page-clear-data-alert")
+            .open(self.web.confirm_clear_data)
+            .on_open_change(move |open, _, cx| {
+                if !open {
+                    d_clear_open.update(cx, |d, cx| {
+                        d.web.confirm_clear_data = false;
+                        cx.notify();
+                    });
+                }
+            })
+            .title(crate::tr("Clear website data?"))
+            .description(crate::tr(
+                "Cookies, local storage, and cached files kept by Preview’s web views will be removed.",
+            ))
+            .cancel_text(crate::tr("Cancel"))
+            .action_text(crate::tr("Clear data"))
+            .on_action(move |_, cx| {
+                d_clear_act.update(cx, |d, cx| {
+                    d.web.confirm_clear_data = false;
+                    cx.notify();
+                });
+                crate::macos::clear_website_data(tx.clone());
+            });
         let page = self.web.pages.get(&key);
-        let tab = tab.child(self.address_bar(key, page, cx));
+        let tab = tab
+            .child(clear_alert)
+            .child(self.address_bar(key, page, cx));
         if self.preview_policy_disabled() {
             return tab.child(self.policy_disabled_preview(page, cx));
         }
@@ -233,7 +263,7 @@ impl Desk {
         }
 
         let (copied, opened) = (address.clone(), address);
-        let tx = self.tx.clone();
+        let d_clear = desk.clone();
         let mut items = vec![
             MenuItem::item(crate::tr("Reload"))
                 .shortcut("⌘R")
@@ -294,8 +324,11 @@ impl Desk {
                     zoom("Actual size", 0),
                 ]),
             MenuItem::divider(),
-            MenuItem::item(crate::tr("Clear this site’s data…")).on_select(move |_, _| {
-                crate::macos::clear_website_data(tx.clone());
+            MenuItem::item(crate::tr("Clear this site’s data…")).on_select(move |_, cx| {
+                d_clear.update(cx, |d, cx| {
+                    d.web.confirm_clear_data = true;
+                    cx.notify();
+                });
             }),
         ];
         if has_page {
@@ -580,10 +613,25 @@ impl Desk {
             None => match ended_term {
                 Some(t) => {
                     let t_name = t.script.clone().unwrap_or_else(|| t.title.clone());
-                    crate::tr_with(
-                        "Is the dev server running? Nothing answered on port %{port} on This Mac. Its terminal, %{name}, exited.",
-                        &[("port", &port.unwrap_or_default()), ("name", &t_name)],
-                    )
+                    match self
+                        .web
+                        .ended_at
+                        .get(&t.id)
+                        .map(|at| crate::when::clock(*at, self.settings.twelve))
+                    {
+                        Some(time) => crate::tr_with(
+                            "Is the dev server running? Nothing answered on port %{port} on This Mac. Its terminal, %{name}, exited at %{time}.",
+                            &[
+                                ("port", &port.unwrap_or_default()),
+                                ("name", &t_name),
+                                ("time", &time),
+                            ],
+                        ),
+                        None => crate::tr_with(
+                            "Is the dev server running? Nothing answered on port %{port} on This Mac. Its terminal, %{name}, exited.",
+                            &[("port", &port.unwrap_or_default()), ("name", &t_name)],
+                        ),
+                    }
                 }
                 None => crate::tr_with(
                     "Is the dev server running? Nothing answered on port %{port} on This Mac.",
@@ -611,7 +659,7 @@ impl Desk {
                         let name = script_name.clone();
                         d_run.update(cx, |d, cx| {
                             d.run_script(&name, window, cx);
-                            d.reload_page(key, false, cx);
+                            d.reload_when_ready(key);
                         });
                     }),
                 )
@@ -737,5 +785,176 @@ impl Desk {
                 None,
             ),
         }
+    }
+
+    /// Persistent `.fv-serve` floating card (`FileViewers`, "Preview · stays at
+    /// hand while you switch threads") when another session has an open live
+    /// dev-server preview and the current session does not.
+    pub(in crate::aside) fn other_thread_serve_card(
+        &self,
+        faces: &Faces,
+        cur_key: u64,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let (other_key, other_page) = self.web.pages.iter().find(|(k, p)| {
+            **k != cur_key && !self.web.dismissed_serve.contains(*k) && p.unreached.is_none()
+        })?;
+        let other_key = *other_key;
+        let other_sess = self.sessions.at(other_key)?;
+        let address = other_page.address.clone();
+        let parsed = url::Url::parse(&address).ok()?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return None;
+        }
+        let host_port = match parsed.port() {
+            Some(p) => format!("{}:{p}", parsed.host_str()?),
+            None => parsed.host_str()?.to_owned(),
+        };
+        let project = other_sess.meta.project.file_name().map_or_else(
+            || Desk::shown(&other_sess.meta.project),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let term = self.drawer.terminals.iter().find(|t| {
+            t.session == other_key
+                && t.ended.is_none()
+                && crate::desk::runs::address(&t.text()).is_some_and(|u| one_server(&u, &address))
+        });
+        let script = term.and_then(|t| {
+            let name = t.script.as_ref()?;
+            other_sess.scripts.iter().find(|s| &s.name == name)
+        });
+        let served_by = match (script, term) {
+            (Some(sc), Some(t)) => crate::tr_with(
+                "%{cmd} in terminal %{name}",
+                &[
+                    ("cmd", &sc.command),
+                    ("name", &t.script.as_deref().unwrap_or(&t.title)),
+                ],
+            )
+            .to_string(),
+            (None, Some(t)) => {
+                crate::tr_with("terminal %{name}", &[("name", &t.title)]).to_string()
+            }
+            _ => other_sess.meta.title.clone(),
+        };
+        let machine = self
+            .machine(other_sess.host)
+            .map_or_else(|| crate::tr("This Mac").to_string(), |m| m.name.clone());
+        let here_line = if other_sess.host == Host::HERE {
+            crate::tr("Its own port; nothing is forwarded")
+        } else {
+            crate::tr("Forwarded over its signed link")
+        };
+
+        let desk = cx.entity();
+        let (d_close, d_show, d_browse) = (desk.clone(), desk.clone(), desk);
+        let (show_addr, browse_addr) = (address.clone(), address);
+
+        Some(
+            div()
+                .flex_none()
+                .p(px(12.))
+                .border_t_1()
+                .border_color(theme::role(ColorRole::BorderSubtle01))
+                .bg(theme::role(ColorRole::Layer01))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .bg(theme::role(ColorRole::Layer02))
+                        .border_1()
+                        .border_color(theme::role(ColorRole::BorderSubtle01))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .min_h(px(36.))
+                                .pl(px(12.))
+                                .pr(px(4.))
+                                .border_b_1()
+                                .border_color(theme::role(ColorRole::BorderSubtle01))
+                                .child(
+                                    Icon::carbon(CarbonIcon::Earth)
+                                        .size_length(px(16.))
+                                        .color(theme::role(ColorRole::IconSecondary)),
+                                )
+                                .child(
+                                    ui::mono(faces, host_port)
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .type_style(TypeStyle::Code01)
+                                        .text_color(theme::role(ColorRole::TextPrimary)),
+                                )
+                                .child(
+                                    ui::one_line(
+                                        ui::text(faces, project)
+                                            .type_style(TypeStyle::Label01)
+                                            .text_color(theme::role(ColorRole::TextSecondary)),
+                                    )
+                                    .flex_1()
+                                    .min_w(px(0.)),
+                                )
+                                .child(
+                                    Button::new("fv-serve-close", crate::tr("Close"))
+                                        .variant(ButtonVariant::Ghost)
+                                        .size(ButtonSize::Sm)
+                                        .icon(CarbonIcon::Close)
+                                        .icon_only(true)
+                                        .on_click(move |_, _, cx| {
+                                            d_close.update(cx, |d, cx| {
+                                                d.web.dismissed_serve.insert(other_key);
+                                                cx.notify();
+                                            });
+                                        }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.))
+                                .px(px(12.))
+                                .py(px(8.))
+                                .child(Self::wv_fact(&crate::tr("Served by"), &served_by))
+                                .child(Self::wv_fact(&crate::tr("On"), &machine))
+                                .child(Self::wv_fact(&crate::tr("Here"), &here_line)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(8.))
+                                .px(px(12.))
+                                .pb(px(10.))
+                                .child(
+                                    Button::new("fv-serve-show", crate::tr("Show in Preview"))
+                                        .variant(ButtonVariant::Primary)
+                                        .size(ButtonSize::Sm)
+                                        .on_click(move |_, _, cx| {
+                                            let u = show_addr.clone();
+                                            d_show.update(cx, |d, cx| {
+                                                d.show_page(cur_key, &u, false, cx);
+                                            });
+                                        }),
+                                )
+                                .child(
+                                    Button::new(
+                                        "fv-serve-browser",
+                                        crate::tr("Open in your browser"),
+                                    )
+                                    .variant(ButtonVariant::Ghost)
+                                    .size(ButtonSize::Sm)
+                                    .icon(CarbonIcon::Launch)
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            let u = browse_addr.clone();
+                                            d_browse.update(cx, |d, cx| d.browse(&u, cx));
+                                        },
+                                    ),
+                                ),
+                        ),
+                ),
+        )
     }
 }

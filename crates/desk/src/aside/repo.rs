@@ -6,7 +6,6 @@
 
 use std::{collections::BTreeSet, rc::Rc, time::SystemTime};
 
-use gpui::component::popover::Popover;
 use gpui::{AnyElement, Context, Div, FontWeight, SharedString, div, prelude::*, px};
 use u0ui::{
     components::{
@@ -18,11 +17,8 @@ use u0ui::{
     t3::review::{Check, ChecksList, ChecksStatus, ReviewDecision, ReviewDecisionBadge},
     theme::LayerLevel,
     tokens::{ColorRole, TypeStyle},
-    typography::TypeStyled as _,
-    u0::{
-        foundations::truncate::{Truncate, TruncateMode},
-        panels::{ChangedFile, CommitComposer, CommitComposerTexts},
-    },
+    typography::{Phrase, TypeStyled as _},
+    u0::panels::{ChangedFile, CommitComposer, CommitComposerTexts},
 };
 
 use super::diff::{file_status_of, files_of};
@@ -39,8 +35,8 @@ impl Desk {
     /// `.rp-bar` (`RightColumnStates`) with a repository picker on the left
     /// for multi-repo threads, `.rp-scope` (`Main`) without one: the inline
     /// Carbon `Select` (`Changes`), then `Split view` (`ReviewCommit`).
-    pub(super) fn diff_bar(&self, faces: &Faces, s: &Session, cx: &mut Context<Self>) -> Div {
-        let chip = (!s.git.repos.is_empty()).then(|| self.repo_chip(faces, s, cx));
+    pub(super) fn diff_bar(&self, _faces: &Faces, s: &Session, cx: &mut Context<Self>) -> Div {
+        let chip = (!s.git.repos.is_empty()).then(|| self.repo_chip(s, cx));
         let mut bar = div()
             .flex()
             .flex_none()
@@ -158,37 +154,14 @@ impl Desk {
     }
 
     /// Multi-repository picker (`RightColumnStates` Column 1): a ghost `sm`
-    /// button (32px, its chevron 16) opening the `Layer02` popover listing
-    /// each repository's branch and changes.
-    pub(super) fn repo_chip(&self, faces: &Faces, s: &Session, cx: &mut Context<Self>) -> Popover {
+    /// dropdown menu listing each repository's branch and changes.
+    pub(super) fn repo_chip(&self, s: &Session, cx: &mut Context<Self>) -> DropdownMenu {
         let shown = s
             .git
             .repo
             .as_deref()
             .and_then(|r| r.file_name().map(|n| n.to_string_lossy().into_owned()))
             .unwrap_or_else(|| crate::tr("Repository").into());
-        let chip = Button::new("repository", shown)
-            .variant(ButtonVariant::Ghost)
-            .size(ButtonSize::Sm)
-            .icon(CarbonIcon::ChevronDown);
-        let (faces, key) = (faces.clone(), s.key);
-        self.popover(
-            Popup::Repository,
-            chip,
-            move |d, _, cx| d.repo_popover(&faces, key, cx),
-            cx,
-        )
-        .p(px(0.))
-        .rounded(px(0.))
-        .anchor(gpui::Anchor::TopLeft)
-    }
-
-    /// `.rp-menu`: the `Layer02` popover, the column's width less its 12px
-    /// sides, with its header and `.rp-opt` rows.
-    fn repo_popover(&self, faces: &Faces, key: u64, cx: &mut Context<Self>) -> Div {
-        let Some(s) = self.sessions.at(key) else {
-            return div();
-        };
         let project = s.meta.project.file_name().map_or_else(
             || Desk::shown(&s.meta.project),
             |n| n.to_string_lossy().into_owned(),
@@ -198,27 +171,15 @@ impl Desk {
             "%{project} \u{00b7} %{n} repositories \u{00b7} each turn checkpointed in all %{n}",
             &[("project", &project), ("n", &total)],
         );
-        let pop_w = (self.right_width() - 24.).max(252.);
-        let mut list = div()
-            .w(px(pop_w))
-            .flex()
-            .flex_col()
-            .bg(theme::role(ColorRole::Layer02))
-            .child(
-                div()
-                    .px(px(12.))
-                    .py(px(8.))
-                    .border_b_1()
-                    .border_color(theme::role(ColorRole::BorderSubtle01))
-                    .child(
-                        ui::text(faces, header)
-                            .type_style(TypeStyle::Label01)
-                            .text_color(theme::role(ColorRole::TextSecondary)),
-                    ),
-            );
-        for (i, r) in s.git.repos.iter().enumerate() {
-            let selected = s.git.repo.as_ref() == Some(r);
-            let chosen = r.clone();
+        let selected_ix = s
+            .git
+            .repo
+            .as_ref()
+            .and_then(|cur| s.git.repos.iter().position(|r| r == cur));
+        let mut names = Vec::with_capacity(total);
+        let mut details = Vec::with_capacity(total);
+        let mut paths = Vec::with_capacity(total);
+        for r in &s.git.repos {
             let leaf = r.file_name().map_or_else(
                 || r.display().to_string(),
                 |n| n.to_string_lossy().into_owned(),
@@ -254,96 +215,59 @@ impl Desk {
                     } else {
                         crate::tr_with("%{n} files", &[("n", &sum.files)]).to_string()
                     };
-                    SharedString::from(format!(
-                        "+{} \u{2212}{} \u{00b7} {files_word}",
-                        sum.added, sum.gone
-                    ))
+                    format!("+{} \u{2212}{} \u{00b7} {files_word}", sum.added, sum.gone)
                 }
-                Some(sum) if sum.behind > 0 => crate::tr_with("%{n} behind", &[("n", &sum.behind)]),
-                _ => crate::tr("No changes"),
+                Some(sum) if sum.behind > 0 => {
+                    crate::tr_with("%{n} behind", &[("n", &sum.behind)]).to_string()
+                }
+                _ => crate::tr("No changes").to_string(),
             };
-            list = list.child(
-                div()
-                    .id(SharedString::from(format!("repo-opt-{i}")))
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .min_h(px(48.))
-                    .px(px(12.))
-                    .py(px(6.))
-                    .cursor_pointer()
-                    .when(selected, |d| d.bg(theme::role(ColorRole::LayerSelected02)))
-                    .hover(|st| st.bg(theme::role(ColorRole::LayerHover02)))
-                    .when(selected, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .top_0()
-                                .bottom_0()
-                                .w(px(3.))
-                                .bg(theme::role(ColorRole::BorderInteractive)),
-                        )
-                    })
-                    .child(
-                        Icon::carbon(CarbonIcon::Folder)
-                            .size_length(px(16.))
-                            .color(theme::role(ColorRole::IconSecondary)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .gap(px(2.))
-                            .child(ui::one_line(
-                                ui::text(faces, leaf)
-                                    .type_style(TypeStyle::Body01)
-                                    .text_color(theme::role(ColorRole::TextPrimary)),
-                            ))
-                            .child(
-                                // A path and a branch keep both ends (`LongAndMany`).
-                                div()
-                                    .min_w(px(0.))
-                                    .font_family(faces.mono.clone())
-                                    .type_style(TypeStyle::Code01)
-                                    .text_color(theme::role(ColorRole::TextSecondary))
-                                    .child(
-                                        Truncate::new(
-                                            SharedString::from(format!("repo-sub-{i}")),
-                                            sub,
-                                        )
-                                        .mode(TruncateMode::Middle),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        ui::text(faces, state_text)
-                            .flex_none()
-                            .max_w(px(88.))
-                            .text_right()
-                            .type_style(TypeStyle::Label01)
-                            .text_color(theme::role(ColorRole::TextSecondary)),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
+            let detail_line = format!("{sub} \u{00b7} {state_text}");
+            names.push(SharedString::from(leaf));
+            details.push(Phrase::marking(&detail_line, &sub));
+            paths.push(r.clone());
+        }
+
+        let key = s.key;
+        let (d_open, d_pick) = (cx.entity(), cx.entity());
+        let group = MenuItem::radio_group(header, names)
+            .option_details(details)
+            .selected_item(selected_ix)
+            .on_select_item(move |ix, _, cx| {
+                if let Some(chosen) = paths.get(ix).cloned() {
+                    d_pick.update(cx, |this, cx| {
                         this.popup = Popup::Closed;
                         if let Some(s) = this.sessions.at_mut(key) {
                             s.git = crate::git::View {
                                 repos: std::mem::take(&mut s.git.repos),
                                 summaries: std::mem::take(&mut s.git.summaries),
-                                repo: Some(chosen.clone()),
+                                repo: Some(chosen),
                                 ..crate::git::View::default()
                             };
                         }
                         this.refresh_diffs(key);
                         this.refresh_git(key);
                         cx.notify();
-                    })),
-            );
-        }
-        list
+                    });
+                }
+            });
+
+        DropdownMenu::new("repository")
+            .label(shown)
+            .kind(DropdownMenuKind::Ghost)
+            .size(DropdownMenuSize::Sm)
+            .open(self.popup == Popup::Repository)
+            .on_open_change(move |open, _, cx| {
+                d_open.update(cx, |this, cx| {
+                    if open {
+                        this.popup = Popup::Repository;
+                    } else if this.popup == Popup::Repository {
+                        this.popup = Popup::Closed;
+                    }
+                    cx.notify();
+                });
+            })
+            .item(group)
     }
 
     /// What the branch is compared with: the main branch, or one chosen.

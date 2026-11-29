@@ -23,8 +23,7 @@ use std::{
 
 use agent_client_protocol::v1::schema::{ToolCallContent, ToolKind};
 use gpui::component::{
-    Sizable as _,
-    input::{Editor, EditorState, Input, InputEvent, InputState},
+    input::{Editor, EditorState, InputEvent, InputState},
     scroll::ScrollableElement as _,
 };
 use gpui::{
@@ -119,6 +118,8 @@ pub struct OpenFile {
     pub shown: Shown,
     pub editor: Entity<EditorState>,
     pub lines: Option<(usize, usize)>,
+    pub drawn: bool,
+    pub html_source: bool,
     pub raw_table: bool,
     pub pdf_page: usize,
 }
@@ -243,6 +244,70 @@ fn agent_authored_html(s: &Session, full: &Path, rel_display: &str) -> bool {
         }
         false
     })
+}
+
+/// Clamp a byte offset into `text` down to a valid UTF-8 character boundary.
+fn clamp_char_boundary(text: &str, mut at: usize) -> usize {
+    at = at.min(text.len());
+    while at > 0 && !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
+/// 1-based inclusive `(from, to)` line span for a byte selection `range` in `text`.
+fn selected_line_span(text: &str, range: std::ops::Range<usize>) -> (usize, usize) {
+    let start = clamp_char_boundary(text, range.start);
+    let raw_end = clamp_char_boundary(text, range.end).max(start);
+    let end = if raw_end > start && text[..raw_end].ends_with('\n') {
+        clamp_char_boundary(text, raw_end - 1).max(start)
+    } else {
+        raw_end
+    };
+    let from = (text[..start].matches('\n').count() + 1).max(1);
+    let to = (text[..end].matches('\n').count() + 1).max(from);
+    (from, to)
+}
+
+/// Safe 1-based line slice `(from, to, lines)` from `text`.
+fn quoted_line_slice(text: &str, from: usize, to: usize) -> (usize, usize, Vec<&str>) {
+    let safe_from = from.max(1);
+    let safe_to = to.max(safe_from);
+    let lines = text
+        .lines()
+        .skip(safe_from - 1)
+        .take(safe_to - safe_from + 1)
+        .collect();
+    (safe_from, safe_to, lines)
+}
+
+/// Updated `Shown` model after saving `text` to `path`, preserving `Shown::Table` for CSV/TSV.
+fn updated_shown_after_save(prev: Option<&Shown>, path: &Path, text: String) -> Shown {
+    if let Some(Shown::Table {
+        headers: prev_h, ..
+    }) = prev
+    {
+        let is_tsv = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("tsv"));
+        let sep = if is_tsv { '\t' } else { ',' };
+        let (headers, rows, total_rows) = crate::repo::parse_delimited(&text, sep)
+            .unwrap_or_else(|| (prev_h.clone(), Vec::new(), 0));
+        return Shown::Table {
+            headers,
+            rows,
+            total_rows,
+            raw: text,
+        };
+    }
+    let total_bytes = text.len() as u64;
+    Shown::Text {
+        original: text,
+        total_bytes,
+        truncated: false,
+        minified: false,
+    }
 }
 
 /// Format a byte count cleanly (`4 KB`, `2.1 MB`).
@@ -371,7 +436,7 @@ fn build_zip_rows(entries: &[ZipEntry]) -> Vec<TreeTableRow> {
 }
 
 /// `.fv-bar`: 36px `Layer01` viewer header bar (`padding: 0 4px 0 12px`, `border-b-1`).
-fn fv_bar(faces: &Faces, icon: CarbonIcon, name: impl Into<SharedString>) -> Div {
+fn fv_bar(faces: &Faces, icon: impl Into<Icon>, name: impl Into<SharedString>) -> Div {
     div()
         .flex()
         .flex_none()
@@ -384,7 +449,7 @@ fn fv_bar(faces: &Faces, icon: CarbonIcon, name: impl Into<SharedString>) -> Div
         .border_b_1()
         .border_color(theme::role(ColorRole::BorderSubtle01))
         .child(
-            Icon::carbon(icon)
+            icon.into()
                 .size_length(px(16.))
                 .color(theme::role(ColorRole::IconSecondary)),
         )
@@ -491,6 +556,8 @@ impl Desk {
                         shown,
                         editor: self.viewer.editor.clone(),
                         lines: self.viewer.lines.take(),
+                        drawn: self.viewer.drawn,
+                        html_source: self.viewer.html_source,
                         raw_table: self.viewer.raw_table,
                         pdf_page: self.viewer.pdf_page,
                     },
@@ -507,10 +574,14 @@ impl Desk {
             self.viewer.shown = Some(open.shown);
             self.viewer.editor = open.editor;
             self.viewer.lines = open.lines;
+            self.viewer.drawn = open.drawn;
+            self.viewer.html_source = open.html_source;
             self.viewer.raw_table = open.raw_table;
             self.viewer.pdf_page = open.pdf_page;
         } else {
             self.viewer.lines = None;
+            self.viewer.drawn = true;
+            self.viewer.html_source = false;
             self.viewer.raw_table = false;
             self.viewer.pdf_page = 0;
             self.viewer.shown = None;
@@ -691,13 +762,7 @@ impl Desk {
         }
         let editor = self.viewer.editor.read(cx);
         let (text, range) = (editor.value(), editor.selected_range());
-        let line = |at: usize| text[..at.min(text.len())].matches('\n').count() + 1;
-        let end = if range.end > range.start && text[..range.end].ends_with('\n') {
-            range.end - 1
-        } else {
-            range.end
-        };
-        self.viewer.lines = Some((line(range.start), line(end)));
+        self.viewer.lines = Some(selected_line_span(&text, range));
         self.viewer.note.update(cx, |i, cx| {
             i.set_value("", window, cx);
             window.focus(&gpui::Focusable::focus_handle(&*i, cx), cx);
@@ -716,7 +781,7 @@ impl Desk {
             .and_then(|s| path.strip_prefix(&s.meta.folder).ok())
             .map_or_else(|| path.clone(), Path::to_path_buf);
         let value = self.viewer.editor.read(cx).value().to_string();
-        let quoted: Vec<&str> = value.lines().skip(from - 1).take(to + 1 - from).collect();
+        let (from, to, quoted) = quoted_line_slice(&value, from, to);
         let place = if from == to {
             format!("{}:{from}", path.display())
         } else {
@@ -909,14 +974,13 @@ impl Desk {
                             let p = saved_p.clone();
                             d_save.update(cx, |this, cx| {
                                 let text = this.viewer.editor.read(cx).value().to_string();
-                                let total_bytes = text.len() as u64;
-                                this.write(p, text.clone());
-                                this.viewer.shown = Some(Shown::Text {
-                                    original: text,
-                                    total_bytes,
-                                    truncated: false,
-                                    minified: false,
-                                });
+                                let next = updated_shown_after_save(
+                                    this.viewer.shown.as_ref(),
+                                    &p,
+                                    text.clone(),
+                                );
+                                this.write(p, text);
+                                this.viewer.shown = Some(next);
                                 cx.notify();
                             });
                         }),
@@ -1086,10 +1150,15 @@ impl Desk {
                     .value([mode])
                     .item(ToggleGroupItem::new("preview").child(crate::tr("Rendered")))
                     .item(ToggleGroupItem::new("source").child(crate::tr("Source")))
-                    .on_value_change(move |vals, _, cx| {
+                    .on_value_change(move |vals, window, cx| {
                         let preview = vals.first().is_some_and(|v| v.as_ref() == "preview");
                         d_md.update(cx, |this, cx| {
                             this.viewer.drawn = preview;
+                            if !preview {
+                                let focus =
+                                    gpui::Focusable::focus_handle(this.viewer.editor.read(cx), cx);
+                                window.focus(&focus, cx);
+                            }
                             cx.notify();
                         });
                     });
@@ -1194,10 +1263,17 @@ impl Desk {
                         .value([mode])
                         .item(ToggleGroupItem::new("page").child(crate::tr("Page")))
                         .item(ToggleGroupItem::new("source").child(crate::tr("Source")))
-                        .on_value_change(move |vals, _, cx| {
+                        .on_value_change(move |vals, window, cx| {
                             let src = vals.first().is_some_and(|v| v.as_ref() == "source");
                             d_html.update(cx, |this, cx| {
                                 this.viewer.html_source = src;
+                                if src {
+                                    let focus = gpui::Focusable::focus_handle(
+                                        this.viewer.editor.read(cx),
+                                        cx,
+                                    );
+                                    window.focus(&focus, cx);
+                                }
                                 cx.notify();
                             });
                         });
@@ -1403,7 +1479,7 @@ impl Desk {
                     "%{rows} rows · %{cols} columns",
                     &[("rows", total_rows), ("cols", &headers.len())],
                 );
-                let bar = fv_bar(faces, CarbonIcon::Grid, file_name.clone())
+                let bar = fv_bar(faces, Icon::named("table"), file_name.clone())
                     .child(
                         ui::text(faces, dim)
                             .type_style(TypeStyle::Label01)
@@ -1422,9 +1498,16 @@ impl Desk {
                         )
                         .variant(ButtonVariant::Ghost)
                         .size(ButtonSize::Sm)
-                        .on_click(move |_, _, cx| {
+                        .on_click(move |_, window, cx| {
                             d_tbl.update(cx, |this, cx| {
                                 this.viewer.raw_table = !this.viewer.raw_table;
+                                if this.viewer.raw_table {
+                                    let focus = gpui::Focusable::focus_handle(
+                                        this.viewer.editor.read(cx),
+                                        cx,
+                                    );
+                                    window.focus(&focus, cx);
+                                }
                                 cx.notify();
                             });
                         }),
@@ -1612,20 +1695,31 @@ impl Desk {
                 let viewer = ImageViewer::new("file-image-viewer", file_name.clone())
                     .src(full)
                     .dimensions(*width, *height)
+                    .fill(true)
                     .texts(texts);
                 div()
                     .id("file-image")
+                    .flex()
+                    .flex_col()
                     .flex_1()
                     .min_h(px(0.))
                     .p(px(12.))
-                    .child(fv_frame().child(viewer))
-                    .overflow_y_scrollbar()
+                    .child(fv_frame().flex_1().min_h(px(0.)).child(viewer))
                     .into_any_element()
             }
 
             Some(Shown::Media { audio, bytes }) => {
                 let is_audio = *audio;
                 let picked = full.clone();
+                let media_meta = if ext.is_empty() {
+                    format_bytes(*bytes)
+                } else {
+                    format!(
+                        "{} \u{00b7} {}",
+                        ext.to_ascii_uppercase(),
+                        format_bytes(*bytes)
+                    )
+                };
                 let card = fv_frame()
                     .child(
                         div()
@@ -1640,10 +1734,10 @@ impl Desk {
                             .border_b_1()
                             .border_color(theme::role(ColorRole::BorderSubtle01))
                             .child(
-                                Icon::carbon(if is_audio {
-                                    CarbonIcon::Volume
+                                (if is_audio {
+                                    Icon::named("music_note")
                                 } else {
-                                    CarbonIcon::Video
+                                    Icon::carbon(CarbonIcon::Video)
                                 })
                                 .size_length(px(16.))
                                 .color(theme::role(ColorRole::IconSecondary)),
@@ -1654,7 +1748,7 @@ impl Desk {
                                     .text_color(theme::role(ColorRole::TextPrimary)),
                             )
                             .child(
-                                ui::mono(faces, format_bytes(*bytes))
+                                ui::mono(faces, media_meta)
                                     .type_style(TypeStyle::Code01)
                                     .text_color(theme::role(ColorRole::TextSecondary)),
                             )
@@ -1691,6 +1785,8 @@ impl Desk {
             Some(Shown::Pages(pages, of)) => {
                 let d_pdf = desk.clone();
                 let pages_arc = pages.clone();
+                let thumbs_arc = pages.clone();
+                let (picked_bar, picked_page) = (full.clone(), full.clone());
                 let total = (*of).max(1) as u32;
                 let cur_page = ((self.viewer.pdf_page + 1) as u32).clamp(1, total);
                 let texts = PdfViewerTexts {
@@ -1701,8 +1797,10 @@ impl Desk {
                     page: Rc::new(|n| crate::tr_with("Page %{n}", &[("n", &n)])),
                 };
                 let faces_pdf = faces.clone();
-                let viewer = PdfViewer::new("file-pdf-viewer", file_name.clone(), total)
+                let mut viewer = PdfViewer::new("file-pdf-viewer", file_name.clone(), total)
                     .page(cur_page)
+                    .fill(true)
+                    .bare_sheet(true)
                     .texts(texts)
                     .on_page_change(move |n, _, cx| {
                         d_pdf.update(cx, |this, cx| {
@@ -1710,25 +1808,82 @@ impl Desk {
                             cx.notify();
                         });
                     })
+                    .render_thumb(move |n, _, _| {
+                        if let Some(page_img) = thumbs_arc.get((n.saturating_sub(1)) as usize) {
+                            img(page_img.clone()).size_full().into_any_element()
+                        } else {
+                            div()
+                                .flex()
+                                .size_full()
+                                .items_center()
+                                .justify_center()
+                                .bg(theme::role(ColorRole::Layer02))
+                                .type_style(TypeStyle::Label01)
+                                .text_color(theme::role(ColorRole::TextSecondary))
+                                .child(format!("{n}"))
+                                .into_any_element()
+                        }
+                    })
                     .render_page(move |n, _, _| {
                         if let Some(page_img) = pages_arc.get((n.saturating_sub(1)) as usize) {
                             img(page_img.clone()).size_full().into_any_element()
                         } else {
-                            ui::text(
-                                &faces_pdf,
-                                crate::tr("Open in default app to read remaining pages."),
-                            )
-                            .type_style(TypeStyle::Label01)
-                            .into_any_element()
+                            let picked = picked_page.clone();
+                            div()
+                                .flex()
+                                .flex_col()
+                                .size_full()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(12.))
+                                .p(px(16.))
+                                .text_center()
+                                .child(
+                                    ui::text(
+                                        &faces_pdf,
+                                        crate::tr("Open in default app to read remaining pages."),
+                                    )
+                                    .type_style(TypeStyle::Label01)
+                                    .text_color(theme::role(ColorRole::TextSecondary)),
+                                )
+                                .when(here, |d| {
+                                    d.child(
+                                        Button::new(
+                                            SharedString::from(format!("pdf-open-app-{n}")),
+                                            crate::tr("Open in default app"),
+                                        )
+                                        .variant(ButtonVariant::Secondary)
+                                        .size(ButtonSize::Sm)
+                                        .icon(CarbonIcon::Launch)
+                                        .on_click(
+                                            move |_, _, cx| {
+                                                crate::aside::rules::yours(&picked, cx);
+                                            },
+                                        ),
+                                    )
+                                })
+                                .into_any_element()
                         }
                     });
+                if here {
+                    viewer = viewer.trailing(
+                        Button::new("pdf-open-default", crate::tr("Open in default app"))
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Sm)
+                            .icon(CarbonIcon::Launch)
+                            .on_click(move |_, _, cx| {
+                                crate::aside::rules::yours(&picked_bar, cx);
+                            }),
+                    );
+                }
                 div()
                     .id("file-pdf-wrap")
+                    .flex()
+                    .flex_col()
                     .flex_1()
                     .min_h(px(0.))
                     .p(px(12.))
-                    .child(fv_frame().child(viewer))
-                    .overflow_y_scrollbar()
+                    .child(fv_frame().flex_1().min_h(px(0.)).child(viewer))
                     .into_any_element()
             }
 
@@ -1880,7 +2035,13 @@ impl Desk {
                             crate::tr_with("Lines %{from}–%{to}", &[("from", &from), ("to", &to)])
                         },
                     ))
-                    .child(div().flex_1().child(Input::new(&self.viewer.note).small()))
+                    .child(
+                        div().flex_1().child(
+                            u0ui::components::Input::new("file-line-note", &self.viewer.note)
+                                .size(FieldSize::Sm)
+                                .layer(LayerLevel::Two),
+                        ),
+                    )
             }))
             .child(body)
     }
@@ -1931,6 +2092,7 @@ impl Desk {
                 d_pick.update(cx, |this, cx| {
                     this.sims.on = Some(val.to_string());
                     this.sims.screen = None;
+                    this.sims.screen_raw = None;
                     this.watch_device();
                     cx.notify();
                 });
@@ -2170,7 +2332,6 @@ impl Desk {
                 DeviceAction::new(crate::tr("Home")).icon(CarbonIcon::Home),
                 DeviceAction::new(crate::tr("Rotate")).icon(CarbonIcon::Rotate),
                 DeviceAction::new(crate::tr("Screenshot")).icon(CarbonIcon::Image),
-                DeviceAction::new(crate::tr("Record")).icon(CarbonIcon::Recording),
                 DeviceAction::new(crate::tr("Keyboard")).icon(CarbonIcon::Keyboard),
             ])
             .on_action(move |ix, _, cx| {
@@ -2194,17 +2355,10 @@ impl Desk {
                             },
                         );
                     }
-                    (2, Some(device)) => {
-                        this.call(host, Call::Screen { device });
-                        this.info(crate::tr("Screen captured"), None);
+                    (2, Some(_)) => {
+                        this.shoot_device(cx);
                     }
                     (3, _) => {
-                        this.info(
-                            crate::tr("Video recording is not supported in split view."),
-                            None,
-                        );
-                    }
-                    (4, _) => {
                         this.viewer.split_keyboard = !this.viewer.split_keyboard;
                         cx.notify();
                     }
@@ -2283,5 +2437,63 @@ impl Desk {
                     .child(rail),
             )
             .children(keyboard_bar)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selected_line_span_clamps_multibyte_utf8_and_bounds() {
+        let text = "αβγ\nδεζ\nηθι\n";
+        // Byte offsets landing inside multi-byte Greek codepoints never panic.
+        assert_eq!(selected_line_span(text, 1..5), (1, 1));
+        assert_eq!(selected_line_span(text, 1..10), (1, 2));
+        // Selection ending right after a newline excludes the empty next-line start.
+        let second_line_end = text.find("ηθι").unwrap();
+        assert_eq!(selected_line_span(text, 0..second_line_end), (1, 2));
+        // Out-of-bounds or inverted ranges clamp cleanly to `>= 1` and `to >= from`.
+        assert_eq!(selected_line_span("", 0..99), (1, 1));
+        assert_eq!(
+            quoted_line_slice("one\ntwo\nthree", 0, 0),
+            (1, 1, vec!["one"])
+        );
+        assert_eq!(
+            quoted_line_slice("one\ntwo\nthree", 3, 1),
+            (3, 3, vec!["three"])
+        );
+    }
+
+    #[test]
+    fn saving_a_csv_table_preserves_table_view_and_reparses_rows() {
+        assert!(u0ui::icons::Symbol::named("table").is_some());
+        assert!(u0ui::icons::Symbol::named("music_note").is_some());
+        let prev = Shown::Table {
+            headers: vec!["name".into(), "color".into()],
+            rows: vec![vec!["primary".into(), "#0f62fe".into()]],
+            total_rows: 1,
+            raw: "name,color\nprimary,#0f62fe\n".into(),
+        };
+        let next = updated_shown_after_save(
+            Some(&prev),
+            Path::new("tokens.csv"),
+            "name,color\nprimary,#0f62fe\ndanger,#da1e28\n".into(),
+        );
+        match next {
+            Shown::Table {
+                headers,
+                rows,
+                total_rows,
+                raw,
+            } => {
+                assert_eq!(headers, vec!["name", "color"]);
+                assert_eq!(total_rows, 2);
+                assert_eq!(rows.len(), 2);
+                assert_eq!(rows[1], vec!["danger", "#da1e28"]);
+                assert!(raw.contains("#da1e28"));
+            }
+            _ => panic!("expected Shown::Table to be preserved after saving CSV"),
+        }
     }
 }

@@ -8,7 +8,12 @@
 
 mod tab;
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Instant};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    time::{Duration, Instant, SystemTime},
+};
 
 use gpui::{Context, Entity, Window, prelude::*};
 use gpui_webview::WebView;
@@ -16,8 +21,9 @@ use u0ui::t3::workspace::PreviewAddress;
 
 use super::{Column, Surface, rules};
 use crate::{
-    desk::Desk,
+    desk::{Desk, runs::To},
     hub::{Msg, Sender},
+    settings::DevServerOpen,
 };
 
 /// The sizes a page can be laid out at, by name: the column's own width,
@@ -43,6 +49,14 @@ pub struct Web {
     pub viewport: usize,
     /// The addresses opened lately, the last first.
     pub lately: Vec<String>,
+    /// Whether the `"Clear this site’s data…"` `AlertDialog` is open.
+    pub confirm_clear_data: bool,
+    /// When each exited terminal was first seen ended, by terminal id.
+    pub ended_at: HashMap<u64, SystemTime>,
+    /// `(terminal_id, printed_url)` already handled for `Settings::dev_server`.
+    pub seen_servers: HashSet<(u64, String)>,
+    /// Session keys whose floating `.fv-serve` card was dismissed.
+    pub dismissed_serve: HashSet<u64>,
 }
 
 /// One session's page: where it is, and the webview once it has shown.
@@ -211,6 +225,7 @@ impl Desk {
             );
         };
         remember(&mut self.web.lately, &address);
+        self.web.dismissed_serve.remove(&key);
         match self.web.pages.get_mut(&key) {
             Some(page) => {
                 page.opened.replace(address.clone());
@@ -308,6 +323,32 @@ impl Desk {
         }
     }
 
+    /// Poll `page.address` off the UI thread after starting a dev-server script
+    /// so the page reloads automatically as soon as the server binds its port.
+    pub(crate) fn reload_when_ready(&self, key: u64) {
+        let Some(address) = self.web.pages.get(&key).map(|p| p.address.clone()) else {
+            return;
+        };
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            for _ in 0..40 {
+                if answers(&address) {
+                    let _ = tx.send(Msg::Page(
+                        key,
+                        Went::Reached {
+                            address,
+                            answered: true,
+                        },
+                    ));
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            let answered = answers(&address);
+            let _ = tx.send(Msg::Page(key, Went::Reached { address, answered }));
+        });
+    }
+
     /// Put the session `key`'s page, as `WebKit` draws it, beside what you
     /// write: a picture being read, as a window's capture is
     /// (`Desk::capture`). Only the page is taken, never what lies over
@@ -347,10 +388,56 @@ impl Desk {
         if self.web.empty_field.is_none() {
             self.web.empty_field = Some(PreviewAddress::new(window, cx));
         }
+
+        // Record terminal exit timestamps and auto-handle newly started dev servers.
+        self.web.ended_at.retain(|id, _| {
+            self.drawer
+                .terminals
+                .iter()
+                .any(|t| t.id == *id && t.ended.is_some())
+        });
+        self.web.seen_servers.retain(|(id, _)| {
+            self.drawer
+                .terminals
+                .iter()
+                .any(|t| t.id == *id && t.ended.is_none())
+        });
+        let mut newly_started = Vec::new();
+        for t in &self.drawer.terminals {
+            if t.ended.is_some() {
+                self.web
+                    .ended_at
+                    .entry(t.id)
+                    .or_insert_with(SystemTime::now);
+                continue;
+            }
+            if let Some(printed) = crate::desk::runs::address(&t.text())
+                && self.web.seen_servers.insert((t.id, printed.clone()))
+            {
+                newly_started.push((t.session, t.host, printed));
+            }
+        }
+        for (sess_key, host, printed) in newly_started {
+            let mode = self
+                .sessions
+                .at(sess_key)
+                .map_or(self.settings.dev_server, |s| {
+                    self.settings.of(&s.meta.project).dev_server
+                });
+            match mode {
+                DevServerOpen::Show => self.open_address(host, printed, To::Preview(sess_key), cx),
+                DevServerOpen::Open => self.open_address(host, printed, To::Browser, cx),
+                DevServerOpen::Ignore => {}
+            }
+        }
+
         let (columns, sessions) = (&self.columns, &self.sessions);
         self.web
             .pages
             .retain(|key, _| sessions.at(*key).is_some() && kept(columns, *key));
+        self.web
+            .dismissed_serve
+            .retain(|key| self.web.pages.contains_key(key));
         let shown = self
             .current
             .filter(|_| drawn && self.surface() == Some(Surface::Preview));
@@ -358,9 +445,6 @@ impl Desk {
         for (key, page) in &mut self.web.pages {
             if page.field.is_none() {
                 page.field = Some(PreviewAddress::new(window, cx));
-            }
-            if Some(*key) != self.current {
-                page.view = None;
             }
             let on = shown == Some(*key) && page.unreached.is_none();
             match &page.view {

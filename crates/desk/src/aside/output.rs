@@ -3,12 +3,15 @@
 //! `⌘F` searches in them (`LongAndMany`).
 
 use agent_client_protocol::v1::schema::{ToolCallContent, ToolCallId};
-use gpui::component::{Sizable as _, input::Input};
 use gpui::{
     ClipboardItem, Context, Div, FontWeight, SharedString, StyledText, TextRun, div, prelude::*,
     px, uniform_list,
 };
-use u0ui::prelude::*;
+use u0ui::{
+    components::{FieldSize, Input},
+    prelude::*,
+    theme::LayerLevel,
+};
 
 use crate::{
     desk::Desk,
@@ -207,7 +210,13 @@ impl Desk {
                 .bg(color(ColorRole::Layer01))
                 .border_b_1()
                 .border_color(theme::border())
-                .child(div().flex_1().child(Input::new(&self.find.input).xsmall()))
+                .child(
+                    div().flex_1().child(
+                        Input::new("output-find-input", &self.find.input)
+                            .size(FieldSize::Sm)
+                            .layer(LayerLevel::Two),
+                    ),
+                )
                 .when(!count.is_empty(), |d| {
                     d.child(
                         div()

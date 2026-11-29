@@ -65,6 +65,7 @@ pub struct Sims {
     pub axe_outcome: Option<Result<(), String>>,
     pub on: Option<String>,
     pub screen: Option<(String, Arc<gpui::Image>, (u32, u32))>,
+    pub screen_raw: Option<(String, gpui::ImageFormat, Vec<u8>)>,
     pub reading: bool,
     pub typed: Entity<InputState>,
     /// Where the screen was drawn last, for a click on it to be read against.
@@ -84,6 +85,7 @@ impl Sims {
             axe_outcome: None,
             on: None,
             screen: None,
+            screen_raw: None,
             reading: false,
             typed: cx.new(|cx| InputState::new(window, cx)),
             origin: Arc::default(),
@@ -167,6 +169,7 @@ impl Desk {
             self.sims.listed = None;
             self.sims.on = None;
             self.sims.screen = None;
+            self.sims.screen_raw = None;
             self.sims.reading = false;
             self.call(host, Call::Devices);
         }
@@ -202,15 +205,42 @@ impl Desk {
             };
             let size = imagesize::blob_size(&bytes).map_err(|e| e.to_string())?;
             let size = (size.width as u32, size.height as u32);
-            Ok((Arc::new(gpui::Image::from_bytes(format, bytes)), size))
+            Ok((
+                Arc::new(gpui::Image::from_bytes(format, bytes.clone())),
+                size,
+                format,
+                bytes,
+            ))
         });
         match read {
-            Ok((image, size)) => {
-                self.sims.screen = Some((id, image, size));
+            Ok((image, size, format, bytes)) => {
+                self.sims.screen = Some((id.clone(), image, size));
+                self.sims.screen_raw = Some((id, format, bytes));
                 self.watch_device();
             }
             Err(why) => tracing::warn!("a device's screen could not be read: {why}"),
         }
+    }
+
+    /// Attach the active device's latest screen capture to the thread composer.
+    pub(super) fn shoot_device(&mut self, cx: &mut Context<Self>) {
+        let Some((_, format, bytes)) = self
+            .sims
+            .screen_raw
+            .as_ref()
+            .filter(|(id, ..)| Some(id) == self.sims.on.as_ref())
+            .cloned()
+        else {
+            return;
+        };
+        self.composer.reading += 1;
+        let _ = self.tx.send(crate::hub::Msg::Attached(Some(
+            crate::desk::mention::Attached::Image {
+                mime: format.mime_type().into(),
+                bytes,
+            },
+        )));
+        cx.notify();
     }
 
     /// The `Devices` tab (`DevicesTab` board).
@@ -366,6 +396,7 @@ impl Desk {
                     d_pick.update(cx, |this, cx| {
                         this.sims.on = Some(next);
                         this.sims.screen = None;
+                        this.sims.screen_raw = None;
                         this.watch_device();
                         cx.notify();
                     });
