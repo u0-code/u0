@@ -285,7 +285,7 @@ impl Desk {
                 .size(ButtonSize::Sm)
                 .icon(CarbonIcon::Add)
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.start_from_issue(p2.clone(), n, &t2, false, window, cx);
+                    this.start_from_issue(p2.clone(), n, &t2, false, None, window, cx);
                 }))
         };
         let mut acts = div().flex().gap(px(8.)).mt(px(4.)).child(primary_btn);
@@ -296,7 +296,7 @@ impl Desk {
                     .size(ButtonSize::Sm)
                     .icon(CarbonIcon::Add)
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.start_from_issue(place.clone(), n, &title, false, window, cx);
+                        this.start_from_issue(place.clone(), n, &title, false, None, window, cx);
                     })),
             );
         }
@@ -437,11 +437,14 @@ impl Desk {
                                         this.link(key, link);
                                     } else {
                                         this.start_from_issue(
-                                            p_in, issue_num, &i_title, false, window, cx,
+                                            p_in,
+                                            issue_num,
+                                            &i_title,
+                                            false,
+                                            Some(link),
+                                            window,
+                                            cx,
                                         );
-                                        if let Some(key) = this.current {
-                                            this.link(key, link);
-                                        }
                                     }
                                     this.forge.issue_prs = None;
                                     cx.notify();

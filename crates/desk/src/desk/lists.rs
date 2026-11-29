@@ -414,35 +414,6 @@ impl Desk {
         }
     }
 
-    /// What waits to be confirmed, as gpui-kit's alert: done on OK.
-    pub(crate) fn show_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use gpui::component::WindowExt as _;
-        let Some((title, what, keys)) = self.confirming.take() else {
-            return;
-        };
-        let (label, about) = match what {
-            Undone::Unpin => ("Unpin", "It goes back among its project's threads."),
-            Undone::Archive => ("Archive", "It is hidden until you restore it."),
-            _ => (
-                "Delete",
-                "This permanently clears conversation history for this thread.",
-            ),
-        };
-        let desk = cx.entity();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let (desk, keys) = (desk.clone(), keys.clone());
-            alert
-                .title(title.clone())
-                .description(crate::tr(about))
-                .ok_text(crate::tr(label))
-                .show_cancel(true)
-                .on_ok(move |_, _, cx| {
-                    desk.update(cx, |d, cx| d.undoable(what, &keys, cx));
-                    true
-                })
-        });
-    }
-
     /// Say what was just done, with Undo, for as long as it can be taken
     /// back: one notice, said again as more joins it.
     fn say_undo(&mut self) {

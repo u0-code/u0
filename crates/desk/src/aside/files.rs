@@ -1678,24 +1678,27 @@ impl Desk {
                 bytes,
             }) => {
                 let size_str = format_bytes(*bytes);
+                let meta = if *width > 0 && *height > 0 {
+                    format!("{width} \u{00d7} {height} \u{00b7} {size_str}")
+                } else {
+                    size_str
+                };
                 let texts = ImageViewerTexts {
                     zoom_out: crate::tr("Zoom out"),
                     zoom_in: crate::tr("Zoom in"),
                     toggle_fit: crate::tr("Toggle fit / actual size"),
                     fit: crate::tr("Fit"),
+                    actual: "100%".into(),
                     background: crate::tr("Toggle background"),
-                    dimensions: Rc::new(move |w, h| {
-                        if w > 0 && h > 0 {
-                            format!("{w} \u{00d7} {h} \u{00b7} {size_str}").into()
-                        } else {
-                            size_str.clone().into()
-                        }
-                    }),
+                    ..ImageViewerTexts::default()
                 };
                 let viewer = ImageViewer::new("file-image-viewer", file_name.clone())
                     .src(full)
                     .dimensions(*width, *height)
+                    .meta(meta)
                     .fill(true)
+                    .fit_toggle(true)
+                    .bare_stage(true)
                     .texts(texts);
                 div()
                     .id("file-image")

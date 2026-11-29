@@ -1031,30 +1031,8 @@ impl Desk {
             return;
         };
         self.show(key, window, cx);
-        let desk = cx.entity();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let (desk, p, agent, fill) = (desk.clone(), p.clone(), agent.clone(), fill.clone());
-            alert
-                .title(crate::tr("Replace what you were writing?"))
-                .description(crate::tr(
-                    "This project's new thread already holds what you were writing.",
-                ))
-                .ok_text(crate::tr("Replace"))
-                .show_cancel(true)
-                .on_ok(move |_, window, cx| {
-                    desk.update(cx, |d, cx| {
-                        if d.draft_in(&p) != Some(key) || d.current != Some(key) {
-                            return;
-                        }
-                        d.clear_draft(key, window, cx);
-                        d.open_draft(&p, agent.as_deref(), window, cx);
-                        if d.current == Some(key) {
-                            fill(d, window, cx);
-                        }
-                    });
-                    true
-                })
-        });
+        self.pages.pending_about = Some((key, p, agent, fill));
+        cx.notify();
     }
 
     /// The project's draft on screen, begun where there is none: with
@@ -1792,15 +1770,13 @@ impl Desk {
         // The split's rail stands beside the right column; the whole
         // review keeps the sidebar away.
         let rail = if self.split.is_some() { 40. } else { 0. };
-        let hide_details = self.settings.thread_details == settings::ThreadDetails::Hidden
-            && self.surface() == Some(Surface::Details);
         let (left_beside, left_over, right_shown, right_beside) = columns_for(
             width,
             left,
             self.right_width() + rail,
             !self.settings.sidebar_hidden,
             self.panes,
-            thread_page && !hide_details,
+            thread_page,
         );
         let review_whole = self.panes.whole && thread_page && self.surface() == Some(Surface::Diff);
         (
@@ -1890,6 +1866,12 @@ impl Desk {
         };
         if self.popup != Popup::Closed {
             self.close_popup(window, cx);
+        } else if self.pending_push.take().is_some()
+            || self.confirming.take().is_some()
+            || self.pages.pending_about.take().is_some()
+            || self.pages.pending_link_prompt.take().is_some()
+        {
+            cx.notify();
         } else if self.palette.open {
             self.palette_back(window, cx);
         } else if self.renaming.is_some() {
@@ -1981,9 +1963,8 @@ impl Desk {
         true
     }
 
-    /// The settings open over the window at the tab `tab`, with nothing
-    /// searched for and the keys in their search; what Sessions and Usage
-    /// show is measured afresh.
+    /// Open `tab` (redirecting `Usage` and `Workflows` shortcuts to their
+    /// workspace pages; use `open_settings_tab` for the Settings modal itself).
     pub fn open_tab(
         &mut self,
         tab: crate::pages::Tab,
@@ -1998,6 +1979,18 @@ impl Desk {
             self.open_page(Page::Workflows, window, cx);
             return;
         }
+        self.open_settings_tab(tab, window, cx);
+    }
+
+    /// The settings open over the window at the tab `tab`, with nothing
+    /// searched for and the keys in their search; what Sessions and Usage
+    /// show is measured afresh.
+    pub fn open_settings_tab(
+        &mut self,
+        tab: crate::pages::Tab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.pages.tab = tab;
         self.pages.agent = None;
         self.pages.scroll_gen = self.pages.scroll_gen.wrapping_add(1);
@@ -2358,7 +2351,6 @@ impl Render for Desk {
             self.command_down = None;
         }
         self.show_notices(window, cx);
-        self.show_confirm(window, cx);
         let faces = fonts::faces(cx).clone();
         let lights = lights_room(window);
         if self.settings.needs_welcome() && self.settings_refused.is_none() {
@@ -2599,6 +2591,9 @@ impl Render for Desk {
             .children(self.telemetry_consent_overlay(window, cx))
             .children(self.follow_up_dialog_overlay(cx))
             .children(self.push_confirm_dialog_overlay(cx))
+            .children(self.confirming_dialog_overlay(cx))
+            .children(self.about_replace_dialog_overlay(cx))
+            .children(self.link_prompt_dialog_overlay(cx))
             .children(self.palette_overlay(window, cx))
             .children(self.notices_overlay(window, cx))
             .when(self.snapshot_flash, |d| {
@@ -2686,11 +2681,128 @@ impl Desk {
                         });
                     }
                 })
-                .on_action(move |_, cx| {
+                .on_action(move |window, cx| {
                     let next = action.clone();
                     desk_act.update(cx, |this, cx| {
                         this.pending_push = None;
-                        this.run_git_in(key, next, cx);
+                        this.run_git_in(key, next, Some(window), cx);
+                    });
+                })
+                .into_any_element(),
+        )
+    }
+
+    fn confirming_dialog_overlay(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        use u0ui::components::alert_dialog::AlertDialog;
+        let (title, what, keys) = self.confirming.clone()?;
+        let (label, about, danger) = match what {
+            lists::Undone::Unpin => ("Unpin", "It goes back among its project's threads.", false),
+            lists::Undone::Archive => ("Archive", "It is hidden until you restore it.", false),
+            _ => (
+                "Delete",
+                "This permanently clears conversation history for this thread.",
+                true,
+            ),
+        };
+        let (desk_open, desk_act) = (cx.entity(), cx.entity());
+        Some(
+            AlertDialog::new("confirm-thread-action-dialog")
+                .open(true)
+                .danger(danger)
+                .title(title)
+                .description(crate::tr(about))
+                .action_text(crate::tr(label))
+                .cancel_text(crate::tr("Cancel"))
+                .close_label(crate::tr("Close"))
+                .on_open_change(move |open, _, cx| {
+                    if !open {
+                        desk_open.update(cx, |this, cx| {
+                            this.confirming = None;
+                            cx.notify();
+                        });
+                    }
+                })
+                .on_action(move |_, cx| {
+                    let keys = keys.clone();
+                    desk_act.update(cx, |this, cx| {
+                        this.confirming = None;
+                        this.undoable(what, &keys, cx);
+                    });
+                })
+                .into_any_element(),
+        )
+    }
+
+    fn about_replace_dialog_overlay(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        use u0ui::components::alert_dialog::AlertDialog;
+        let (key, p, agent, fill) = self.pages.pending_about.clone()?;
+        let (desk_open, desk_act) = (cx.entity(), cx.entity());
+        Some(
+            AlertDialog::new("replace-draft-about-dialog")
+                .open(true)
+                .danger(false)
+                .title(crate::tr("Replace what you were writing?"))
+                .description(crate::tr(
+                    "This project's new thread already holds what you were writing.",
+                ))
+                .action_text(crate::tr("Replace"))
+                .cancel_text(crate::tr("Cancel"))
+                .close_label(crate::tr("Close"))
+                .on_open_change(move |open, _, cx| {
+                    if !open {
+                        desk_open.update(cx, |this, cx| {
+                            this.pages.pending_about = None;
+                            cx.notify();
+                        });
+                    }
+                })
+                .on_action(move |window, cx| {
+                    let (p, agent, fill) = (p.clone(), agent.clone(), fill.clone());
+                    desk_act.update(cx, |d, cx| {
+                        d.pages.pending_about = None;
+                        if d.draft_in(&p) != Some(key) || d.current != Some(key) {
+                            cx.notify();
+                            return;
+                        }
+                        d.clear_draft(key, window, cx);
+                        d.open_draft(&p, agent.as_deref(), window, cx);
+                        if d.current == Some(key) {
+                            fill(d, window, cx);
+                        }
+                        cx.notify();
+                    });
+                })
+                .into_any_element(),
+        )
+    }
+
+    fn link_prompt_dialog_overlay(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        use u0ui::components::alert_dialog::AlertDialog;
+        let prompt = self.pages.pending_link_prompt.clone()?;
+        let (desk_open, desk_act) = (cx.entity(), cx.entity());
+        Some(
+            AlertDialog::new("replace-link-prompt-dialog")
+                .open(true)
+                .danger(false)
+                .title(crate::tr("Replace what you were writing?"))
+                .description(crate::tr("A link brought a prompt for this thread."))
+                .action_text(crate::tr("Replace"))
+                .cancel_text(crate::tr("Cancel"))
+                .close_label(crate::tr("Close"))
+                .on_open_change(move |open, _, cx| {
+                    if !open {
+                        desk_open.update(cx, |this, cx| {
+                            this.pages.pending_link_prompt = None;
+                            cx.notify();
+                        });
+                    }
+                })
+                .on_action(move |window, cx| {
+                    let prompt = prompt.clone();
+                    desk_act.update(cx, |d, cx| {
+                        d.pages.pending_link_prompt = None;
+                        d.write_prompt(Some(prompt), window, cx);
+                        cx.notify();
                     });
                 })
                 .into_any_element(),

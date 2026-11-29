@@ -149,13 +149,13 @@ impl Desk {
             entry(
                 "A thread about it",
                 Rc::new(move |d, window, cx| {
-                    d.start_from_issue(f2.clone(), n, &t2, false, window, cx);
+                    d.start_from_issue(f2.clone(), n, &t2, false, None, window, cx);
                 }),
             );
             entry(
                 "Triage it",
                 Rc::new(move |d, window, cx| {
-                    d.start_from_issue(folder.clone(), n, &item_title, true, window, cx);
+                    d.start_from_issue(folder.clone(), n, &item_title, true, None, window, cx);
                 }),
             );
         }

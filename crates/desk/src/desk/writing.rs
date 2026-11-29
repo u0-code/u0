@@ -230,7 +230,7 @@ impl Desk {
                     title: title.trim().trim_start_matches("# ").to_owned(),
                     body: body.trim().to_owned(),
                 };
-                self.git_in(key, action, cx);
+                self.git_in(key, action, Some(window), cx);
             }
             Ask::Next { .. } => {
                 if !text.is_empty() {

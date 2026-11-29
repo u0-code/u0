@@ -231,6 +231,10 @@ pub struct Pages {
     pub(super) proj_action_name: Entity<InputState>,
     pub(super) proj_action_cmd: Entity<InputState>,
     pub(super) confirm_remove_project: Option<crate::desk::Place>,
+    /// Pending draft-replace confirmation for `Desk::begin_about`.
+    pub(crate) pending_about: Option<(u64, crate::desk::Place, Option<String>, crate::desk::Fill)>,
+    /// Pending composer-replace confirmation for `u0://` link prompts.
+    pub(crate) pending_link_prompt: Option<String>,
 }
 
 impl Pages {
@@ -564,6 +568,8 @@ impl Pages {
                 window,
                 cx,
             ),
+            pending_about: None,
+            pending_link_prompt: None,
         }
     }
 }

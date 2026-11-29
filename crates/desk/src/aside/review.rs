@@ -810,13 +810,7 @@ impl Desk {
                     .gap(px(16.))
                     .children(pending_card)
                     .when(s.git_dir().is_some(), |d| {
-                        d.child(self.commit_composer(
-                            "rc-commit-composer",
-                            s,
-                            false,
-                            warn_banner,
-                            cx,
-                        ))
+                        d.child(self.commit_composer("rc-commit-composer", s, warn_banner, cx))
                     })
                     .overflow_y_scrollbar(),
             )

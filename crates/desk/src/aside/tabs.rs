@@ -71,6 +71,24 @@ impl Column {
         self.tabs.get(self.on)
     }
 
+    /// Active tab index when `Details` is shown (`true`) or hidden from the
+    /// right panel (`false`), falling back to `Diff` or the first visible tab.
+    pub fn shown_index(&self, details_shown: bool) -> Option<usize> {
+        if let Some(s) = self.tabs.get(self.on)
+            && (details_shown || *s != Surface::Details)
+        {
+            return Some(self.on);
+        }
+        self.tabs
+            .iter()
+            .position(|s| *s == Surface::Diff)
+            .or_else(|| {
+                self.tabs
+                    .iter()
+                    .position(|s| details_shown || *s != Surface::Details)
+            })
+    }
+
     /// Show `surface`, opened after the others if it is not open yet.
     pub fn open(&mut self, surface: Surface) {
         self.on = self
@@ -120,6 +138,10 @@ const OFFERS: [(&str, CarbonIcon, char); 8] = [
 ];
 
 impl Desk {
+    fn details_in_aside(&self) -> bool {
+        self.settings.thread_details == crate::settings::ThreadDetails::RightPanel
+    }
+
     /// The tabs of the session on screen.
     pub fn column(&self) -> Option<&Column> {
         self.current.and_then(|k| self.columns.get(&k))
@@ -132,14 +154,25 @@ impl Desk {
 
     /// What the column shows now.
     pub fn surface(&self) -> Option<Surface> {
-        match self.column() {
-            Some(c) => c.shown().cloned(),
-            None => Column::default().shown().cloned(),
-        }
+        let details_shown = self.details_in_aside();
+        let fallback;
+        let c = if let Some(c) = self.column() {
+            c
+        } else {
+            fallback = Column::default();
+            &fallback
+        };
+        c.shown_index(details_shown)
+            .and_then(|i| c.tabs.get(i).cloned())
     }
 
     /// Show `surface` in the column, opening it if it is not open.
     pub fn open_surface(&mut self, surface: Surface, cx: &mut Context<Self>) {
+        let surface = if surface == Surface::Details && !self.details_in_aside() {
+            Surface::Diff
+        } else {
+            surface
+        };
         if surface == Surface::Terminal
             && self.session_terminals().is_empty()
             && let Some((key, dir)) = self.session().map(|s| (s.key, s.meta.folder.clone()))
@@ -184,10 +217,10 @@ impl Desk {
         if self.panes.right
             && let Some(s) = self.session()
             && let Some(c) = self.column()
-            && let Some(surface) = c.shown()
+            && let Some(on) = c.shown_index(self.details_in_aside())
+            && let Some(surface) = c.tabs.get(on)
             && self.tab_meta(s, surface, cx).2
         {
-            let on = c.on;
             self.close_tabs(|n| n == on, cx);
             return true;
         }
@@ -218,12 +251,17 @@ impl Desk {
     }
 
     /// Surfaces offered in the Open… menu and empty-tabs list, filtered to
-    /// what settings allow (`Devices` only where enabled).
+    /// what settings allow (`Devices` only where enabled, `Details` only when
+    /// `thread_details` is `RightPanel`).
     fn surface_offers(&self) -> impl Iterator<Item = (&'static str, CarbonIcon, char)> + '_ {
         OFFERS
             .iter()
             .copied()
-            .filter(|(_, _, letter)| *letter != 'V' || self.offered('V'))
+            .filter(|(_, _, letter)| match *letter {
+                'V' => self.offered('V'),
+                'I' => self.details_in_aside(),
+                _ => true,
+            })
     }
 
     /// Open what the letter `key` stands for in the Open… menu, while it
@@ -271,6 +309,7 @@ impl Desk {
             'P' => s.git_dir().is_some(),
             'S' => s.meta.id.is_some() && s.beside.is_none(),
             'V' => self.settings_on(s.host).use_devices,
+            'I' => self.details_in_aside(),
             _ => true,
         })
     }
@@ -279,18 +318,23 @@ impl Desk {
     /// (`Main`: no other control in the row, + and … centred in it, ghost
     /// `sm`, 4 from its end; ⇧⌘B widens the column).
     pub(super) fn strip(&self, s: &Session, cx: &mut Context<Self>) -> RightPanelTabs {
+        let details_shown = self.details_in_aside();
         let column = self.column().cloned().unwrap_or_default();
         let desk = cx.entity();
         let tabs: Vec<SurfaceTab> = column
             .tabs
             .iter()
             .enumerate()
+            .filter(|(_, surface)| details_shown || **surface != Surface::Details)
             .map(|(n, surface)| {
                 let (label, kind, closable) = self.tab_meta(s, surface, cx);
                 SurfaceTab::new(format!("tab-{n}"), label, kind).closable(closable)
             })
             .collect();
-        let active_id = format!("tab-{}", column.on);
+        let active_id = column
+            .shown_index(details_shown)
+            .map(|i| format!("tab-{i}"))
+            .unwrap_or_default();
         let add_items: Vec<MenuItem> = self
             .surface_offers()
             .map(|(name, icon, letter)| {
@@ -497,5 +541,23 @@ mod tests {
         c.close(|n| n != 1);
         assert_eq!(c.tabs, [Surface::Details]);
         assert_eq!(c.on, 0);
+    }
+
+    #[test]
+    fn hiding_details_falls_back_to_diff_else_first_visible_tab() {
+        let mut c = Column {
+            on: 1, // Details selected
+            ..Column::default()
+        };
+        assert_eq!(c.shown_index(true), Some(1));
+        assert_eq!(c.shown_index(false), Some(0)); // Diff
+
+        c.open(Surface::Files);
+        c.close(|n| n == 0); // Close Diff -> [Details, Files]
+        c.on = 0; // Details selected
+        assert_eq!(c.shown_index(false), Some(1)); // Files
+
+        c.close(|n| n == 1); // Close Files -> [Details]
+        assert_eq!(c.shown_index(false), None);
     }
 }

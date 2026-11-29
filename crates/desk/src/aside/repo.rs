@@ -323,17 +323,10 @@ impl Desk {
         &self,
         id: &'static str,
         s: &Session,
-        close_on_commit: bool,
         warning: Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> CommitComposer {
-        fn apply_staged(
-            this: &mut Desk,
-            key: u64,
-            close_on_commit: bool,
-            paths: &[String],
-            selected: &[SharedString],
-        ) {
+        fn apply_staged(this: &mut Desk, key: u64, paths: &[String], selected: &[SharedString]) {
             if let Some(s) = this.sessions.at_mut(key) {
                 let kept: BTreeSet<&str> = selected.iter().map(SharedString::as_ref).collect();
                 s.git.left_out = paths
@@ -341,9 +334,6 @@ impl Desk {
                     .filter(|p| !kept.contains(p.as_str()))
                     .cloned()
                     .collect();
-            }
-            if close_on_commit {
-                this.review.committing = false;
             }
         }
         let key = s.key;
@@ -428,23 +418,17 @@ impl Desk {
             .on_commit(move |message, selected, window, cx| {
                 let paths = paths_commit.clone();
                 d_commit.update(cx, |this, cx| {
-                    apply_staged(this, key, close_on_commit, &paths, &selected);
+                    apply_staged(this, key, &paths, &selected);
                     let trimmed = message.trim().to_owned();
-                    this.review
-                        .message
-                        .update(cx, |m, cx| m.set_value("", window, cx));
-                    this.git_action(GitAction::Commit(trimmed), cx);
+                    this.git_in(key, GitAction::Commit(trimmed), Some(window), cx);
                 });
             })
             .on_commit_and_push(move |message, selected, window, cx| {
                 let paths = paths_push.clone();
                 d_push.update(cx, |this, cx| {
-                    apply_staged(this, key, close_on_commit, &paths, &selected);
+                    apply_staged(this, key, &paths, &selected);
                     let trimmed = message.trim().to_owned();
-                    this.review
-                        .message
-                        .update(cx, |m, cx| m.set_value("", window, cx));
-                    this.git_action(GitAction::CommitPush(trimmed), cx);
+                    this.git_in(key, GitAction::CommitPush(trimmed), Some(window), cx);
                 });
             })
     }
@@ -457,7 +441,7 @@ impl Desk {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(self.commit_composer("diff-commit-composer", s, true, None, cx))
+            .child(self.commit_composer("diff-commit-composer", s, None, cx))
             .when(can_open_pr, |d| {
                 d.child(
                     div().flex().px(px(16.)).pb(px(12.)).child(

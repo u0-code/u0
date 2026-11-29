@@ -600,7 +600,7 @@ impl Desk {
                         .child(crate::tr("Settings › Workflows › Runs"))
                         .on_click(move |_, window, cx| {
                             desk_settings.update(cx, |this, cx| {
-                                this.open_tab(crate::pages::Tab::Workflows, window, cx);
+                                this.open_settings_tab(crate::pages::Tab::Workflows, window, cx);
                             });
                         }),
                 ),

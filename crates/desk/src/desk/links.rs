@@ -200,14 +200,15 @@ impl Desk {
                 if self.typed(cx).is_empty() {
                     self.write_prompt(Some(prompt), window, cx);
                 } else {
-                    Self::ask_replace(prompt, window, cx);
+                    self.pages.pending_link_prompt = Some(prompt);
+                    cx.notify();
                 }
             }
         }
     }
 
     /// Write `prompt`, without what does not show, as what you are writing.
-    fn write_prompt(
+    pub(crate) fn write_prompt(
         &mut self,
         prompt: Option<String>,
         window: &mut Window,
@@ -224,24 +225,6 @@ impl Desk {
         }
         self.composer.draft.from_link = true;
         self.put_line(&prompt, window, cx);
-    }
-
-    /// Ask before a link's prompt takes the place of what you were writing.
-    fn ask_replace(prompt: String, window: &mut Window, cx: &mut Context<Self>) {
-        use gpui::component::WindowExt as _;
-        let desk = cx.entity();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let (desk, prompt) = (desk.clone(), prompt.clone());
-            alert
-                .title(crate::tr("Replace what you were writing?"))
-                .description(crate::tr("A link brought a prompt for this thread."))
-                .ok_text(crate::tr("Replace"))
-                .show_cancel(true)
-                .on_ok(move |_, window, cx| {
-                    desk.update(cx, |d, cx| d.write_prompt(Some(prompt.clone()), window, cx));
-                    true
-                })
-        });
     }
 
     /// Copy a link that opens a new session in this one's project, with its

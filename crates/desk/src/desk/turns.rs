@@ -308,7 +308,7 @@ impl Desk {
     /// session on screen.
     pub fn git_action(&mut self, action: crate::repo::GitAction, cx: &mut Context<Self>) {
         if let Some(key) = self.current {
-            self.git_in(key, action, cx);
+            self.git_in(key, action, None, cx);
         }
     }
 
@@ -318,6 +318,7 @@ impl Desk {
         &mut self,
         key: u64,
         action: crate::repo::GitAction,
+        window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
         let Some(s) = self.sessions.at(key) else {
@@ -336,18 +337,30 @@ impl Desk {
             cx.notify();
             return;
         }
-        self.run_git_in(key, action, cx);
+        self.run_git_in(key, action, window, cx);
     }
 
     pub(crate) fn run_git_in(
         &mut self,
         key: u64,
         action: crate::repo::GitAction,
+        window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
         let Some(s) = self.sessions.at(key) else {
             return;
         };
+        if matches!(
+            action,
+            crate::repo::GitAction::Commit(_) | crate::repo::GitAction::CommitPush(_)
+        ) {
+            self.review.committing = false;
+            if let Some(window) = window {
+                self.review
+                    .message
+                    .update(cx, |m, cx| m.set_value("", window, cx));
+            }
+        }
         let (host, dir) = (s.host, s.git_dir().unwrap_or_else(|| s.meta.folder.clone()));
         let prefix = self.branch_prefix(s);
         let left_out: Vec<String> = s.git.left_out.iter().cloned().collect();

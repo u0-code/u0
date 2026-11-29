@@ -702,13 +702,19 @@ impl Desk {
     }
 
     /// Begin a session about the issue `n`: its number and title, and with
-    /// `triage` what is asked of it, begin what you write.
+    /// `triage` what is asked of it, begin what you write; `also` links an
+    /// accompanying item (such as a PR) once the draft is ready.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "collects issue metadata, triage mode, optional linked item, and GPUI window/context"
+    )]
     pub fn start_from_issue(
         &mut self,
         folder: super::Place,
         n: u64,
         title: &str,
         triage: bool,
+        also: Option<Link>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -716,6 +722,11 @@ impl Desk {
         let fill = Rc::new(
             move |d: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 d.about_issue(n, &title, triage, window, cx);
+                if let Some(extra) = also.clone()
+                    && let Some(key) = d.current
+                {
+                    d.link(key, extra);
+                }
             },
         );
         self.begin_about(folder, None, fill, window, cx);

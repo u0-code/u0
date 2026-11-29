@@ -1252,7 +1252,7 @@ impl Desk {
                 self.settings.look = look;
                 self.save_settings();
             }
-            Act::Tab(tab) => self.open_tab(tab, window, cx),
+            Act::Tab(tab) => self.open_settings_tab(tab, window, cx),
             Act::File(name) => self.open_file(&name, window, cx),
             Act::Go(key) => self.show(key, window, cx),
             Act::Open(folder) => self.open_project(&folder, window, cx),
@@ -1261,7 +1261,7 @@ impl Desk {
                 self.start_from_pr(folder, n, title, false, window, cx);
             }
             Act::FromIssue(folder, n, title) => {
-                self.start_from_issue(folder, n, &title, false, window, cx);
+                self.start_from_issue(folder, n, &title, false, None, window, cx);
             }
             Act::Link(link) => {
                 if let Some(key) = self.current {
