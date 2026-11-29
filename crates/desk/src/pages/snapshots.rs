@@ -2,7 +2,7 @@
 //! and Accessibility permissions, the global capture shortcut, app exclusions,
 //! and capture feedback.
 
-use gpui::{AnyElement, Context, ParentElement as _, Styled as _, div};
+use gpui::{AnyElement, Context, MouseButton, div, prelude::*};
 use u0ui::{
     components::{ButtonVariant, form::FieldSize, input::Input as CarbonInput},
     t3::workspace::{Permission, PermissionChecklist, PermissionTexts},
@@ -94,7 +94,7 @@ impl Desk {
         let (desk_key, desk_key_reset) = (cx.entity(), cx.entity());
         let key_now = s.keys.clone();
         let key_def = def.keys.clone();
-        let keys_row = self
+        let mut keys_row = self
             .local_srow(
                 "snapshots.keys",
                 crate::tr("Take a snapshot"),
@@ -107,27 +107,44 @@ impl Desk {
                     this.settings_took(cx);
                     cx.notify();
                 });
-            })
-            .control(
-                KeyRecorder::new("snapshots-key-recorder")
-                    .label(crate::tr("Take a snapshot"))
-                    .value(key_now)
-                    .texts([
-                        crate::tr("Press a shortcut…"),
-                        crate::tr("Not set"),
-                        crate::tr("Esc to cancel"),
-                        crate::tr("Click, then press the keys"),
-                        crate::tr("Clear shortcut"),
-                    ])
-                    .on_value_change(move |combo, _, cx| {
-                        desk_key.update(cx, |this, cx| {
-                            this.settings.snapshots.keys = combo.to_string();
-                            this.save_settings();
-                            this.settings_took(cx);
-                            cx.notify();
-                        });
-                    }),
-            );
+            });
+        let keys_locked = keys_row.is_locked() || crate::policy::locked("snapshots").is_some();
+        let mut key_recorder = KeyRecorder::new("snapshots-key-recorder")
+            .label(crate::tr("Take a snapshot"))
+            .value(key_now)
+            .texts([
+                crate::tr("Press a shortcut…"),
+                crate::tr("Not set"),
+                crate::tr("Esc to cancel"),
+                crate::tr("Click, then press the keys"),
+                crate::tr("Clear shortcut"),
+            ]);
+        if !keys_locked {
+            key_recorder = key_recorder.on_value_change(move |combo, _, cx| {
+                desk_key.update(cx, |this, cx| {
+                    this.settings.snapshots.keys = combo.to_string();
+                    this.save_settings();
+                    this.settings_took(cx);
+                    cx.notify();
+                });
+            });
+        }
+        keys_row = keys_row.control(
+            div()
+                .relative()
+                .when(keys_locked, |d| d.opacity(0.5))
+                .child(key_recorder)
+                .when(keys_locked, |d| {
+                    d.child(
+                        div()
+                            .id("snapshots-keys-disabled")
+                            .absolute()
+                            .inset_0()
+                            .cursor_not_allowed()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+                    )
+                }),
+        );
 
         let desk_never = cx.entity();
         let never_desc = if s.never_capture.is_empty() {
@@ -140,26 +157,28 @@ impl Desk {
                 &[("apps", &s.never_capture.join(", "))],
             )
         };
-        let never_row = self
+        let mut never_row = self
             .local_srow(
                 "snapshots.never_capture",
                 crate::tr("Never capture"),
                 never_desc,
             )
-            .button(
-                crate::tr(if self.pages.snap_never_editing {
-                    "Done"
-                } else {
-                    "Edit apps"
-                }),
-                ButtonVariant::Tertiary,
-                move |_, cx| {
-                    desk_never.update(cx, |this, cx| {
-                        this.pages.snap_never_editing = !this.pages.snap_never_editing;
-                        cx.notify();
-                    });
-                },
-            );
+            .also_policy_key("snapshots");
+        let never_locked = never_row.is_locked();
+        never_row = never_row.button(
+            crate::tr(if self.pages.snap_never_editing && !never_locked {
+                "Done"
+            } else {
+                "Edit apps"
+            }),
+            ButtonVariant::Tertiary,
+            move |_, cx| {
+                desk_never.update(cx, |this, cx| {
+                    this.pages.snap_never_editing = !this.pages.snap_never_editing;
+                    cx.notify();
+                });
+            },
+        );
 
         let mut capture_rows = vec![
             self.snapshot_switch(
@@ -181,7 +200,7 @@ impl Desk {
             .into_search_row(),
             never_row.into_search_row(),
         ];
-        if self.pages.snap_never_editing {
+        if self.pages.snap_never_editing && !never_locked {
             capture_rows.push(whole_row(
                 "snapshots-never-editor",
                 "never capture exclude apps",
@@ -189,7 +208,8 @@ impl Desk {
                     CarbonInput::new("snapshots-never-input", &self.pages.snap_never_input)
                         .label(crate::tr("App names, commas between"))
                         .layer(LayerLevel::Two)
-                        .size(FieldSize::Sm),
+                        .size(FieldSize::Sm)
+                        .disabled(never_locked),
                 ),
             ));
         }

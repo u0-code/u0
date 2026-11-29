@@ -370,45 +370,7 @@ impl Desk {
         let desk_snooze_tog = cx.entity();
         let snooze_open = self.pages.threads_snooze_open;
         let snooze_preview = self.settings.snoozes.join(", ");
-        let snooze_control = if snooze_open {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .child(
-                    div().w(px(200.)).child(
-                        CarbonInput::new("threads-snoozes-input", &self.pages.snoozes)
-                            .layer(LayerLevel::Two)
-                            .size(FieldSize::Sm)
-                            .disabled(scoped),
-                    ),
-                )
-                .child(
-                    CarbonButton::new("threads-snoozes-done", crate::tr("Done"))
-                        .variant(ButtonVariant::Ghost)
-                        .size(ButtonSize::Sm)
-                        .on_click(move |_, _, cx| {
-                            desk_snooze_tog.update(cx, |this, cx| {
-                                this.pages.threads_snooze_open = false;
-                                cx.notify();
-                            });
-                        }),
-                )
-                .into_any_element()
-        } else {
-            CarbonButton::new("threads-snoozes-edit", crate::tr("Edit presets"))
-                .variant(ButtonVariant::Ghost)
-                .size(ButtonSize::Sm)
-                .disabled(scoped)
-                .on_click(move |_, _, cx| {
-                    desk_snooze_tog.update(cx, |this, cx| {
-                        this.pages.threads_snooze_open = true;
-                        cx.notify();
-                    });
-                })
-                .into_any_element()
-        };
-        let snooze_row = self
+        let mut snooze_row = self
             .local_srow(
                 "snoozes",
                 crate::tr("Snooze options"),
@@ -425,8 +387,48 @@ impl Desk {
                     this.save_settings();
                     cx.notify();
                 });
-            })
-            .control(snooze_control);
+            });
+        let snooze_locked = snooze_row.is_locked();
+        let snooze_control = if snooze_open && !snooze_locked {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div().w(px(200.)).child(
+                        CarbonInput::new("threads-snoozes-input", &self.pages.snoozes)
+                            .layer(LayerLevel::Two)
+                            .size(FieldSize::Sm)
+                            .disabled(snooze_locked),
+                    ),
+                )
+                .child(
+                    CarbonButton::new("threads-snoozes-done", crate::tr("Done"))
+                        .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::Sm)
+                        .disabled(snooze_locked)
+                        .on_click(move |_, _, cx| {
+                            desk_snooze_tog.update(cx, |this, cx| {
+                                this.pages.threads_snooze_open = false;
+                                cx.notify();
+                            });
+                        }),
+                )
+                .into_any_element()
+        } else {
+            CarbonButton::new("threads-snoozes-edit", crate::tr("Edit presets"))
+                .variant(ButtonVariant::Ghost)
+                .size(ButtonSize::Sm)
+                .disabled(snooze_locked)
+                .on_click(move |_, _, cx| {
+                    desk_snooze_tog.update(cx, |this, cx| {
+                        this.pages.threads_snooze_open = true;
+                        cx.notify();
+                    });
+                })
+                .into_any_element()
+        };
+        snooze_row = snooze_row.control(snooze_control);
 
         let resume_overridden = scoped && effective.resume_at_reset != global.resume_at_reset;
         let (r1, r2, r3) = (cx.entity(), cx.entity(), cx.entity());

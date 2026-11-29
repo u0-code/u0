@@ -40,11 +40,10 @@ impl Desk {
         let banner = self
             .carbon_settings_banner(super::Tab::Browser, cx)
             .or_else(|| any_managed.then(super::prefs::managed_banner));
-        let forward_locked = self.settings_readonly(crate::hub::Host::HERE);
         let (desk_port, desk_port_reset) = (cx.entity(), cx.entity());
         let port_now = self.settings.forward_port;
         let port_def = defaults.forward_port;
-        let forward_row = self
+        let mut forward_row = self
             .local_srow(
                 "forward_port",
                 crate::tr("First port for forwarding"),
@@ -57,24 +56,25 @@ impl Desk {
                     this.save_settings();
                     cx.notify();
                 });
-            })
-            .control(
-                Stepper::new("forward-port-stepper")
-                    .value(f64::from(port_now))
-                    .min(1024.)
-                    .max(65535.)
-                    .step(1.)
-                    .width(rems(8.5))
-                    .disabled(forward_locked)
-                    .on_value_change(move |v, _, cx| {
-                        let port = v.round().clamp(1024., 65535.) as u16;
-                        desk_port.update(cx, |this, cx| {
-                            this.settings.forward_port = port;
-                            this.save_settings();
-                            cx.notify();
-                        });
-                    }),
-            );
+            });
+        let forward_locked = forward_row.is_locked();
+        forward_row = forward_row.control(
+            Stepper::new("forward-port-stepper")
+                .value(f64::from(port_now))
+                .min(1024.)
+                .max(65535.)
+                .step(1.)
+                .width(rems(8.5))
+                .disabled(forward_locked)
+                .on_value_change(move |v, _, cx| {
+                    let port = v.round().clamp(1024., 65535.) as u16;
+                    desk_port.update(cx, |this, cx| {
+                        this.settings.forward_port = port;
+                        this.save_settings();
+                        cx.notify();
+                    });
+                }),
+        );
         let forwarded_note = SRow::new(
             "dev-servers-remote",
             crate::tr("Dev servers on another Mac"),

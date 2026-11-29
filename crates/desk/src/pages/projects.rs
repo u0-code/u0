@@ -410,16 +410,19 @@ impl Desk {
                     ),
             );
 
-        let mut settings_rows = vec![
-            whole_row("proj-header-card", name.clone(), header_card),
-            self.srow(
+        let mut agent_row = self
+            .srow(
                 "project-agent-row",
                 crate::tr("Agent"),
                 crate::tr("The agent its new threads begin with."),
             )
-            .policy_key("prefs")
-            .control(self.project_agent_select(folder, cx))
-            .into_search_row(),
+            .policy_key("prefs");
+        let agent_locked = agent_row.is_locked();
+        agent_row = agent_row.control(self.project_agent_select(folder, agent_locked, cx));
+
+        let mut settings_rows = vec![
+            whole_row("proj-header-card", name.clone(), header_card),
+            agent_row.into_search_row(),
         ];
         if self.held.get(folder).is_some_and(|h| h.repo) {
             let worktree = prefs
@@ -498,7 +501,12 @@ impl Desk {
         ]
     }
 
-    fn project_agent_select(&self, folder: &Place, cx: &mut Context<Self>) -> AnyElement {
+    fn project_agent_select(
+        &self,
+        folder: &Place,
+        locked: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let prefs = self.prefs(folder);
         let current = prefs.agent.as_deref().unwrap_or("__default__");
         let mut items = vec![ListItem::labeled(
@@ -520,6 +528,7 @@ impl Desk {
                     .layer(LayerLevel::Two)
                     .items(items)
                     .value(Some(SharedString::from(current.to_owned())))
+                    .disabled(locked)
                     .on_value_change(move |val, _, cx| {
                         let picked = val
                             .filter(|v| v.as_ref() != "__default__")
@@ -863,9 +872,12 @@ impl Desk {
             "Environment variables in %{project}",
             &[("project", &project_name)],
         );
+        let env_locked = crate::policy::locked("prefs").is_some()
+            || self.edited_unreadable()
+            || self.edited_offline();
         let desk_kv = cx.entity();
         let dir_kv = folder.clone();
-        let editor = KeyValueEditor::new(
+        let mut editor = KeyValueEditor::new(
             SharedString::from(format!(
                 "proj-kv-{}-{}",
                 folder.host.0,
@@ -882,44 +894,46 @@ impl Desk {
             crate::tr("Add variable"),
             crate::tr("Paste .env"),
             crate::tr("value"),
-        ])
-        .on_change(move |vars, _, cx| {
-            let dir = dir_kv.clone();
-            desk_kv.update(cx, |this, cx| {
-                let mut next = std::collections::BTreeMap::new();
-                for var in &vars {
-                    let key = var.key.trim().to_owned();
-                    if key.is_empty() || is_duplicate(&vars, &key) {
-                        continue;
-                    }
-                    let stored = if var.secret {
-                        if !var.value.is_empty() && !var.value.starts_with("secret:") {
-                            this.call(
-                                dir.host,
-                                Call::SetSecretRef {
-                                    entry: crate::secrets::SecretRef {
-                                        name: key.clone(),
-                                        source: crate::secrets::SecretSource::Keychain,
-                                        reference: None,
-                                        projects: vec![dir.folder.clone()],
+        ]);
+        if !env_locked {
+            editor = editor.on_change(move |vars, _, cx| {
+                let dir = dir_kv.clone();
+                desk_kv.update(cx, |this, cx| {
+                    let mut next = std::collections::BTreeMap::new();
+                    for var in &vars {
+                        let key = var.key.trim().to_owned();
+                        if key.is_empty() || is_duplicate(&vars, &key) {
+                            continue;
+                        }
+                        let stored = if var.secret {
+                            if !var.value.is_empty() && !var.value.starts_with("secret:") {
+                                this.call(
+                                    dir.host,
+                                    Call::SetSecretRef {
+                                        entry: crate::secrets::SecretRef {
+                                            name: key.clone(),
+                                            source: crate::secrets::SecretSource::Keychain,
+                                            reference: None,
+                                            projects: vec![dir.folder.clone()],
+                                        },
+                                        value: Some(var.value.clone()),
                                     },
-                                    value: Some(var.value.clone()),
-                                },
-                            );
-                        }
-                        if var.value.starts_with("secret:") {
-                            var.value.clone()
+                                );
+                            }
+                            if var.value.starts_with("secret:") {
+                                var.value.clone()
+                            } else {
+                                format!("secret:{key}")
+                            }
                         } else {
-                            format!("secret:{key}")
-                        }
-                    } else {
-                        var.value.clone()
-                    };
-                    next.insert(key, stored);
-                }
-                this.set_prefs(&dir, cx, |p| p.env = next);
+                            var.value.clone()
+                        };
+                        next.insert(key, stored);
+                    }
+                    this.set_prefs(&dir, cx, |p| p.env = next);
+                });
             });
-        });
+        }
 
         let block = div()
             .flex()
@@ -932,7 +946,25 @@ impl Desk {
                     .text_color(theme::role(ColorRole::TextPrimary))
                     .child(heading.clone()),
             )
-            .child(editor)
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .when(env_locked, |d| d.opacity(0.5))
+                    .child(editor)
+                    .when(env_locked, |d| {
+                        d.child(
+                            div()
+                                .id("proj-env-editor-disabled")
+                                .absolute()
+                                .inset_0()
+                                .cursor_not_allowed()
+                                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                }),
+                        )
+                    }),
+            )
             .into_any_element();
 
         SGroup::bare(vec![(

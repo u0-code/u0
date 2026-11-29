@@ -243,44 +243,48 @@ impl Desk {
                             cx.notify();
                         });
                     }),
-                self.srow(
-                    "skipped_runs_days",
-                    crate::tr("Keep skipped runs"),
-                    crate::tr(
-                        "A run skipped because the one before was still going stays under Runs this long.",
-                    ),
-                )
-                .keywords(["skipped", "runs", "days", "retention"])
-                .modified(days_now != days_def, move |_, cx| {
-                    desk_days_reset.update(cx, |this, cx| {
-                        this.settings_on_mut(host).skipped_runs_days = days_def;
-                        this.save_settings_on(host);
-                        cx.notify();
-                    });
-                })
-                .control(
-                    Stepper::new("wf-skipped-days")
-                        .value(f64::from(days_now))
-                        .min(0.)
-                        .max(90.)
-                        .step(1.)
-                        .unit(crate::tr("days"))
-                        .level(LayerLevel::Two)
-                        .disabled(self.edited_offline() || self.edited_unreadable())
-                        .on_value_change(move |v, _, cx| {
-                            #[allow(
-                                clippy::cast_possible_truncation,
-                                clippy::cast_sign_loss,
-                                reason = "stepper bounds clamp value to 0..=90"
-                            )]
-                            let val = v.round().clamp(0., 90.) as u32;
-                            desk_days.update(cx, |this, cx| {
-                                this.settings_on_mut(host).skipped_runs_days = val;
+                {
+                    let skipped_row = self
+                        .srow(
+                            "skipped_runs_days",
+                            crate::tr("Keep skipped runs"),
+                            crate::tr(
+                                "A run skipped because the one before was still going stays under Runs this long.",
+                            ),
+                        )
+                        .keywords(["skipped", "runs", "days", "retention"])
+                        .modified(days_now != days_def, move |_, cx| {
+                            desk_days_reset.update(cx, |this, cx| {
+                                this.settings_on_mut(host).skipped_runs_days = days_def;
                                 this.save_settings_on(host);
                                 cx.notify();
                             });
-                        }),
-                ),
+                        });
+                    let skipped_locked = skipped_row.is_locked();
+                    skipped_row.control(
+                        Stepper::new("wf-skipped-days")
+                            .value(f64::from(days_now))
+                            .min(0.)
+                            .max(90.)
+                            .step(1.)
+                            .unit(crate::tr("days"))
+                            .level(LayerLevel::Two)
+                            .disabled(skipped_locked)
+                            .on_value_change(move |v, _, cx| {
+                                #[allow(
+                                    clippy::cast_possible_truncation,
+                                    clippy::cast_sign_loss,
+                                    reason = "stepper bounds clamp value to 0..=90"
+                                )]
+                                let val = v.round().clamp(0., 90.) as u32;
+                                desk_days.update(cx, |this, cx| {
+                                    this.settings_on_mut(host).skipped_runs_days = val;
+                                    this.save_settings_on(host);
+                                    cx.notify();
+                                });
+                            }),
+                    )
+                },
             ],
         )
         .description(crate::tr_with(

@@ -274,7 +274,7 @@ writes for you (titles, branch names, commit messages, pull requests):
 | `machine_id` | `"color_and_name"`, `"name_only"`, `"off"` | `"color_and_name"` | How machines are marked in the title bar. |
 | `hidden_servers` | list of strings | `[]` | Paired server names hidden from this window's sidebar. |
 | `pr_sharing` | bool | `false` | Share pull request state with read-only paired Macs. |
-| `phone_confirm`, `phone_live_activities`, `phone_dev_server` | bool | `false` | Saved preview toggles for paired phone companion features (**Labs**). |
+| `phone_confirm`, `phone_live_activities`, `phone_dev_server` | bool | `false` | Saved preview toggles for paired phone companion features (**Devices**). |
 | `otlp_endpoint` | string or `null` | `null` | Optional OpenTelemetry OTLP/HTTP JSON collector endpoint (`<endpoint>/v1/metrics`) exported alongside telemetry batches. **Telemetry**. |
 | `agent_feedback` | bool | `false` | Allow agents in u0 threads to record feedback about u0 via `u0_feedback` into `<home>/logs/agent-feedback.jsonl`, asking you first. **Labs**. |
 | `workflows_enabled` | bool | `true` | Enable multi-stage workflows. |

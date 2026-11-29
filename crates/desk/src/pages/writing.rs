@@ -38,27 +38,35 @@ impl Desk {
         let desk_suggest_reset = cx.entity();
         let suggest_now = self.settings.writer.suggest;
         let suggest_def = crate::settings::Writer::default().suggest;
+        let mut writer_agent_row = self
+            .local_srow(
+                "writer-agent",
+                crate::tr("Writer"),
+                crate::tr(
+                    "One of your agents. The thread's agent: whoever the thread is with writes its title and commit.",
+                ),
+            )
+            .policy_key("writer.agent")
+            .keywords(["agent", "titles", "commit"]);
+        let agent_locked = writer_agent_row.is_locked();
+        writer_agent_row = writer_agent_row.control(self.writer_pick(agent_locked, cx));
+
+        let mut writer_model_row = self
+            .local_srow(
+                "writer-model",
+                crate::tr("Model"),
+                crate::tr("The writer's model, as its agent lists them."),
+            )
+            .policy_key("writer.model")
+            .disabled(self.settings.writer.agent.is_none());
+        let model_locked = writer_model_row.is_locked();
+        writer_model_row = writer_model_row.control(self.writer_model(model_locked, cx));
+
         let writer = SGroup::new(
             crate::tr("The writer"),
             vec![
-                self.local_srow(
-                    "writer-agent",
-                    crate::tr("Writer"),
-                    crate::tr(
-                        "One of your agents. The thread's agent: whoever the thread is with writes its title and commit.",
-                    ),
-                )
-                .policy_key("writer.agent")
-                .keywords(["agent", "titles", "commit"])
-                .control(self.writer_pick(cx)),
-                self.local_srow(
-                    "writer-model",
-                    crate::tr("Model"),
-                    crate::tr("The writer's model, as its agent lists them."),
-                )
-                .policy_key("writer.model")
-                .disabled(self.settings.writer.agent.is_none())
-                .control(self.writer_model(cx)),
+                writer_agent_row,
+                writer_model_row,
                 self.local_srow(
                     "suggest",
                     crate::tr("Suggest what to say next"),
@@ -102,6 +110,8 @@ impl Desk {
         });
         let guides_custom = !self.settings.writer.guides.trim().is_empty();
         let guides_open = self.pages.writing_guides_open;
+        let guides_locked = self.writer_key_locked("writer.guides");
+        let transcripts_locked = self.writer_key_locked("writer.transcripts");
 
         let yours = SGroup::of(
             crate::tr("What it writes"),
@@ -114,6 +124,7 @@ impl Desk {
                     "Such as: under six words, no trailing period",
                     2,
                     &self.pages.titles,
+                    self.writer_key_locked("writer.titles"),
                     faces,
                 ),
                 instructions_item(
@@ -124,6 +135,7 @@ impl Desk {
                     "Such as: kebab-case, at most four words",
                     2,
                     &self.pages.branches,
+                    self.writer_key_locked("writer.branches"),
                     faces,
                 ),
                 instructions_item(
@@ -134,6 +146,7 @@ impl Desk {
                     "As the repository's recent commits do",
                     3,
                     &self.pages.changes,
+                    self.writer_key_locked("writer.changes"),
                     faces,
                 ),
                 whole_row(
@@ -189,6 +202,7 @@ impl Desk {
                                             )
                                             .variant(ButtonVariant::Ghost)
                                             .size(ButtonSize::Sm)
+                                            .disabled(guides_locked)
                                             .on_click(move |_, _, cx| {
                                                 desk_guides_tog.update(cx, |this, cx| {
                                                     this.pages.writing_guides_open =
@@ -206,6 +220,7 @@ impl Desk {
                                     .hide_label(true)
                                     .rows(2)
                                     .layer(LayerLevel::Two)
+                                    .disabled(guides_locked)
                                     .placeholder(crate::tr(
                                         "Group the files by what they do, the riskiest first",
                                     )),
@@ -276,6 +291,7 @@ impl Desk {
                                 .hide_label(true)
                                 .rows(2)
                                 .layer(LayerLevel::Two)
+                                .disabled(transcripts_locked)
                                 .placeholder(crate::tr(
                                     "Correct what was misheard, take out fillers, punctuate",
                                 )),
@@ -386,8 +402,14 @@ impl Desk {
         }
     }
 
+    fn writer_key_locked(&self, key: &str) -> bool {
+        self.settings_readonly(Host::HERE)
+            || crate::policy::locked(key).is_some()
+            || crate::policy::locked("writer").is_some()
+    }
+
     /// The writer: the session's own agent, or one switched on.
-    fn writer_pick(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn writer_pick(&self, locked: bool, cx: &mut Context<Self>) -> AnyElement {
         let mut agents: Vec<(SharedString, Option<String>)> =
             vec![(crate::tr("The thread's agent"), None)];
         agents.extend(
@@ -398,7 +420,7 @@ impl Desk {
             "writer",
             agents,
             &self.settings.writer.agent,
-            false,
+            locked,
             move |agent, _, cx| {
                 desk.update(cx, |this, cx| {
                     let w = &mut this.settings.writer;
@@ -415,7 +437,7 @@ impl Desk {
 
     /// The writer's model, among those its agent lists; the thread's own
     /// with the thread's agent.
-    fn writer_model(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn writer_model(&self, locked: bool, cx: &mut Context<Self>) -> AnyElement {
         let w = &self.settings.writer;
         let mut models: Vec<(SharedString, Option<String>)> =
             vec![(crate::tr("Its default model"), None)];
@@ -432,7 +454,7 @@ impl Desk {
             "writer-model",
             models,
             &w.model,
-            w.agent.is_none(),
+            locked || w.agent.is_none(),
             move |model, _, cx| {
                 desk.update(cx, |this, cx| {
                     this.settings.writer.model = model;
@@ -457,7 +479,7 @@ impl Desk {
 /// One instruction item in `What it writes` with Carbon `Textarea` and key label.
 #[allow(
     clippy::too_many_arguments,
-    reason = "renders one writer instruction card with id, copy, key tag, placeholder and state"
+    reason = "renders one writer instruction card with id, copy, key tag, placeholder, lock state and faces"
 )]
 fn instructions_item(
     id: &'static str,
@@ -467,6 +489,7 @@ fn instructions_item(
     placeholder: &'static str,
     rows: usize,
     state: &Entity<TextareaState>,
+    locked: bool,
     faces: &Faces,
 ) -> (SharedString, AnyElement) {
     whole_row(
@@ -500,6 +523,7 @@ fn instructions_item(
                     .hide_label(true)
                     .rows(rows)
                     .layer(LayerLevel::Two)
+                    .disabled(locked)
                     .placeholder(crate::tr(placeholder)),
             ),
     )

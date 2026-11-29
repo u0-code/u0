@@ -205,7 +205,7 @@ impl Desk {
         let (desk_text, desk_text_reset) = (cx.entity(), cx.entity());
         let text_now = self.settings.text_size;
         let text_def = defaults.text_size;
-        let text_size_row = self
+        let mut text_size_row = self
             .local_srow(
                 "text_size",
                 crate::tr("Text size"),
@@ -218,31 +218,32 @@ impl Desk {
                     this.settings_took(cx);
                     cx.notify();
                 });
-            })
-            .control(
-                Stepper::new("appearance-text-size")
-                    .value(f64::from(text_now))
-                    .min(12.)
-                    .max(20.)
-                    .step(1.)
-                    .unit("px")
-                    .width(rems(8.))
-                    .disabled(self.settings_refused.is_some())
-                    .on_value_change(move |v, _, cx| {
-                        let px_val = v.round().clamp(12., 20.) as u16;
-                        desk_text.update(cx, |this, cx| {
-                            this.settings.text_size = px_val;
-                            this.save_settings();
-                            this.settings_took(cx);
-                            cx.notify();
-                        });
-                    }),
-            );
+            });
+        let text_locked = text_size_row.is_locked();
+        text_size_row = text_size_row.control(
+            Stepper::new("appearance-text-size")
+                .value(f64::from(text_now))
+                .min(12.)
+                .max(20.)
+                .step(1.)
+                .unit("px")
+                .width(rems(8.))
+                .disabled(text_locked)
+                .on_value_change(move |v, _, cx| {
+                    let px_val = v.round().clamp(12., 20.) as u16;
+                    desk_text.update(cx, |this, cx| {
+                        this.settings.text_size = px_val;
+                        this.save_settings();
+                        this.settings_took(cx);
+                        cx.notify();
+                    });
+                }),
+        );
 
         let (desk_code, desk_code_reset) = (cx.entity(), cx.entity());
         let code_now = self.settings.code_size;
         let code_def = defaults.code_size;
-        let code_size_row = self
+        let mut code_size_row = self
             .local_srow(
                 "code_size",
                 crate::tr("Code size"),
@@ -255,26 +256,27 @@ impl Desk {
                     this.settings_took(cx);
                     cx.notify();
                 });
-            })
-            .control(
-                Stepper::new("appearance-code-size")
-                    .value(f64::from(code_now))
-                    .min(10.)
-                    .max(18.)
-                    .step(1.)
-                    .unit("px")
-                    .width(rems(8.))
-                    .disabled(self.settings_refused.is_some())
-                    .on_value_change(move |v, _, cx| {
-                        let px_val = v.round().clamp(10., 18.) as u16;
-                        desk_code.update(cx, |this, cx| {
-                            this.settings.code_size = px_val;
-                            this.save_settings();
-                            this.settings_took(cx);
-                            cx.notify();
-                        });
-                    }),
-            );
+            });
+        let code_locked = code_size_row.is_locked();
+        code_size_row = code_size_row.control(
+            Stepper::new("appearance-code-size")
+                .value(f64::from(code_now))
+                .min(10.)
+                .max(18.)
+                .step(1.)
+                .unit("px")
+                .width(rems(8.))
+                .disabled(code_locked)
+                .on_value_change(move |v, _, cx| {
+                    let px_val = v.round().clamp(10., 18.) as u16;
+                    desk_code.update(cx, |this, cx| {
+                        this.settings.code_size = px_val;
+                        this.save_settings();
+                        this.settings_took(cx);
+                        cx.notify();
+                    });
+                }),
+        );
 
         let current_scale = self.settings.scale;
         let scale_def = defaults.scale;
@@ -603,7 +605,7 @@ impl Desk {
         let opacity_now = self.settings.glass_opacity;
         let opacity_def = defaults.glass_opacity;
         let (desk_op, desk_op_reset) = (cx.entity(), cx.entity());
-        let glass_opacity_row = self
+        let mut glass_opacity_row = self
             .local_srow(
                 "glass_opacity",
                 crate::tr("Glass opacity"),
@@ -617,26 +619,27 @@ impl Desk {
                     this.settings_took(cx);
                     cx.notify();
                 });
-            })
-            .control(
-                Stepper::new("appearance-glass-opacity")
-                    .value(f64::from(opacity_now))
-                    .min(20.)
-                    .max(100.)
-                    .step(5.)
-                    .unit("%")
-                    .width(rems(8.))
-                    .disabled(!current_glass || self.settings_refused.is_some())
-                    .on_value_change(move |v, _, cx| {
-                        let pct = v.round().clamp(20., 100.) as u8;
-                        desk_op.update(cx, |this, cx| {
-                            this.settings.glass_opacity = pct;
-                            this.save_settings();
-                            this.settings_took(cx);
-                            cx.notify();
-                        });
-                    }),
-            );
+            });
+        let glass_locked = glass_opacity_row.is_locked();
+        glass_opacity_row = glass_opacity_row.control(
+            Stepper::new("appearance-glass-opacity")
+                .value(f64::from(opacity_now))
+                .min(20.)
+                .max(100.)
+                .step(5.)
+                .unit("%")
+                .width(rems(8.))
+                .disabled(glass_locked)
+                .on_value_change(move |v, _, cx| {
+                    let pct = v.round().clamp(20., 100.) as u8;
+                    desk_op.update(cx, |this, cx| {
+                        this.settings.glass_opacity = pct;
+                        this.save_settings();
+                        this.settings_took(cx);
+                        cx.notify();
+                    });
+                }),
+        );
 
         let backdrop_desc = match &self.settings.backdrop {
             None => crate::tr("None. Shown behind the thread at low opacity."),

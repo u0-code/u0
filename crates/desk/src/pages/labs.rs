@@ -24,7 +24,7 @@ impl Desk {
             .full_width(true)
             .title(crate::tr("Everything here is a Preview"))
             .words(crate::tr(
-                "Preview features can be slower and less tested; turn one off if something goes wrong. A few live on their own pages with the same Preview tag: Read-only pairing links (Devices), Simlock pools (Simulators & devices), Workflows (Workflows) and Review guides (Source control & issues).",
+                "Preview features can be slower and less tested; turn one off if something goes wrong. A few live on their own pages with the same Preview tag: Read-only pairing links (Devices), Workflows (Workflows) and Review guides (Source control & issues).",
             ))
             .into_any_element();
 
@@ -114,7 +114,7 @@ impl Desk {
                         cx,
                     ),
                     suggest_link_row,
-                    self.global_switch_srow(
+                    self.labs_server_switch(
                         "agent_feedback",
                         "Agent feedback",
                         "Agents can file feedback about u0 itself when something gets in their way.",
@@ -133,7 +133,7 @@ impl Desk {
             SGroup::new(
                 crate::tr("Worktrees and devices"),
                 vec![
-                    self.global_switch_srow(
+                    self.labs_server_switch(
                         "fast_worktree",
                         "Fast worktree checkout",
                         "Clone with copy-on-write where the file system allows it.",
@@ -142,7 +142,7 @@ impl Desk {
                         |s, v| s.fast_worktree = v,
                         cx,
                     ),
-                    self.global_switch_srow(
+                    self.labs_server_switch(
                         "simlock_pools",
                         "Simlock device pools",
                         "Lease simulators from a shared pool. Add one in Simulators & devices.",
@@ -151,7 +151,7 @@ impl Desk {
                         |s, v| s.simlock_pools = v,
                         cx,
                     ),
-                    self.global_switch_srow(
+                    self.labs_server_switch(
                         "pr_sharing",
                         "Share pull requests with read-only Macs",
                         "Let read-only paired Macs view open pull requests and review notes.",
@@ -174,5 +174,48 @@ impl Desk {
             query,
             faces,
         )
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "binds setting id, localized labels, current/default booleans, mutator and GPUI context"
+    )]
+    fn labs_server_switch(
+        &self,
+        id: &'static str,
+        title: &'static str,
+        about: &'static str,
+        now: bool,
+        default_val: bool,
+        set: fn(&mut Settings, bool),
+        cx: &mut Context<Self>,
+    ) -> SRow {
+        let desk_pick = cx.entity();
+        let desk_reset = cx.entity();
+        self.local_srow(id, crate::tr(title), crate::tr(about))
+            .modified(now != default_val, move |_, cx| {
+                desk_reset.update(cx, |this, cx| {
+                    set(&mut this.settings, default_val);
+                    set(this.settings_on_mut(crate::hub::Host::HERE), default_val);
+                    if let Some(m) = this.machine_mut(crate::hub::Host::HERE) {
+                        set(&mut m.settings, default_val);
+                    }
+                    this.save_settings_on(crate::hub::Host::HERE);
+                    this.settings_took(cx);
+                    cx.notify();
+                });
+            })
+            .switch(now, move |on, _, cx| {
+                desk_pick.update(cx, |this, cx| {
+                    set(&mut this.settings, on);
+                    set(this.settings_on_mut(crate::hub::Host::HERE), on);
+                    if let Some(m) = this.machine_mut(crate::hub::Host::HERE) {
+                        set(&mut m.settings, on);
+                    }
+                    this.save_settings_on(crate::hub::Host::HERE);
+                    this.settings_took(cx);
+                    cx.notify();
+                });
+            })
     }
 }

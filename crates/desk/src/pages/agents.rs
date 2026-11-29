@@ -321,45 +321,48 @@ impl Desk {
         let compact_def = defaults.compact_idle;
         let desk_compact = cx.entity();
         let desk_compact_reset = cx.entity();
-        let health_group = SGroup::new(
-            crate::tr("Health and threads"),
-            vec![
-                self.srow(
-                    "health_check_mins",
-                    crate::tr("Health check interval"),
-                    crate::tr("How often u0 checks each agent is installed and signed in."),
-                )
-                .keywords(["health", "interval", "poll"])
-                .modified(mins_now != mins_def, move |_, cx| {
-                    desk_mins_reset.update(cx, |this, cx| {
-                        this.settings_on_mut(host).health_check_mins = mins_def;
+        let mut health_interval_row = self
+            .srow(
+                "health_check_mins",
+                crate::tr("Health check interval"),
+                crate::tr("How often u0 checks each agent is installed and signed in."),
+            )
+            .keywords(["health", "interval", "poll"])
+            .modified(mins_now != mins_def, move |_, cx| {
+                desk_mins_reset.update(cx, |this, cx| {
+                    this.settings_on_mut(host).health_check_mins = mins_def;
+                    this.save_settings_on(host);
+                    cx.notify();
+                });
+            });
+        let mins_locked = health_interval_row.is_locked();
+        health_interval_row = health_interval_row.control(
+            Stepper::new("health-check-stepper")
+                .value(f64::from(mins_now))
+                .min(1.)
+                .max(120.)
+                .step(1.)
+                .unit(crate::tr("min"))
+                .level(LayerLevel::Two)
+                .disabled(mins_locked)
+                .on_value_change(move |v, _, cx| {
+                    #[allow(
+                        clippy::cast_possible_truncation,
+                        clippy::cast_sign_loss,
+                        reason = "stepper bounds clamp value to 1..=120"
+                    )]
+                    let val = v.round().clamp(1., 120.) as u32;
+                    desk_mins.update(cx, |this, cx| {
+                        this.settings_on_mut(host).health_check_mins = val;
                         this.save_settings_on(host);
                         cx.notify();
                     });
-                })
-                .control(
-                    Stepper::new("health-check-stepper")
-                        .value(f64::from(mins_now))
-                        .min(1.)
-                        .max(120.)
-                        .step(1.)
-                        .unit(crate::tr("min"))
-                        .level(LayerLevel::Two)
-                        .disabled(self.edited_offline() || self.edited_unreadable())
-                        .on_value_change(move |v, _, cx| {
-                            #[allow(
-                                clippy::cast_possible_truncation,
-                                clippy::cast_sign_loss,
-                                reason = "stepper bounds clamp value to 1..=120"
-                            )]
-                            let val = v.round().clamp(1., 120.) as u32;
-                            desk_mins.update(cx, |this, cx| {
-                                this.settings_on_mut(host).health_check_mins = val;
-                                this.save_settings_on(host);
-                                cx.notify();
-                            });
-                        }),
-                ),
+                }),
+        );
+        let health_group = SGroup::new(
+            crate::tr("Health and threads"),
+            vec![
+                health_interval_row,
                 self.srow(
                     "compact_idle",
                     crate::tr("Compact idle threads"),
