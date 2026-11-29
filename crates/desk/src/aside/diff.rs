@@ -1,21 +1,18 @@
 //! The Diff tab, as Carbon's right panel has it (`RightColumnStates` Columns 1 & 4):
-//! the changes the scope picks, every file in one list as gpui-kit's diff view
-//! reads their patch (folded or open, one column or side by side, wrapped or
-//! not), a tree of the files beside it, words found and lit across all of them,
-//! lines commented on for the agent, and the contextual git footer cards under
-//! it. An edit in the thread is drawn by the same view.
+//! the changes the scope picks, every file in one list as Carbon's `DiffFileHeader`
+//! and `DiffView` (or side-by-side split view) draw their patch (folded or open,
+//! unified or side by side, wrapped or not), a tree of the files beside it,
+//! words found and lit across all of them, lines commented on for the agent,
+//! and the contextual git footer cards under it.
 
 use std::borrow::Cow;
 use std::path::Path;
 
-use gpui::component::{
-    diff::{
-        Diff, DiffAnnotation, DiffChangeIndicator, DiffFile, DiffFileStatus as KitStatus,
-        DiffInlineUnit, DiffLinePosition, DiffMode, DiffSide,
-    },
-    scroll::ScrollableElement as _,
+use gpui::component::scroll::ScrollableElement as _;
+use gpui::{
+    AnyElement, Context, Div, Hsla, SharedString, StrikethroughStyle, StyledText, TextRun, div,
+    prelude::*, px,
 };
-use gpui::{AnyElement, Context, Div, SharedString, div, prelude::*, px};
 use u0ui::{
     components::{
         AvatarColor, Badge, BadgeSize, BadgeVariant, Button, ButtonSize, ButtonVariant, FieldSize,
@@ -28,8 +25,8 @@ use u0ui::{
         TreeFile,
     },
     theme::LayerLevel,
-    tokens::{ColorRole, TypeStyle},
-    typography::TypeStyled as _,
+    tokens::{ColorRole, FontFamilyKey, TypeStyle},
+    typography::{self, TypeStyled as _},
 };
 
 use super::{empty, fine};
@@ -38,6 +35,7 @@ use crate::{
     fonts::Faces,
     git::{self, FileDiff, Scope},
     session::{Item, Session, State},
+    settings::Settings,
     theme, ui, when,
 };
 
@@ -106,28 +104,6 @@ fn edits(s: &Session, only: Option<usize>) -> Vec<FileDiff> {
         }
     }
     out
-}
-
-/// What gpui-kit's view reads of `files`: each patch parsed, its language
-/// from its own name (a second edit of a file is named for it).
-fn parsed(files: &[&FileDiff]) -> Vec<DiffFile> {
-    files
-        .iter()
-        .filter_map(|f| DiffFile::parse(&f.patch).ok())
-        .flatten()
-        .map(|d| {
-            let path = d.path().to_string();
-            match path.split_once(" \u{00b7} edit ") {
-                Some((real, _)) => {
-                    let ext = Path::new(real)
-                        .extension()
-                        .map(|e| e.to_string_lossy().into_owned());
-                    d.with_language(ext.unwrap_or_default())
-                }
-                None => d,
-            }
-        })
-        .collect()
 }
 
 /// Infer Carbon's `FileStatus` (`A`, `M`, `D`, `R`) from a `FileDiff` patch.
@@ -284,6 +260,187 @@ pub(crate) fn parse_hunks(patch: &str, highlight_words: bool) -> Vec<DiffHunk> {
     hunks
 }
 
+/// Parse a unified diff `patch` and trim unchanged context runs around changes
+/// to at most `context_lines` (`Settings::diff_context`).
+pub(crate) fn parse_hunks_context(
+    patch: &str,
+    highlight_words: bool,
+    context_lines: u32,
+) -> Vec<DiffHunk> {
+    trim_hunks_context(parse_hunks(patch, highlight_words), context_lines as usize)
+}
+
+fn trim_hunks_context(hunks: Vec<DiffHunk>, ctx: usize) -> Vec<DiffHunk> {
+    let mut out = Vec::new();
+    for hunk in hunks {
+        let len = hunk.lines.len();
+        if len == 0 {
+            out.push(hunk);
+            continue;
+        }
+        let changed: Vec<usize> = hunk
+            .lines
+            .iter()
+            .enumerate()
+            .filter_map(|(i, l)| (l.kind != LineKind::Context).then_some(i))
+            .collect();
+        if changed.is_empty() {
+            let kept: Vec<DiffLine> = hunk.lines.into_iter().take(ctx).collect();
+            if !kept.is_empty() {
+                out.push(DiffHunk::new(hunk.header, kept));
+            }
+            continue;
+        }
+        let mut ranges: Vec<(usize, usize)> = Vec::new();
+        for idx in changed {
+            let s = idx.saturating_sub(ctx);
+            let e = (idx + ctx).min(len - 1);
+            if let Some(last) = ranges.last_mut()
+                && s <= last.1 + 1
+            {
+                last.1 = last.1.max(e);
+            } else {
+                ranges.push((s, e));
+            }
+        }
+        if ranges.len() == 1 && ranges[0] == (0, len - 1) {
+            out.push(hunk);
+            continue;
+        }
+        let suffix = hunk
+            .header
+            .strip_prefix("@@ ")
+            .and_then(|s| s.split_once(" @@"))
+            .map_or("", |(_, rest)| rest);
+        for (s, e) in ranges {
+            let slice = hunk.lines[s..=e].to_vec();
+            let old_start = slice.iter().find_map(|l| l.old).unwrap_or(1);
+            let new_start = slice.iter().find_map(|l| l.new).unwrap_or(1);
+            let old_n = slice.iter().filter(|l| l.old.is_some()).count();
+            let new_n = slice.iter().filter(|l| l.new.is_some()).count();
+            let header = format!("@@ -{old_start},{old_n} +{new_start},{new_n} @@{suffix}");
+            out.push(DiffHunk::new(header, slice));
+        }
+    }
+    out
+}
+
+/// Pair removed/added runs in a hunk into side-by-side rows `(left_ix, right_ix)`.
+fn pair_split_rows(lines: &[DiffLine]) -> Vec<(Option<usize>, Option<usize>)> {
+    let mut rows = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        match lines[i].kind {
+            LineKind::Context => {
+                rows.push((Some(i), Some(i)));
+                i += 1;
+            }
+            LineKind::Removed => {
+                let del_start = i;
+                while i < lines.len() && lines[i].kind == LineKind::Removed {
+                    i += 1;
+                }
+                let del_end = i;
+                let add_start = i;
+                while i < lines.len() && lines[i].kind == LineKind::Added {
+                    i += 1;
+                }
+                let add_end = i;
+                let max_len = (del_end - del_start).max(add_end - add_start);
+                for k in 0..max_len {
+                    let l = (del_start + k < del_end).then_some(del_start + k);
+                    let r = (add_start + k < add_end).then_some(add_start + k);
+                    rows.push((l, r));
+                }
+            }
+            LineKind::Added => {
+                rows.push((None, Some(i)));
+                i += 1;
+            }
+        }
+    }
+    rows
+}
+
+/// Palette `(row_bg, marker_ink, word_bg)` for `kind` honoring `diff_theme_colors` and `blue_orange`.
+fn diff_palette(settings: &Settings, kind: LineKind) -> (Option<Hsla>, Option<Hsla>, Hsla) {
+    match kind {
+        LineKind::Context => (None, None, gpui::transparent_black()),
+        LineKind::Added if settings.diff_theme_colors => (
+            Some(theme::role(ColorRole::Highlight)),
+            Some(theme::role(ColorRole::Interactive)),
+            theme::role(ColorRole::Interactive).opacity(0.24),
+        ),
+        LineKind::Removed if settings.diff_theme_colors => (
+            Some(theme::role(ColorRole::LayerAccent01)),
+            Some(theme::role(ColorRole::TextSecondary)),
+            theme::role(ColorRole::BorderStrong01).opacity(0.28),
+        ),
+        LineKind::Added if settings.blue_orange => (
+            Some(theme::role(ColorRole::SupportInfo).opacity(0.14)),
+            Some(theme::role(ColorRole::SupportInfo)),
+            theme::role(ColorRole::SupportInfo).opacity(0.28),
+        ),
+        LineKind::Removed if settings.blue_orange => (
+            Some(theme::role(ColorRole::StatusOrange).opacity(0.14)),
+            Some(theme::role(ColorRole::StatusOrange)),
+            theme::role(ColorRole::StatusOrange).opacity(0.28),
+        ),
+        LineKind::Added => (
+            Some(theme::role(ColorRole::DiffAddedBackground)),
+            Some(theme::role(ColorRole::SupportSuccess)),
+            theme::role(ColorRole::DiffAddedWordBackground),
+        ),
+        LineKind::Removed => (
+            Some(theme::role(ColorRole::DiffRemovedBackground)),
+            Some(theme::role(ColorRole::TextError)),
+            theme::role(ColorRole::DiffRemovedWordBackground),
+        ),
+    }
+}
+
+fn styled_diff_code(line: &DiffLine, settings: &Settings) -> StyledText {
+    let font = typography::font(FontFamilyKey::Mono, 400);
+    let base = theme::role(ColorRole::TextPrimary);
+    let (_, _, word_bg) = diff_palette(settings, line.kind);
+    let mut text = String::new();
+    let mut runs = Vec::new();
+    for seg in &line.code {
+        let (s, word) = match seg {
+            Segment::Text(s) => (s, false),
+            Segment::Word(s) => (s, true),
+        };
+        if s.is_empty() {
+            continue;
+        }
+        text.push_str(s);
+        let strike = (word && line.kind == LineKind::Removed).then(|| StrikethroughStyle {
+            thickness: px(1.),
+            color: Some(base.opacity(0.4)),
+        });
+        runs.push(TextRun {
+            len: s.len(),
+            font: font.clone(),
+            color: base,
+            background_color: word.then_some(word_bg),
+            underline: None,
+            strikethrough: strike,
+        });
+    }
+    if text.is_empty() {
+        text.push(' ');
+        runs.push(TextRun {
+            len: 1,
+            font,
+            color: base,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        });
+    }
+    StyledText::new(text).with_runs(runs)
+}
+
 /// Extract the old path from a `rename from <path>` patch line, if present.
 pub(crate) fn renamed_from(patch: &str) -> Option<String> {
     patch
@@ -348,71 +505,30 @@ fn ft_card(
 /// the settings fold large files (`collapse_large_diffs`).
 const LARGE: usize = 400;
 
-/// The unit a diff marks the changes inside a line in, as the settings
-/// say (`highlight_words`): words, or none.
-pub(crate) fn inline_unit(settings: &crate::settings::Settings) -> Option<DiffInlineUnit> {
-    settings.highlight_words.then_some(DiffInlineUnit::Word)
-}
-
 impl Desk {
-    /// Give the column's diff view the files the scope picks now, when they
-    /// are not what it holds: drawn each frame, so set only on a change.
-    pub(crate) fn sync_diff(&mut self, cx: &mut Context<Self>) {
-        let Some((key, held, parsed, large)) = self.session().map(|s| {
-            let files = files_of(s, &self.review.scope).unwrap_or_default();
-            let shown: Vec<&FileDiff> = files
-                .iter()
-                .filter(|f| !(self.settings.hide_test_files && is_test(&f.path)))
-                .collect();
-            let held = (
-                s.key,
-                self.review.scope.clone(),
-                shown.len(),
-                shown.iter().map(|f| f.patch.len()).sum::<usize>(),
-            );
-            let parsed = (self.review.shown.as_ref() != Some(&held)).then(|| parsed(&shown));
-            let folded = self.settings.diff_folded;
-            let large: Vec<SharedString> = (shown.iter())
-                .filter(|_| !folded && self.settings.collapse_large_diffs)
-                .filter(|f| f.added + f.gone > LARGE)
-                .map(|f| f.path.clone().into())
-                .collect();
-            (s.key, held, parsed, large)
-        }) else {
+    /// Whether the active diff surface uses side-by-side split layout, honoring
+    /// `Settings::diff_auto_layout` (auto from pane width) and `Settings::side_by_side`.
+    pub(super) fn use_split_diff(&self) -> bool {
+        if self.settings.diff_auto_layout {
+            self.panes.whole || self.right_width() >= 860.
+        } else {
+            self.settings.side_by_side
+        }
+    }
+
+    /// Keep per-scope file fold overrides and pending `reveal` requests in sync.
+    pub(crate) fn sync_diff(&mut self, _cx: &mut Context<Self>) {
+        let Some(key) = self.current else {
             return;
         };
         if self.review.folded_scope.as_ref() != Some(&(key, self.review.scope.clone())) {
             self.review.folded_files.clear();
             self.review.folded_scope = Some((key, self.review.scope.clone()));
         }
-        let mode = if self.settings.side_by_side {
-            DiffMode::Split
-        } else {
-            DiffMode::Unified
-        };
-        let state = self.review.diff.clone();
-        if let Some(parsed) = parsed {
-            let folded = self.settings.diff_folded;
-            state.update(cx, |st, cx| {
-                st.set_files(parsed, cx);
-                st.set_all_files_collapsed(folded, cx);
-                st.set_files_collapsed(large, true, cx);
-            });
-            self.review.shown = Some(held);
-        }
-        let reveal = self.review.reveal.take();
-        if let Some(ref path) = reveal {
+        if let Some(path) = self.review.reveal.take() {
             self.review.folded_files.insert(path.clone(), false);
+            self.review.selected_file = Some(path);
         }
-        let unit = inline_unit(&self.settings);
-        state.update(cx, |st, cx| {
-            st.set_mode(mode, cx);
-            st.set_inline_unit(unit, cx);
-            if let Some(path) = reveal.filter(|p| st.files().iter().any(|f| f.path() == p)) {
-                st.set_file_collapsed(&path, false, cx);
-                st.scroll_to_file(&path, cx);
-            }
-        });
     }
 
     /// Show `path`'s changes: the Diff tab, its file open and in view.
@@ -590,7 +706,6 @@ impl Desk {
             .or_else(|| tree_files.first().map(|f| f.path.to_string()))
             .map(SharedString::from);
         let desk = cx.entity();
-        let diff_state = self.review.diff.clone();
         DiffFileTree::new(id)
             .files(tree_files)
             .selected(selected_file)
@@ -599,12 +714,8 @@ impl Desk {
                 let path_str = path.to_string();
                 desk.update(cx, |this, cx| {
                     this.review.selected_file = Some(path_str.clone());
-                    this.review.folded_files.insert(path_str.clone(), false);
+                    this.review.folded_files.insert(path_str, false);
                     cx.notify();
-                });
-                diff_state.update(cx, |st, cx| {
-                    st.set_file_collapsed(&path_str, false, cx);
-                    st.scroll_to_file(&path_str, cx);
                 });
             })
     }
@@ -693,20 +804,81 @@ impl Desk {
             )
     }
 
-    /// The diff view: Carbon `DiffFileHeader` + `DiffView` (unified, in the
-    /// narrow column and `ReviewCommit`'s Unified mode), or `gpui-kit`'s
-    /// side-by-side split view when `ReviewCommit` selects Side by side.
+    /// Build a `DiffFileHeader` for `f` with collapse toggle and `Viewed` checkbox wired.
+    fn build_file_header(
+        &self,
+        id_prefix: &'static str,
+        fix: usize,
+        s: &Session,
+        f: &FileDiff,
+        folded: bool,
+        comment_count: usize,
+        cx: &Context<Self>,
+    ) -> DiffFileHeader {
+        let path = f.path.clone();
+        let key = s.key;
+        let desk = cx.entity();
+        let (d_toggle, d_viewed) = (desk.clone(), desk);
+        let t_path = path.clone();
+        let v_path = path.clone();
+        let mut header = DiffFileHeader::new(
+            SharedString::from(format!("{id_prefix}-{fix}-{path}")),
+            path.clone(),
+        )
+        .bar(self.panes.whole)
+        .status(file_status_of(f))
+        .stat(f.added, f.gone)
+        .collapsed(folded)
+        .comments(comment_count)
+        .viewed(s.git.viewed.contains(&path))
+        .texts(DiffFileHeaderTexts {
+            collapse: crate::tr("Collapse file"),
+            expand: crate::tr("Expand file"),
+            copy: crate::tr("Copy path"),
+            copied: crate::tr("Copied!"),
+            viewed: crate::tr("Viewed"),
+        })
+        .on_toggle(move |_, cx| {
+            let p = t_path.clone();
+            d_toggle.update(cx, |d, cx| {
+                d.review.folded_files.insert(p, !folded);
+                cx.notify();
+            });
+        })
+        .on_viewed(move |next, _, cx| {
+            let p = v_path.clone();
+            d_viewed.update(cx, |d, cx| {
+                if let Some(s) = d.sessions.at_mut(key) {
+                    if next {
+                        s.git.viewed.insert(p.clone());
+                    } else {
+                        s.git.viewed.remove(&p);
+                    }
+                }
+                d.review.folded_files.insert(p, next);
+                cx.notify();
+            });
+        });
+        if let Some(old) = renamed_from(&f.patch) {
+            header = header.renamed_from(old);
+        }
+        header
+    }
+
+    /// The diff view: Carbon `DiffFileHeader` + `DiffView` (unified) or Carbon
+    /// side-by-side split view, honoring `diff_auto_layout`, `diff_context`,
+    /// `diff_theme_colors`, `blue_orange`, and `diff_wrap`.
     pub(super) fn diff_view(&self, s: &Session, cx: &mut Context<Self>) -> AnyElement {
-        if self.panes.whole && self.settings.side_by_side {
+        if self.use_split_diff() {
             return self.split_diff_view(s, cx).into_any_element();
         }
-        let whole = self.panes.whole;
+        let custom_look =
+            self.settings.diff_theme_colors || self.settings.blue_orange || self.settings.diff_wrap;
         let files = files_of(s, &self.review.scope).unwrap_or_default();
         let shown: Vec<&FileDiff> = files
             .iter()
             .filter(|f| !(self.settings.hide_test_files && is_test(&f.path)))
             .collect();
-        let key = s.key;
         let desk = cx.entity();
         let mut list = div()
             .id("diff-unified-scroll")
@@ -735,55 +907,26 @@ impl Desk {
                     (c.1, c.2.as_str(), at)
                 })
                 .collect();
-            let (d_toggle, d_viewed) = (desk.clone(), desk.clone());
-            let t_path = path.clone();
-            let v_path = path.clone();
-            let mut header = DiffFileHeader::new(
-                SharedString::from(format!("dfh-{fix}-{path}")),
-                path.clone(),
-            )
-            .bar(whole)
-            .status(file_status_of(f))
-            .stat(f.added, f.gone)
-            .collapsed(folded)
-            .comments(file_comments.len())
-            .viewed(s.git.viewed.contains(&path))
-            .texts(DiffFileHeaderTexts {
-                collapse: crate::tr("Collapse file"),
-                expand: crate::tr("Expand file"),
-                copy: crate::tr("Copy path"),
-                copied: crate::tr("Copied!"),
-                viewed: crate::tr("Viewed"),
-            })
-            .on_toggle(move |_, cx| {
-                let p = t_path.clone();
-                d_toggle.update(cx, |d, cx| {
-                    d.review.folded_files.insert(p, !folded);
-                    cx.notify();
-                });
-            })
-            .on_viewed(move |next, _, cx| {
-                let p = v_path.clone();
-                d_viewed.update(cx, |d, cx| {
-                    if let Some(s) = d.sessions.at_mut(key) {
-                        if next {
-                            s.git.viewed.insert(p.clone());
-                        } else {
-                            s.git.viewed.remove(&p);
-                        }
-                    }
-                    d.review.folded_files.insert(p, next);
-                    cx.notify();
-                });
-            });
-            if let Some(old) = renamed_from(&f.patch) {
-                header = header.renamed_from(old);
-            }
+            let header = self.build_file_header("dfh", fix, s, f, folded, file_comments.len(), cx);
             list = list.child(header);
             if folded {
                 continue;
             }
-            let hunks = parse_hunks(&f.patch, self.settings.highlight_words);
+            let hunks = parse_hunks_context(
+                &f.patch,
+                self.settings.highlight_words,
+                self.settings.diff_context,
+            );
+            if custom_look {
+                list = list.child(self.themed_unified_file(
+                    fix,
+                    &path_buf,
+                    &hunks,
+                    &file_comments,
+                    cx,
+                ));
+                continue;
+            }
             let line_numbers: Vec<Vec<usize>> = hunks
                 .iter()
                 .map(|h| {
@@ -831,202 +974,400 @@ impl Desk {
         list.into_any_element()
     }
 
-    /// `gpui-kit`'s side-by-side split view for `ReviewCommit`'s `Side by side` mode.
+    /// Unified file renderer when `diff_theme_colors`, `blue_orange`, or `diff_wrap` is active.
+    fn themed_unified_file(
+        &self,
+        fix: usize,
+        path_buf: &Path,
+        hunks: &[DiffHunk],
+        file_comments: &[(usize, &str, std::time::SystemTime)],
+        cx: &Context<Self>,
+    ) -> Div {
+        let desk = cx.entity();
+        let wrap_code = self.settings.diff_wrap;
+        let mono_font = typography::font(FontFamilyKey::Mono, 400).family;
+        let mut out = div()
+            .flex()
+            .flex_col()
+            .font_family(mono_font)
+            .text_size(px(12.))
+            .line_height(px(ROW))
+            .bg(theme::role(ColorRole::Background))
+            .text_color(theme::role(ColorRole::TextPrimary));
+
+        for (hi, hunk) in hunks.iter().enumerate() {
+            out = out.child(
+                div()
+                    .px(px(16.))
+                    .py(px(4.))
+                    .bg(theme::role(ColorRole::LayerAccent01))
+                    .text_color(theme::role(ColorRole::TextSecondary))
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .child(hunk.header.clone()),
+            );
+            for (li, line) in hunk.lines.iter().enumerate() {
+                let line_no = line.new.or(line.old).unwrap_or(0) as usize;
+                let (bg, ink, _) = diff_palette(&self.settings, line.kind);
+                let num_ink = ink.unwrap_or_else(|| theme::role(ColorRole::TextHelper));
+                let mark_ink = ink.unwrap_or_else(|| theme::role(ColorRole::TextSecondary));
+                let marker = match line.kind {
+                    LineKind::Context => " ",
+                    LineKind::Added => "+",
+                    LineKind::Removed => "-",
+                };
+                let group = SharedString::from(format!("uni-ln-{fix}-{hi}-{li}"));
+                let add_id = SharedString::from(format!("uni-add-{fix}-{hi}-{li}"));
+                let d_comment = desk.clone();
+                let c_path = path_buf.to_path_buf();
+                out = out.child(
+                    div()
+                        .id(group.clone())
+                        .group(group.clone())
+                        .relative()
+                        .flex()
+                        .when_some(bg, gpui::Styled::bg)
+                        .hover(|st| st.bg(theme::role(ColorRole::BackgroundHover)))
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(px(48.))
+                                .pr(px(8.))
+                                .text_right()
+                                .text_color(num_ink)
+                                .child(line.old.map(|n| n.to_string()).unwrap_or_default()),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(px(48.))
+                                .pr(px(8.))
+                                .text_right()
+                                .text_color(num_ink)
+                                .child(line.new.map(|n| n.to_string()).unwrap_or_default()),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(px(20.))
+                                .text_center()
+                                .text_color(mark_ink)
+                                .child(marker),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .overflow_hidden()
+                                .when(!wrap_code, gpui::Styled::whitespace_nowrap)
+                                .child(styled_diff_code(line, &self.settings)),
+                        )
+                        .child(
+                            div()
+                                .id(add_id)
+                                .absolute()
+                                .left(px(84.))
+                                .top(px(1.))
+                                .size(px(18.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .bg(theme::role(ColorRole::ButtonPrimary))
+                                .invisible()
+                                .group_hover(group, gpui::Styled::visible)
+                                .on_click(move |_, window, cx| {
+                                    let p = c_path.clone();
+                                    d_comment.update(cx, |d, cx| {
+                                        d.begin_comment(p, line_no, window, cx);
+                                    });
+                                })
+                                .child(
+                                    Icon::carbon(CarbonIcon::Add)
+                                        .size_length(px(12.))
+                                        .color(theme::role(ColorRole::TextOnColor)),
+                                ),
+                        ),
+                );
+                if self.review.commenting.as_ref() == Some(&(path_buf.to_path_buf(), line_no)) {
+                    out = out.child(
+                        div()
+                            .pt(px(8.))
+                            .pb(px(8.))
+                            .pr(px(16.))
+                            .pl(px(116.))
+                            .bg(theme::role(ColorRole::Layer01))
+                            .border_t_1()
+                            .border_b_1()
+                            .border_color(theme::role(ColorRole::BorderSubtle01))
+                            .child(self.draft_comment_box(
+                                SharedString::from(format!("uni-draft-{fix}-{hi}-{li}")),
+                                cx,
+                            )),
+                    );
+                } else if let Some((_, said, at)) =
+                    file_comments.iter().find(|(ln, _, _)| *ln == line_no)
+                {
+                    out = out.child(
+                        div()
+                            .pt(px(8.))
+                            .pb(px(8.))
+                            .pr(px(16.))
+                            .pl(px(116.))
+                            .bg(theme::role(ColorRole::Layer01))
+                            .border_t_1()
+                            .border_b_1()
+                            .border_color(theme::role(ColorRole::BorderSubtle01))
+                            .child(self.comment_card(path_buf, line_no, said, *at, cx)),
+                    );
+                }
+            }
+        }
+        out
+    }
+
+    /// Carbon side-by-side split diff view (`DiffFileHeader` + 2-column paired hunks +
+    /// path-scoped `ReviewThreadCard` / `CarbonInput` annotations).
     fn split_diff_view(&self, s: &Session, cx: &mut Context<Self>) -> impl IntoElement {
         let desk = cx.entity();
-        let commenting = self.review.commenting.clone();
-        let comments = self.review.comments.clone();
-        let comment_times = self.review.comment_times.clone();
-        let mut notes: Vec<DiffAnnotation> = comments
+        let whole = self.panes.whole;
+        let wrap_code = self.settings.diff_wrap;
+        let mono_font = typography::font(FontFamilyKey::Mono, 400).family;
+        let files = files_of(s, &self.review.scope).unwrap_or_default();
+        let shown: Vec<&FileDiff> = files
             .iter()
-            .map(|(path, line, _)| {
-                let path = path.display().to_string();
-                DiffAnnotation::line(
-                    SharedString::from(format!("said-{path}-{line}")),
-                    DiffLinePosition::new(path, DiffSide::Modified, *line),
-                )
-            })
+            .filter(|f| !(self.settings.hide_test_files && is_test(&f.path)))
             .collect();
-        if let Some((path, line)) = &commenting {
-            let path = path.display().to_string();
-            notes.push(DiffAnnotation::line(
-                "saying",
-                DiffLinePosition::new(path, DiffSide::Modified, *line),
-            ));
-        }
-        let input = self.review.comment.clone();
-        let twelve = self.settings.twelve;
-        let (viewed_set, whole) = (s.git.viewed.clone(), self.panes.whole);
-        let said_paths: Vec<String> = (self.review.comments.iter())
-            .map(|c| c.0.display().to_string())
-            .collect();
-        let diff_state = self.review.diff.clone();
-        let key = s.key;
-        Diff::new(&self.review.diff)
+
+        let mut list = div()
+            .id("diff-split-scroll")
+            .flex()
+            .flex_col()
             .size_full()
-            .soft_wrap(self.settings.diff_wrap)
-            .change_indicator(DiffChangeIndicator::None)
-            .annotations(notes)
-            .render_annotation({
-                let desk = desk.clone();
-                move |note, _, _| -> AnyElement {
-                    let Some(at) = note.position() else {
-                        return div().into_any_element();
-                    };
-                    let (path, line) = (std::path::PathBuf::from(at.path().as_ref()), at.line());
-                    let wrap = div()
-                        .pt(px(12.))
-                        .pb(px(16.))
-                        .pl(px(if whole { 116. } else { 16. }))
-                        .pr(px(if whole { 24. } else { 16. }))
-                        .bg(theme::role(ColorRole::Background));
-                    if *note.id() == gpui::ElementId::from("saying") {
-                        let (d_save, d_cancel) = (desk.clone(), desk.clone());
-                        return wrap
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(8.))
-                                    .p(px(12.))
-                                    .bg(theme::role(ColorRole::Layer02))
-                                    .border_1()
-                                    .border_color(theme::role(ColorRole::BorderSubtle01))
-                                    .child(
-                                        CarbonInput::new("split-draft-comment", &input)
-                                            .placeholder(crate::tr("What of this line?"))
-                                            .size(FieldSize::Sm)
-                                            .layer(LayerLevel::Two),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .justify_end()
-                                            .gap(px(8.))
-                                            .child(
-                                                Button::new(
-                                                    "split-draft-cancel",
-                                                    crate::tr("Cancel"),
-                                                )
-                                                .variant(ButtonVariant::Ghost)
-                                                .size(ButtonSize::Sm)
-                                                .on_click(move |_, window, cx| {
-                                                    d_cancel.update(cx, |d, cx| {
-                                                        d.cancel_comment(window, cx);
-                                                    });
-                                                }),
-                                            )
-                                            .child(
-                                                Button::new("split-draft-save", crate::tr("Save"))
-                                                    .variant(ButtonVariant::Primary)
-                                                    .size(ButtonSize::Sm)
-                                                    .on_click(move |_, window, cx| {
-                                                        d_save.update(cx, |d, cx| {
-                                                            d.save_comment(window, cx);
-                                                        });
-                                                    }),
-                                            ),
-                                    ),
-                            )
-                            .into_any_element();
-                    }
-                    let said = comments
-                        .iter()
-                        .find(|c| c.0 == path && c.1 == line)
-                        .map(|c| c.2.clone())
-                        .unwrap_or_default();
-                    let at = comment_times
-                        .get(&(path.clone(), line))
+            .bg(theme::role(ColorRole::Background))
+            .overflow_y_scrollbar();
+
+        for (fix, f) in shown.into_iter().enumerate() {
+            let path = f.path.clone();
+            let path_buf = std::path::PathBuf::from(&path);
+            let folded = self.is_file_folded(s, f);
+            let file_comments: Vec<(usize, &str, std::time::SystemTime)> = self
+                .review
+                .comments
+                .iter()
+                .filter(|c| c.0 == path_buf)
+                .map(|c| {
+                    let at = self
+                        .review
+                        .comment_times
+                        .get(&(c.0.clone(), c.1))
                         .copied()
                         .unwrap_or_else(std::time::SystemTime::now);
-                    let (d_edit, d_del) = (desk.clone(), desk.clone());
-                    let edit_path = path.clone();
-                    let you = ReviewComment::new(crate::tr("You"), when::clock(at, twelve), said)
-                        .note(crate::tr_with("on line %{n}", &[("n", &line)]))
-                        .icon(CarbonIcon::User)
-                        .color(AvatarColor::Gray);
-                    wrap.child(
-                        ReviewThreadCard::new(SharedString::from(format!("comment-{line}")))
-                            .draft(true)
-                            .in_diff(true)
-                            .comments([you])
-                            .texts(ReviewThreadTexts {
-                                pending: crate::tr("Pending"),
-                                not_sent: crate::tr("Not sent yet"),
-                                edit: crate::tr("Edit"),
-                                delete: crate::tr("Delete"),
-                                ..ReviewThreadTexts::default()
-                            })
-                            .on_edit(move |window, cx| {
-                                let p = edit_path.clone();
-                                d_edit.update(cx, |d, cx| d.begin_comment(p, line, window, cx));
-                            })
-                            .on_delete(move |_, cx| {
-                                let p = path.clone();
-                                d_del.update(cx, |d, cx| d.drop_comment(&p, line, cx));
-                            }),
-                    )
-                    .into_any_element()
-                }
-            })
-            .on_add_annotation({
-                let desk = desk.clone();
-                move |range, window, cx| {
-                    let (path, line) =
-                        (std::path::PathBuf::from(range.path().as_ref()), range.end());
-                    desk.update(cx, |d, cx| d.begin_comment(path, line, window, cx));
-                }
-            })
-            .render_header({
-                let said = said_paths.clone();
-                move |file, _, cx| {
-                    let path = file.path().to_string();
-                    let status = match file.status() {
-                        KitStatus::Added => FileStatus::Added,
-                        KitStatus::Deleted => FileStatus::Deleted,
-                        KitStatus::Renamed | KitStatus::Copied => FileStatus::Renamed,
-                        _ => FileStatus::Modified,
-                    };
-                    let folded = diff_state.read(cx).is_file_collapsed(file.path());
-                    let (desk, diff_state) = (desk.clone(), diff_state.clone());
-                    let vpath = path.clone();
-                    DiffFileHeader::new(SharedString::from(format!("head-{path}")), path.clone())
-                        .bare(true)
-                        .bar(whole)
-                        .status(status)
-                        .stat(file.additions(), file.deletions())
-                        .collapsed(folded)
-                        .comments(said.iter().filter(|p| **p == path).count())
-                        .viewed(viewed_set.contains(&path))
-                        .when_some(
-                            match (file.original_path(), file.modified_path()) {
-                                (Some(old), Some(new)) if old != new => Some(old.clone()),
-                                _ => None,
-                            },
-                            DiffFileHeader::renamed_from,
-                        )
-                        .texts(DiffFileHeaderTexts {
-                            copy: crate::tr("Copy path"),
-                            copied: crate::tr("Copied!"),
-                            viewed: crate::tr("Viewed"),
-                            ..DiffFileHeaderTexts::default()
-                        })
-                        .on_viewed(move |next, _, cx| {
-                            let p = vpath.clone();
-                            desk.update(cx, |d, cx| {
-                                if let Some(s) = d.sessions.at_mut(key) {
-                                    if next {
-                                        s.git.viewed.insert(p.clone());
-                                    } else {
-                                        s.git.viewed.remove(&p);
-                                    }
-                                }
-                                cx.notify();
+                    (c.1, c.2.as_str(), at)
+                })
+                .collect();
+
+            let header = self.build_file_header("sdfh", fix, s, f, folded, file_comments.len(), cx);
+            list = list.child(header);
+            if folded {
+                continue;
+            }
+
+            let hunks = parse_hunks_context(
+                &f.patch,
+                self.settings.highlight_words,
+                self.settings.diff_context,
+            );
+            let mut file_box = div()
+                .flex()
+                .flex_col()
+                .font_family(mono_font.clone())
+                .text_size(px(12.))
+                .line_height(px(ROW))
+                .bg(theme::role(ColorRole::Background))
+                .text_color(theme::role(ColorRole::TextPrimary));
+
+            for (hi, hunk) in hunks.iter().enumerate() {
+                file_box = file_box.child(
+                    div()
+                        .px(px(16.))
+                        .py(px(4.))
+                        .bg(theme::role(ColorRole::LayerAccent01))
+                        .text_color(theme::role(ColorRole::TextSecondary))
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .child(hunk.header.clone()),
+                );
+                for (ri, (left_ix, right_ix)) in
+                    pair_split_rows(&hunk.lines).into_iter().enumerate()
+                {
+                    let left_line = left_ix.map(|i| &hunk.lines[i]);
+                    let right_line = right_ix.map(|i| &hunk.lines[i]);
+                    let comment_line_no = right_line
+                        .and_then(|l| l.new)
+                        .or_else(|| left_line.and_then(|l| l.old))
+                        .unwrap_or(0) as usize;
+
+                    let render_half = |side_tag: &'static str,
+                                       half_line: Option<&DiffLine>,
+                                       show_num: Option<u32>,
+                                       is_left: bool|
+                     -> gpui::Stateful<Div> {
+                        let group = SharedString::from(format!("spl-{side_tag}-{fix}-{hi}-{ri}"));
+                        let add_id =
+                            SharedString::from(format!("spl-add-{side_tag}-{fix}-{hi}-{ri}"));
+                        let mut cell = div()
+                            .id(group.clone())
+                            .group(group.clone())
+                            .relative()
+                            .flex()
+                            .flex_1()
+                            .w_1_2()
+                            .min_w(px(0.))
+                            .when(is_left, |d| {
+                                d.border_r_1()
+                                    .border_color(theme::role(ColorRole::BorderSubtle01))
                             });
-                            diff_state.update(cx, |st, cx| st.set_file_collapsed(&p, next, cx));
-                        })
+                        let Some(dl) = half_line else {
+                            return cell
+                                .bg(theme::role(ColorRole::Layer01))
+                                .child(div().h(px(ROW)));
+                        };
+                        let cell_kind = if (is_left && dl.kind == LineKind::Added)
+                            || (!is_left && dl.kind == LineKind::Removed)
+                        {
+                            LineKind::Context
+                        } else {
+                            dl.kind
+                        };
+                        let (bg, ink, _) = diff_palette(&self.settings, cell_kind);
+                        let num_ink = ink.unwrap_or_else(|| theme::role(ColorRole::TextHelper));
+                        let mark_ink = ink.unwrap_or_else(|| theme::role(ColorRole::TextSecondary));
+                        let marker = match cell_kind {
+                            LineKind::Context => " ",
+                            LineKind::Added => "+",
+                            LineKind::Removed => "-",
+                        };
+                        let target_ln = show_num.unwrap_or(0) as usize;
+                        let d_comment = desk.clone();
+                        let c_path = path_buf.clone();
+                        cell = cell
+                            .when_some(bg, gpui::Styled::bg)
+                            .hover(|st| st.bg(theme::role(ColorRole::BackgroundHover)))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(px(44.))
+                                    .pr(px(8.))
+                                    .text_right()
+                                    .text_color(num_ink)
+                                    .child(show_num.map(|n| n.to_string()).unwrap_or_default()),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(px(18.))
+                                    .text_center()
+                                    .text_color(mark_ink)
+                                    .child(marker),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .overflow_hidden()
+                                    .when(!wrap_code, gpui::Styled::whitespace_nowrap)
+                                    .child(styled_diff_code(dl, &self.settings)),
+                            );
+                        if target_ln > 0 {
+                            cell = cell.child(
+                                div()
+                                    .id(add_id)
+                                    .absolute()
+                                    .left(px(42.))
+                                    .top(px(1.))
+                                    .size(px(18.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .bg(theme::role(ColorRole::ButtonPrimary))
+                                    .invisible()
+                                    .group_hover(group, gpui::Styled::visible)
+                                    .on_click(move |_, window, cx| {
+                                        let p = c_path.clone();
+                                        d_comment.update(cx, |d, cx| {
+                                            d.begin_comment(p, target_ln, window, cx);
+                                        });
+                                    })
+                                    .child(
+                                        Icon::carbon(CarbonIcon::Add)
+                                            .size_length(px(12.))
+                                            .color(theme::role(ColorRole::TextOnColor)),
+                                    ),
+                            );
+                        }
+                        cell
+                    };
+
+                    let left_cell =
+                        render_half("l", left_line, left_line.and_then(|l| l.old), true);
+                    let right_cell =
+                        render_half("r", right_line, right_line.and_then(|l| l.new), false);
+                    file_box =
+                        file_box.child(div().flex().w_full().child(left_cell).child(right_cell));
+
+                    if comment_line_no > 0 {
+                        let anno_pad_l = if whole { 62. } else { 16. };
+                        let anno_pad_r = if whole { 24. } else { 16. };
+                        if self.review.commenting.as_ref()
+                            == Some(&(path_buf.clone(), comment_line_no))
+                        {
+                            file_box = file_box.child(
+                                div()
+                                    .pt(px(8.))
+                                    .pb(px(8.))
+                                    .pl(px(anno_pad_l))
+                                    .pr(px(anno_pad_r))
+                                    .bg(theme::role(ColorRole::Layer01))
+                                    .border_t_1()
+                                    .border_b_1()
+                                    .border_color(theme::role(ColorRole::BorderSubtle01))
+                                    .child(self.draft_comment_box(
+                                        SharedString::from(format!("split-draft-{fix}-{hi}-{ri}")),
+                                        cx,
+                                    )),
+                            );
+                        } else if let Some((_, said, at)) = file_comments
+                            .iter()
+                            .find(|(ln, _, _)| *ln == comment_line_no)
+                        {
+                            file_box = file_box.child(
+                                div()
+                                    .pt(px(8.))
+                                    .pb(px(8.))
+                                    .pl(px(anno_pad_l))
+                                    .pr(px(anno_pad_r))
+                                    .bg(theme::role(ColorRole::Layer01))
+                                    .border_t_1()
+                                    .border_b_1()
+                                    .border_color(theme::role(ColorRole::BorderSubtle01))
+                                    .child(self.comment_card(
+                                        &path_buf,
+                                        comment_line_no,
+                                        said,
+                                        *at,
+                                        cx,
+                                    )),
+                            );
+                        }
+                    }
                 }
-            })
+            }
+            list = list.child(file_box);
+        }
+
+        list
     }
 
     /// Under the diff (`RightColumnStates` Column 4): contextual `.ft` cards
@@ -1281,7 +1622,7 @@ impl Desk {
         }
 
         if self.review.committing && has_repo {
-            cards.push(Self::commit_form(s, cx));
+            cards.push(self.commit_form(s, cx));
         }
         if let Some(step) = &s.git.step {
             cards.push(
@@ -1381,21 +1722,30 @@ mod tests {
     }
 
     #[test]
-    fn an_edit_reads_as_gpui_kit_reads_a_file_it_numbered_from_where_it_starts() {
-        let d = agent_client_protocol::v1::schema::Diff::new("src/a.rs", "fn a() {\n    2\n}\n")
-            .old_text(Some("fn a() {\n    1\n}\n".to_owned()));
+    fn an_edit_reads_numbered_from_where_it_starts_and_trims_context() {
+        let d = agent_client_protocol::v1::schema::Diff::new(
+            "src/a.rs",
+            "fn a() {\n    keep_1();\n    keep_2();\n    2\n    keep_3();\n    keep_4();\n}\n",
+        )
+        .old_text(Some(
+            "fn a() {\n    keep_1();\n    keep_2();\n    1\n    keep_3();\n    keep_4();\n}\n"
+                .to_owned(),
+        ));
         let file = git::edit_diff(&d, Some(10));
-        let read = parsed(&[&file]);
-        assert_eq!(read.len(), 1);
-        assert_eq!(read[0].path().as_ref(), "src/a.rs");
-        assert_eq!((read[0].additions(), read[0].deletions()), (1, 1));
+        assert_eq!(file.path, "src/a.rs");
+        assert_eq!((file.added, file.gone), (1, 1));
         let hunks = parse_hunks(&file.patch, false);
         assert_eq!(hunks.len(), 1);
         assert!(hunks[0].lines.iter().any(|l| {
             l.kind == LineKind::Added
-                && l.new == Some(11)
+                && l.new == Some(13)
                 && l.code == vec![Segment::Text("    2".into())]
         }));
+        let trimmed = parse_hunks_context(&file.patch, false, 1);
+        assert_eq!(trimmed.len(), 1);
+        assert_eq!(trimmed[0].lines.len(), 4);
+        let split_rows = pair_split_rows(&trimmed[0].lines);
+        assert_eq!(split_rows.len(), 3);
     }
 
     #[test]

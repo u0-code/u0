@@ -893,6 +893,118 @@ impl Session {
             self.take(e);
         }
         self.replaying = false;
+        self.rebuild_replayed_turns();
+    }
+
+    /// Reconstruct `self.turns` from replayed transcript items (and any local
+    /// `.git/refs/u0/checkpoints` refs on disk) without spawning subprocesses.
+    fn rebuild_replayed_turns(&mut self) {
+        let you_indices: Vec<usize> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(i, it)| matches!(it, Item::You(_)).then_some(i))
+            .collect();
+        if you_indices.is_empty() {
+            return;
+        }
+        let refs_dir = self.checkpoint_refs_dir();
+        let read_ref = |name: &str| -> Option<String> {
+            let path = refs_dir.as_ref()?.join(name);
+            let sha = std::fs::read_to_string(path).ok()?;
+            let sha = sha.trim();
+            (!sha.is_empty() && sha.bytes().all(|b| b.is_ascii_hexdigit())).then(|| sha.to_owned())
+        };
+        let folder = self.meta.folder.clone();
+        for (turn_idx, &start) in you_indices.iter().enumerate() {
+            let end = you_indices
+                .get(turn_idx + 1)
+                .copied()
+                .unwrap_or(self.items.len());
+            while self.turns.len() <= turn_idx {
+                self.turns.push(Turn::default());
+            }
+            let live_git_diff =
+                self.turns[turn_idx].after.is_some() && self.turns[turn_idx].diff.is_some();
+            if self.turns[turn_idx].before.is_none() {
+                self.turns[turn_idx].before = read_ref(&format!("{turn_idx}-before"));
+            }
+            if self.turns[turn_idx].after.is_none() {
+                self.turns[turn_idx].after = read_ref(&format!("{turn_idx}-after"));
+            }
+            let completed = turn_idx + 1 < you_indices.len()
+                || self.items[start..end]
+                    .iter()
+                    .any(|it| matches!(it, Item::Ended { .. } | Item::Note { trouble: true, .. }));
+            if completed && !live_git_diff {
+                let mut files: Vec<git::FileDiff> = Vec::new();
+                for item in &self.items[start..end] {
+                    let Item::Tool(t) = item else { continue };
+                    let diffs = t.call.content.iter().filter_map(|c| match c {
+                        ToolCallContent::Diff(d) => Some(d),
+                        _ => None,
+                    });
+                    for (n, d) in diffs.enumerate() {
+                        let mut d = d.clone();
+                        if !folder.as_os_str().is_empty() {
+                            d.path = d
+                                .path
+                                .strip_prefix(&folder)
+                                .unwrap_or(&d.path)
+                                .to_path_buf();
+                        }
+                        let file = git::edit_diff(&d, t.starts.get(n).copied().flatten());
+                        if let Some(existing) = files.iter_mut().find(|f| f.path == file.path) {
+                            existing.added += file.added;
+                            existing.gone += file.gone;
+                            if let Some(at) = file.patch.find("\n@@ ") {
+                                existing.patch.push_str(&file.patch[at + 1..]);
+                            }
+                        } else {
+                            files.push(file);
+                        }
+                    }
+                }
+                self.turns[turn_idx].diff = Some(files);
+            }
+        }
+    }
+
+    fn checkpoint_refs_dir(&self) -> Option<PathBuf> {
+        if self.host != crate::servers::Host::HERE || self.meta.folder.as_os_str().is_empty() {
+            return None;
+        }
+        let common_git = self
+            .meta
+            .worktree
+            .as_ref()
+            .map_or_else(|| self.meta.folder.join(".git"), |w| w.repo.join(".git"));
+        let refs_root = common_git.join("refs/u0/checkpoints");
+        let exact = refs_root.join(self.uid());
+        if exact.is_dir() {
+            return Some(exact);
+        }
+        let secs = self
+            .meta
+            .begun
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        if secs == 0 {
+            return None;
+        }
+        let prefix = format!("{secs}-");
+        let mut matches = std::fs::read_dir(&refs_root)
+            .ok()?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_dir()
+                    && p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with(&prefix))
+            });
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first)
     }
 
     fn take(&mut self, e: store::Event) {
@@ -1595,6 +1707,9 @@ impl Session {
     pub fn placed(&mut self, id: &ToolCallId, starts: Vec<Option<usize>>) {
         if let Some(tool) = self.tool_mut(id) {
             tool.starts = starts;
+            if !self.turns.is_empty() {
+                self.rebuild_replayed_turns();
+            }
         }
     }
 
@@ -1853,9 +1968,9 @@ impl Session {
             .checked_sub(1)
     }
 
-    /// The checkpoint before the first turn.
+    /// The earliest checkpoint before a turn.
     pub fn first(&self) -> Option<&str> {
-        self.turns.first().and_then(|t| t.before.as_deref())
+        self.turns.iter().find_map(|t| t.before.as_deref())
     }
 }
 
@@ -2731,5 +2846,55 @@ mod tests {
         meta.flags.failed = true;
         let s = Session::stored(1, crate::servers::Host::HERE, meta);
         assert_eq!(s.outcome(), Some("failed"));
+    }
+
+    #[test]
+    fn replaying_a_session_rebuilds_its_turn_checkpoints_and_diffs() {
+        use agent_client_protocol::v1::schema::Diff;
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Session::new(7, "claude", dir.path().to_path_buf());
+        let refs_dir = dir.path().join(".git/refs/u0/checkpoints").join(s.uid());
+        std::fs::create_dir_all(&refs_dir).unwrap();
+        let sha_before = "0123456789abcdef0123456789abcdef01234567";
+        let sha_after = "fedcba9876543210fedcba9876543210fedcba98";
+        std::fs::write(refs_dir.join("1-before"), format!("{sha_before}\n")).unwrap();
+        std::fs::write(refs_dir.join("1-after"), format!("{sha_after}\n")).unwrap();
+
+        let call = ToolCall::new("edit-1", "Edit parser.rs")
+            .kind(ToolKind::Edit)
+            .status(ToolCallStatus::Completed)
+            .content(vec![ToolCallContent::Diff(
+                Diff::new(dir.path().join("src/parser.rs"), "fn main() {\n    2\n}\n")
+                    .old_text(Some("fn main() {\n    1\n}\n".into())),
+            )]);
+        let events = vec![
+            store::Event::At(1_700_000_000),
+            store::Event::You("Plan the migration".into()),
+            store::Event::Ended {
+                reason: StopReason::EndTurn,
+                secs: 3,
+                tokens: Vec::new(),
+            },
+            store::Event::At(1_700_000_060),
+            store::Event::You("Update parser".into()),
+            store::Event::Update(Box::new(SessionUpdate::ToolCall(call))),
+            store::Event::Ended {
+                reason: StopReason::EndTurn,
+                secs: 5,
+                tokens: Vec::new(),
+            },
+        ];
+        s.replay(events);
+
+        assert_eq!(s.turns.len(), 2);
+        assert_eq!(s.turns[0].diff.as_ref().map(Vec::len), Some(0));
+        assert_eq!(s.turns[0].before, None);
+        assert_eq!(s.turns[1].before.as_deref(), Some(sha_before));
+        assert_eq!(s.turns[1].after.as_deref(), Some(sha_after));
+        assert_eq!(s.first(), Some(sha_before));
+        let turn1_files = s.turns[1].diff.as_ref().expect("turn 1 diff");
+        assert_eq!(turn1_files.len(), 1);
+        assert_eq!(turn1_files[0].path, "src/parser.rs");
+        assert_eq!((turn1_files[0].added, turn1_files[0].gone), (1, 1));
     }
 }

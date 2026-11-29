@@ -7,7 +7,10 @@
 
 use gpui::{Context, Keystroke};
 use u0ui::{
-    components::{DropdownMenu, DropdownMenuKind, DropdownMenuSize, MenuItem},
+    components::{
+        Button, ButtonSize, ButtonVariant, DropdownMenu, DropdownMenuKind, DropdownMenuSize,
+        MenuItem,
+    },
     icons::CarbonIcon,
     t3::shell::{RightPanelTabs, SurfaceKind, SurfaceTab},
 };
@@ -303,6 +306,7 @@ impl Desk {
             .collect();
         let select_desk = desk.clone();
         let close_desk = desk.clone();
+        let close_over_desk = desk.clone();
         let open_desk = desk;
         let add_menu = DropdownMenu::new("column-surfaces-add")
             .kind(DropdownMenuKind::Ghost)
@@ -317,7 +321,7 @@ impl Desk {
                 });
             })
             .items(add_items);
-        RightPanelTabs::new("column-tab-bar", tabs)
+        let mut bar = RightPanelTabs::new("column-tab-bar", tabs)
             .center_controls(true)
             .value(active_id)
             .max_visible(match (self.panes.whole, self.right_over) {
@@ -346,7 +350,23 @@ impl Desk {
                     close_desk.update(cx, |d, cx| d.close_tabs(|at| at == n, cx));
                 }
             })
-            .trailing(add_menu)
+            .trailing(add_menu);
+        if self.right_over {
+            bar = bar.trailing(
+                Button::new("column-close-over", crate::tr("Close (Esc)"))
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Sm)
+                    .icon(CarbonIcon::Close)
+                    .icon_only(true)
+                    .on_click(move |_, _, cx| {
+                        close_over_desk.update(cx, |d, cx| {
+                            d.panes.right = false;
+                            cx.notify();
+                        });
+                    }),
+            );
+        }
+        bar
     }
 
     /// A tab's display label, `SurfaceKind`, and whether it shows a permanent

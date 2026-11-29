@@ -29,12 +29,10 @@ use agent_client_protocol::v1::schema::{
 };
 use gpui::component::InteractiveElementExt as _;
 use gpui::component::{
-    menu::PopupMenu,
-    popover::Popover,
     resizable::{HandleEdge, resize_handle},
     scroll::ScrollableElement as _,
 };
-use gpui::{Context, Div, Entity, SharedString, div, prelude::*, px};
+use gpui::{Context, Div, SharedString, div, prelude::*, px};
 use u0ui::{
     components::{
         Button, ButtonSize, ButtonVariant, DropdownMenu, DropdownMenuKind, DropdownMenuSize, Empty,
@@ -57,7 +55,7 @@ use u0ui::{
 };
 
 use crate::{
-    desk::{Desk, Page, TOPBAR, draggable},
+    desk::{Desk, TOPBAR, draggable},
     fonts::Faces,
     proto::Call,
     session::{Item, Session, State},
@@ -255,7 +253,9 @@ impl Desk {
         };
         let body = match self.surface() {
             None => div().into_any_element(),
-            Some(Surface::Details) => scrolled(self.details(faces, s, cx)).into_any_element(),
+            Some(Surface::Details) => {
+                scrolled(self.details_view(faces, s, false, cx)).into_any_element()
+            }
             Some(Surface::Diff) => self.diff_tab(faces, s, cx).into_any_element(),
             Some(Surface::Files) => self.files_tab(faces, s, cx).into_any_element(),
             Some(Surface::File(path)) => self.file_tab(faces, s, &path, cx).into_any_element(),
@@ -286,7 +286,7 @@ impl Desk {
                         .border_t_1()
                         .border_color(theme::role(ColorRole::BorderSubtle01))
                         .bg(theme::role(ColorRole::Layer01))
-                        .child(self.details(faces, s, cx))
+                        .child(self.details_view(faces, s, true, cx))
                         .overflow_y_scrollbar(),
                 )
                 .into_any_element(),
@@ -322,8 +322,15 @@ impl Desk {
     }
 
     /// The Details tab (`RightColumnStates` Column 2): collapsible Carbon
-    /// `ThreadDetailsSection`s + `"Choose what shows here"`.
-    fn details(&self, faces: &Faces, s: &Session, cx: &mut Context<Self>) -> Div {
+    /// `ThreadDetailsSection`s + `"Choose what shows here"` (omitted along
+    /// with `Checkpoints` in `Side` chat per `SplitSideChat`).
+    fn details_view(
+        &self,
+        faces: &Faces,
+        s: &Session,
+        in_side: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let shown = |d: Detail| !self.settings.hidden_details.contains(&d);
         div()
             .flex()
@@ -334,11 +341,11 @@ impl Desk {
             .when(shown(Detail::Context), |d| {
                 d.child(self.context(faces, s, cx))
             })
-            .when(shown(Detail::Checkpoints), |d| {
+            .when(!in_side && shown(Detail::Checkpoints), |d| {
                 d.child(self.checkpoints_section(faces, s))
             })
             .when(shown(Detail::Linked), |d| {
-                d.child(Self::linked_items(faces, s, cx))
+                d.child(self.linked_items(faces, s, cx))
             })
             .when(shown(Detail::Plan), |d| d.child(Self::plan(s)))
             .when(shown(Detail::Background), |d| {
@@ -353,13 +360,15 @@ impl Desk {
             .when(shown(Detail::Lineage), |d| {
                 d.child(self.lineage(faces, s, cx))
             })
-            .child(
-                div()
-                    .flex()
-                    .pt(px(8.))
-                    .px(px(8.))
-                    .child(self.details_chooser(cx)),
-            )
+            .when(!in_side, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .pt(px(8.))
+                        .px(px(8.))
+                        .child(self.details_chooser(cx)),
+                )
+            })
     }
 
     /// `Checkpoints` section: `Turn N · <prompt>`, `<k> files` / `no change`, `<clock>`,
@@ -452,21 +461,147 @@ impl Desk {
     }
 
     /// Linked pull requests and issues inside a collapsible `ThreadDetailsSection`.
-    fn linked_items(faces: &Faces, s: &Session, cx: &mut Context<Self>) -> ThreadDetailsSection {
+    fn linked_items(
+        &self,
+        faces: &Faces,
+        s: &Session,
+        cx: &mut Context<Self>,
+    ) -> ThreadDetailsSection {
         let desk = cx.entity();
-        let desk_link = desk.clone();
-        let link_btn = Button::new("det-link-btn", crate::tr("Link"))
-            .variant(ButtonVariant::Ghost)
-            .size(ButtonSize::Sm)
-            .icon(CarbonIcon::Add)
-            .on_click(move |_, window, cx| {
-                desk_link.update(cx, |d, cx| {
-                    d.open_page(Page::Forge(crate::github::Kind::Pr), window, cx);
-                });
-            });
+        let key = s.key;
+        let project_place = crate::desk::Place::project_of(s);
+        let linear_team = self.prefs(&project_place).linear;
+
+        let mut menu_items: Vec<MenuItem> = Vec::new();
+        let already = |kind: crate::github::Kind, num: u64| {
+            s.meta
+                .links
+                .iter()
+                .any(|l| l.kind == kind && l.number == num)
+        };
+        if let Some(pr) = s
+            .git
+            .pr
+            .as_ref()
+            .filter(|p| !already(crate::github::Kind::Pr, p.number))
+        {
+            let link = crate::store::Link {
+                kind: crate::github::Kind::Pr,
+                number: pr.number,
+                title: pr.title.clone(),
+            };
+            let d_add = desk.clone();
+            menu_items.push(
+                MenuItem::item(ui::fit(&format!("#{} {}", pr.number, pr.title), 44))
+                    .icon(CarbonIcon::PullRequest)
+                    .on_select(move |_, cx| {
+                        let link = link.clone();
+                        d_add.update(cx, |d, cx| {
+                            d.link(key, link);
+                            if d.settings.proactive_panels {
+                                d.open_surface(Surface::PullRequest, cx);
+                            } else {
+                                cx.notify();
+                            }
+                        });
+                    }),
+            );
+        }
+        let active_kind = self.forge.kind;
+        for item in self
+            .forge
+            .rows
+            .of(Some(&project_place))
+            .iter()
+            .filter(|it| !already(active_kind, it.number))
+            .take(10)
+        {
+            let id_str = item
+                .key
+                .clone()
+                .or_else(|| {
+                    (active_kind == crate::github::Kind::Issue)
+                        .then(|| {
+                            linear_team
+                                .as_deref()
+                                .map(|t| format!("{t}-{}", item.number))
+                        })
+                        .flatten()
+                })
+                .unwrap_or_else(|| format!("#{}", item.number));
+            let link = crate::store::Link {
+                kind: active_kind,
+                number: item.number,
+                title: item.title.clone(),
+            };
+            let d_add = desk.clone();
+            let icon = match active_kind {
+                crate::github::Kind::Pr => CarbonIcon::PullRequest,
+                crate::github::Kind::Issue => CarbonIcon::CircleDash,
+            };
+            menu_items.push(
+                MenuItem::item(ui::fit(&format!("{id_str} {}", item.title), 44))
+                    .icon(icon)
+                    .on_select(move |_, cx| {
+                        let link = link.clone();
+                        d_add.update(cx, |d, cx| {
+                            let is_pr = link.kind == crate::github::Kind::Pr;
+                            d.link(key, link);
+                            if is_pr && d.settings.proactive_panels {
+                                d.open_surface(Surface::PullRequest, cx);
+                            } else {
+                                cx.notify();
+                            }
+                        });
+                    }),
+            );
+        }
+        if !menu_items.is_empty() {
+            menu_items.push(MenuItem::divider());
+        }
+        let (d_prs, d_issues, d_fetch) = (desk.clone(), desk.clone(), desk.clone());
+        let has_repo = s.git_dir().is_some();
+        let fetch_place = project_place.clone();
+        menu_items.push(
+            MenuItem::item(crate::tr("Pull requests"))
+                .icon(CarbonIcon::PullRequest)
+                .on_select(move |window, cx| {
+                    d_prs.update(cx, |d, cx| {
+                        d.open_forge(crate::github::Kind::Pr, window, cx);
+                    });
+                }),
+        );
+        menu_items.push(
+            MenuItem::item(crate::tr("Issues"))
+                .icon(CarbonIcon::CircleDash)
+                .on_select(move |window, cx| {
+                    d_issues.update(cx, |d, cx| {
+                        d.open_forge(crate::github::Kind::Issue, window, cx);
+                    });
+                }),
+        );
+
+        let link_menu = DropdownMenu::new("det-link-btn")
+            .kind(DropdownMenuKind::Ghost)
+            .size(DropdownMenuSize::Sm)
+            .label(crate::tr("Link"))
+            .on_open_change(move |open, _, cx| {
+                if open && has_repo {
+                    let place = fetch_place.clone();
+                    d_fetch.update(cx, |d, cx| {
+                        if d.forge.folder.as_ref() != Some(&place) || d.forge.rows.list.is_none() {
+                            d.forge.folder = Some(place);
+                            d.forge.every = None;
+                            d.list_forge(cx);
+                        }
+                    });
+                }
+            })
+            .items(menu_items);
+
         let count = s.meta.links.len();
         let mut sec = ThreadDetailsSection::new("det-linked", crate::tr(Detail::Linked.head()))
-            .action(link_btn);
+            .action(link_menu);
         if count > 0 {
             sec = sec.count(count);
         } else {
@@ -475,7 +610,6 @@ impl Desk {
             )));
         }
 
-        let key = s.key;
         let mut list = div().flex().flex_col();
         for (ix, link) in s.meta.links.iter().enumerate() {
             let (id_text, glyph) = match link.kind {
@@ -501,12 +635,27 @@ impl Desk {
                         PullRequestStateGlyph::new(state).into_any_element(),
                     )
                 }
-                crate::github::Kind::Issue => (
-                    format!("#{}", link.number),
-                    IssueStateGlyph::new(IssueState::Open)
-                        .interactive_progress(true)
-                        .into_any_element(),
-                ),
+                crate::github::Kind::Issue => {
+                    let issue_id = self
+                        .forge
+                        .rows
+                        .items()
+                        .iter()
+                        .find(|i| i.number == link.number)
+                        .and_then(|i| i.key.clone())
+                        .or_else(|| {
+                            linear_team
+                                .as_deref()
+                                .map(|t| format!("{t}-{}", link.number))
+                        })
+                        .unwrap_or_else(|| format!("#{}", link.number));
+                    (
+                        issue_id,
+                        IssueStateGlyph::new(IssueState::Open)
+                            .interactive_progress(true)
+                            .into_any_element(),
+                    )
+                }
             };
             let checks = s
                 .git
@@ -631,29 +780,16 @@ impl Desk {
         section.count(count).child(list)
     }
 
-    /// Footer button opening `Popup::Details`: Carbon's ghost `sm` button,
-    /// "Choose what shows here" with the `Settings` icon (`RightColumnStates`'
-    /// `.det-foot`).
-    fn details_chooser(&self, cx: &mut Context<Self>) -> Popover {
-        let chooser = Button::new("details-rows", crate::tr("Choose what shows here"))
-            .variant(ButtonVariant::Ghost)
-            .size(ButtonSize::Sm)
-            .icon(CarbonIcon::Settings);
-        self.menu(
-            crate::desk::Popup::Details,
-            chooser,
-            |d, menu, desk, _| d.details_menu(menu, desk),
-            cx,
-        )
-        .anchor(gpui::Anchor::BottomLeft)
-    }
-
-    /// Which of the details show, each ticked or not, and all again.
-    fn details_menu(&self, mut menu: PopupMenu, desk: &Entity<Self>) -> PopupMenu {
+    /// Footer menu opening `Popup::Details`: Carbon's ghost `sm` `DropdownMenu`,
+    /// "Choose what shows here" (`RightColumnStates`' `.det-foot`).
+    fn details_chooser(&self, cx: &mut Context<Self>) -> DropdownMenu {
+        let desk = cx.entity();
+        let mut items: Vec<MenuItem> = Vec::new();
         for d in Detail::ALL {
             let on = !self.settings.hidden_details.contains(&d);
-            menu = menu.item(
-                Self::menu_item(desk, crate::tr(d.head()), move |this, _, cx| {
+            let desk = desk.clone();
+            let mut item = MenuItem::item(crate::tr(d.head())).on_select(move |_, cx| {
+                desk.update(cx, |this, cx| {
                     let hidden = &mut this.settings.hidden_details;
                     if on {
                         hidden.push(d);
@@ -662,19 +798,40 @@ impl Desk {
                     }
                     this.save_settings();
                     cx.notify();
-                })
-                .checked(on),
-            );
+                });
+            });
+            if on {
+                item = item.icon(CarbonIcon::Checkmark);
+            }
+            items.push(item);
         }
-        menu.separator().item(Self::menu_item(
-            desk,
-            crate::tr("Show them all"),
-            |this, _, cx| {
-                this.settings.hidden_details.clear();
-                this.save_settings();
-                cx.notify();
-            },
-        ))
+        let d_all = desk.clone();
+        items.push(MenuItem::divider());
+        items.push(
+            MenuItem::item(crate::tr("Show them all")).on_select(move |_, cx| {
+                d_all.update(cx, |this, cx| {
+                    this.settings.hidden_details.clear();
+                    this.save_settings();
+                    cx.notify();
+                });
+            }),
+        );
+        DropdownMenu::new("details-rows")
+            .kind(DropdownMenuKind::Ghost)
+            .size(DropdownMenuSize::Sm)
+            .label(crate::tr("Choose what shows here"))
+            .open(self.popup == crate::desk::Popup::Details)
+            .on_open_change(move |open, _, cx| {
+                desk.update(cx, |this, cx| {
+                    this.popup = if open {
+                        crate::desk::Popup::Details
+                    } else {
+                        crate::desk::Popup::Closed
+                    };
+                    cx.notify();
+                });
+            })
+            .items(items)
     }
 
     /// Background subagents (`ThreadDetailsSection`).

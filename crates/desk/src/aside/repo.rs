@@ -4,14 +4,15 @@
 //! and the `Pull request` tab with `.pr-box` merge readiness, `Watch` switch,
 //! `ChecksList`, and conflict resolution card.
 
-use std::{cell::RefCell, collections::BTreeSet, rc::Rc, time::SystemTime};
+use std::{collections::BTreeSet, rc::Rc, time::SystemTime};
 
-use gpui::component::{menu::PopupMenu, popover::Popover};
-use gpui::{Context, Div, Entity, FontWeight, SharedString, div, prelude::*, px};
+use gpui::component::popover::Popover;
+use gpui::{AnyElement, Context, Div, FontWeight, SharedString, div, prelude::*, px};
 use u0ui::{
     components::{
-        Badge, BadgeSize, BadgeVariant, Button, ButtonSize, ButtonVariant, FieldSize, Select,
-        SelectType, Switch, SwitchSize, Tooltip, list_box::ListItem as SelectItem,
+        Badge, BadgeSize, BadgeVariant, Button, ButtonSize, ButtonVariant, DropdownMenu,
+        DropdownMenuKind, DropdownMenuSize, FieldSize, MenuItem, Select, SelectType, Switch,
+        SwitchSize, Tooltip, list_box::ListItem as SelectItem,
     },
     icons::{CarbonIcon, Icon},
     t3::review::{Check, ChecksList, ChecksStatus, ReviewDecision, ReviewDecisionBadge},
@@ -53,7 +54,7 @@ impl Desk {
         if s.git_dir().is_some() {
             bar = bar.child(div().flex_1().min_w(px(0.)).child(self.scope_select(s, cx)));
             if self.review.scope == Scope::Branch && !s.git.branches.is_empty() {
-                bar = bar.child(self.compare_chip(faces, s, cx));
+                bar = bar.child(self.compare_chip(s, cx));
             }
         } else {
             bar = bar.child(div().flex_1());
@@ -346,73 +347,60 @@ impl Desk {
     }
 
     /// What the branch is compared with: the main branch, or one chosen.
-    pub(super) fn compare_chip(
-        &self,
-        faces: &Faces,
-        s: &Session,
-        cx: &mut Context<Self>,
-    ) -> Popover {
+    pub(super) fn compare_chip(&self, s: &Session, cx: &mut Context<Self>) -> DropdownMenu {
         let shown = s.git.compare_to.clone().unwrap_or_else(|| "main".into());
-        let chip = ui::opener("compare")
-            .h(px(24.))
-            .px(px(6.))
-            .child(
-                div()
-                    .max_w(px(120.))
-                    .min_w(px(0.))
-                    .font_family(faces.mono.clone())
-                    .text_size(px(crate::style::CAPTION))
-                    .text_color(theme::role(ColorRole::TextSecondary))
-                    .child(Truncate::new("compare-chip-name", shown).mode(TruncateMode::Middle)),
-            )
-            .child(
-                Icon::carbon(CarbonIcon::ChevronDown)
-                    .size_length(px(12.))
-                    .color(theme::role(ColorRole::IconSecondary)),
-            );
         let key = s.key;
-        self.menu(
-            Popup::Compare,
-            chip,
-            move |d, menu, desk, _| d.compare_menu(key, menu, desk),
-            cx,
-        )
-        .anchor(gpui::Anchor::TopRight)
-    }
-
-    /// The other branches: the one it is on compares with nothing.
-    fn compare_menu(&self, key: u64, mut menu: PopupMenu, desk: &Entity<Self>) -> PopupMenu {
-        let Some(s) = self.sessions.at(key) else {
-            return menu;
-        };
-        let others = (s.git.branches.iter()).filter(|b| Some(*b) != s.branch.as_ref());
-        let mut any = false;
-        for b in others {
-            any = true;
+        let desk = cx.entity();
+        let mut items: Vec<MenuItem> = Vec::new();
+        for b in s
+            .git
+            .branches
+            .iter()
+            .filter(|b| Some(*b) != s.branch.as_ref())
+        {
             let chosen = b.clone();
-            menu = menu.item(
-                Self::menu_item(desk, ui::fit(b, 28), move |this, _, cx| {
+            let desk = desk.clone();
+            let mut item = MenuItem::item(ui::fit(b, 28)).on_select(move |_, cx| {
+                let chosen = chosen.clone();
+                desk.update(cx, |this, cx| {
                     if let Some(s) = this.sessions.at_mut(key) {
-                        s.git.compare_to = Some(chosen.clone());
+                        s.git.compare_to = Some(chosen);
                     }
                     this.refresh_diffs(key);
                     cx.notify();
-                })
-                .checked(s.git.compare_to.as_ref() == Some(b)),
+                });
+            });
+            if s.git.compare_to.as_ref() == Some(b) {
+                item = item.icon(CarbonIcon::Checkmark);
+            }
+            items.push(item);
+        }
+        if items.is_empty() {
+            items.push(
+                MenuItem::item(crate::tr("No other branch here to compare with.")).disabled(true),
             );
         }
-        if any {
-            menu
-        } else {
-            menu.label(crate::tr("No other branch here to compare with."))
-        }
+        DropdownMenu::new("compare-branch")
+            .kind(DropdownMenuKind::Ghost)
+            .size(DropdownMenuSize::Sm)
+            .label(ui::fit(&shown, 18))
+            .open(self.popup == Popup::Compare)
+            .on_open_change(move |open, _, cx| {
+                desk.update(cx, |this, cx| {
+                    this.popup = if open { Popup::Compare } else { Popup::Closed };
+                    cx.notify();
+                });
+            })
+            .items(items)
     }
 
     /// Shared `CommitComposer` for the inline diff footer and the Review & Commit right rail.
     pub(super) fn commit_composer(
+        &self,
         id: &'static str,
         s: &Session,
         close_on_commit: bool,
+        warning: Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> CommitComposer {
         fn apply_staged(
@@ -445,6 +433,12 @@ impl Desk {
             .collect();
         let branch = s.branch.as_deref().unwrap_or("HEAD").to_owned();
         let ahead = s.git.upstream.0;
+        let unpushed_sha: Option<String> = s
+            .git
+            .commits
+            .iter()
+            .rfind(|c| c.unpushed)
+            .map(|c| c.id.clone());
         let texts = CommitComposerTexts {
             changes: crate::tr("Changes"),
             staged: Rc::new(|staged, total| {
@@ -464,76 +458,100 @@ impl Desk {
                 }
             }),
             commit_and_push: crate::tr("Commit & push"),
-            ..CommitComposerTexts::default()
+            ahead: Rc::new(move |n| match (n, unpushed_sha.as_deref()) {
+                (1, Some(sha)) => crate::tr_with(
+                    "1 earlier commit isn’t pushed (%{sha}). Commit & push sends it with this one.",
+                    &[("sha", &sha)],
+                ),
+                (1, None) => crate::tr(
+                    "1 earlier commit isn’t pushed. Commit & push sends it with this one.",
+                ),
+                _ => crate::tr_with(
+                    "%{n} earlier commits aren’t pushed. Commit & push sends them with this one.",
+                    &[("n", &n)],
+                ),
+            }),
         };
 
-        let (d_gen, d_commit, d_push) = (desk.clone(), desk.clone(), desk);
+        let (d_toggle, d_gen, d_commit, d_push) = (desk.clone(), desk.clone(), desk.clone(), desk);
         let (paths_commit, paths_push) = (all_paths.clone(), all_paths);
+        let msg_state = self.review.message.clone();
 
         CommitComposer::new(id, files)
+            .message_state(msg_state)
+            .unstaged(s.git.left_out.iter().cloned())
+            .on_toggle_staged(move |path, staged, _, cx| {
+                d_toggle.update(cx, |this, cx| {
+                    if let Some(s) = this.sessions.at_mut(key) {
+                        if staged {
+                            s.git.left_out.remove(path.as_ref());
+                        } else {
+                            s.git.left_out.insert(path.to_string());
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .push_variant(ButtonVariant::Ghost)
+            .when_some(warning, CommitComposer::warning)
             .branch(branch)
             .ahead(ahead)
             .generating(s.git.writing_message)
             .texts(texts)
-            .on_generate(move |setter, window, cx| {
-                let before = d_gen.read(cx).review.message.read(cx).value().to_string();
-                let sub: Rc<RefCell<Option<gpui::Subscription>>> = Rc::default();
-                let sub_drop = sub.clone();
-                let obs = window.observe(&d_gen, cx, move |desk_entity, window, cx| {
-                    let desk = desk_entity.read(cx);
-                    let writing = desk.sessions.at(key).is_some_and(|s| s.git.writing_message);
-                    if writing {
-                        return;
-                    }
-                    let text = desk.review.message.read(cx).value().to_string();
-                    if text != before && !text.trim().is_empty() {
-                        setter(SharedString::from(text), window, cx);
-                    }
-                    sub_drop.borrow_mut().take();
-                });
-                *sub.borrow_mut() = Some(obs);
+            .on_generate(move |_, _, cx| {
                 d_gen.update(cx, |this, cx| this.ask_message(key, cx));
             })
-            .on_commit(move |message, selected, _, cx| {
+            .on_commit(move |message, selected, window, cx| {
                 let paths = paths_commit.clone();
                 d_commit.update(cx, |this, cx| {
                     apply_staged(this, key, close_on_commit, &paths, &selected);
-                    this.git_action(GitAction::Commit(message.trim().to_owned()), cx);
+                    let trimmed = message.trim().to_owned();
+                    this.review
+                        .message
+                        .update(cx, |m, cx| m.set_value("", window, cx));
+                    this.git_action(GitAction::Commit(trimmed), cx);
                 });
             })
-            .on_commit_and_push(move |message, selected, _, cx| {
+            .on_commit_and_push(move |message, selected, window, cx| {
                 let paths = paths_push.clone();
                 d_push.update(cx, |this, cx| {
                     apply_staged(this, key, close_on_commit, &paths, &selected);
-                    this.git_action(GitAction::CommitPush(message.trim().to_owned()), cx);
+                    let trimmed = message.trim().to_owned();
+                    this.review
+                        .message
+                        .update(cx, |m, cx| m.set_value("", window, cx));
+                    this.git_action(GitAction::CommitPush(trimmed), cx);
                 });
             })
     }
 
     /// Inline commit composer under the diff.
-    pub(super) fn commit_form(s: &Session, cx: &mut Context<Self>) -> Div {
+    pub(super) fn commit_form(&self, s: &Session, cx: &mut Context<Self>) -> Div {
         let key = s.key;
+        let can_open_pr = s.git.upstream.2 && s.git.pr.is_none();
         div()
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(Self::commit_composer("diff-commit-composer", s, true, cx))
-            .child(
-                div().flex().px(px(16.)).pb(px(12.)).child(
-                    Tooltip::new(
-                        "do-pr-tip",
-                        Button::new("do-pr", crate::tr("Create PR"))
-                            .variant(ButtonVariant::Secondary)
-                            .size(ButtonSize::Sm)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.ask_pr(key, cx);
-                            })),
-                    )
-                    .content(crate::tr(
-                        "Its title and description by the writer, from the branch's work",
-                    )),
-                ),
-            )
+            .child(self.commit_composer("diff-commit-composer", s, true, None, cx))
+            .when(can_open_pr, |d| {
+                d.child(
+                    div().flex().px(px(16.)).pb(px(12.)).child(
+                        Tooltip::new(
+                            "do-pr-tip",
+                            Button::new("do-pr", crate::tr("Create PR"))
+                                .variant(ButtonVariant::Secondary)
+                                .size(ButtonSize::Sm)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.ask_pr(key, cx);
+                                })),
+                        )
+                        .content(crate::tr(
+                            "Its title and description by the writer, from the branch's work",
+                        )),
+                    ),
+                )
+            })
     }
 
     /// The `Pull request` tab (`RightColumnStates` Column 3).
@@ -663,7 +681,7 @@ impl Desk {
             );
             conds = conds.child(cond_row(
                 CarbonIcon::InProgress,
-                ColorRole::SupportWarning,
+                ColorRole::Interactive,
                 main,
                 None,
             ));
@@ -823,7 +841,10 @@ impl Desk {
                     .variant(ButtonVariant::Ghost)
                     .size(ButtonSize::Sm)
                     .on_click(move |_, _, cx| {
-                        d_refresh.update(cx, |this, _| this.refresh_git(key));
+                        d_refresh.update(cx, |this, cx| {
+                            this.refresh_git(key);
+                            cx.notify();
+                        });
                     }),
             );
 
@@ -887,7 +908,13 @@ impl Desk {
         let watch_row = (pr.state == "open").then(|| {
             let (watching, number) = (s.meta.watch == Some(pr.number), pr.number);
             let agent_name = self.name_of(&s.meta.agent);
-            let last_checked = when::clock(SystemTime::now(), self.settings.twelve);
+            let checked_at = *self
+                .review
+                .pr_checked_at
+                .borrow_mut()
+                .entry(key)
+                .or_insert_with(SystemTime::now);
+            let last_checked = when::clock(checked_at, self.settings.twelve);
             let watch_desc = format!(
                 "{} {}",
                 crate::tr_with(
@@ -1021,42 +1048,48 @@ impl Desk {
                 )
         });
 
-        let opened_by = self
+        let loaded_detail = self
             .forge
             .detail
             .as_ref()
             .and_then(|res| res.as_ref().ok())
-            .filter(|d| d.item.number == pr.number)
-            .map(|d| &d.item)
+            .filter(|d| d.item.number == pr.number);
+        let loaded_item = loaded_detail.map(|d| &d.item).or_else(|| {
+            self.forge
+                .rows
+                .items()
+                .iter()
+                .find(|i| i.number == pr.number)
+        });
+        let author = match loaded_item {
+            Some(item) if item.viewer_authored || item.author.is_empty() => {
+                crate::tr("you").to_string()
+            }
+            Some(item) => item.author.clone(),
+            None if s.meta.worktree.is_some() => crate::tr("you").to_string(),
+            None => s
+                .git
+                .commits
+                .first()
+                .map(|c| c.author.clone())
+                .filter(|a| !a.is_empty())
+                .unwrap_or_else(|| crate::tr("you").to_string()),
+        };
+        let created_clock = loaded_detail
+            .and_then(|d| d.commits.first())
+            .and_then(|c| when::parse(&c.when))
             .or_else(|| {
-                self.forge
-                    .rows
-                    .items()
-                    .iter()
-                    .find(|i| i.number == pr.number)
+                (s.meta.worktree.is_some() && loaded_item.is_none_or(|it| it.viewer_authored))
+                    .then_some(s.meta.begun)
             })
-            .map_or_else(
-                || crate::tr("Opened"),
-                |item| {
-                    let author = if item.viewer_authored || item.author.is_empty() {
-                        crate::tr("you").to_string()
-                    } else {
-                        item.author.clone()
-                    };
-                    let clock = when::parse(&item.updated).map_or_else(
-                        || item.updated.clone(),
-                        |t| when::clock(t, self.settings.twelve),
-                    );
-                    if clock.is_empty() {
-                        crate::tr("Opened")
-                    } else {
-                        crate::tr_with(
-                            "Opened by %{author} at %{time}",
-                            &[("author", &author), ("time", &clock)],
-                        )
-                    }
-                },
-            );
+            .map(|t| when::clock(t, self.settings.twelve));
+        let opened_by = match created_clock.filter(|c| !c.is_empty()) {
+            Some(clock) => crate::tr_with(
+                "Opened by %{author} at %{time}",
+                &[("author", &author), ("time", &clock)],
+            ),
+            None => crate::tr_with("Opened by %{author}", &[("author", &author)]),
+        };
 
         Some(
             div()
@@ -1097,7 +1130,10 @@ impl Desk {
                                         .type_style(TypeStyle::Label01)
                                         .text_color(theme::role(ColorRole::TextSecondary)),
                                 )
-                                .children(decision.map(ReviewDecisionBadge::new)),
+                                .children(
+                                    decision
+                                        .map(|d| ReviewDecisionBadge::new(d).neutral_text(true)),
+                                ),
                         ),
                 )
                 .child(merge_box)

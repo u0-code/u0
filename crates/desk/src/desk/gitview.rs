@@ -14,10 +14,7 @@ use std::{
 
 use gpui::{AppContext as _, Context, Entity, Window};
 
-use gpui::component::{
-    diff::DiffState,
-    input::{InputEvent, InputState, TextareaState},
-};
+use gpui::component::input::{InputEvent, InputState, TextareaState};
 
 use super::Desk;
 use crate::{git::Scope, proto::Call, session::State};
@@ -25,8 +22,8 @@ use crate::{git::Scope, proto::Call, session::State};
 /// The changes in the column beside: which it shows; the commit message
 /// being written and whether its form is open; what you say of a file's
 /// lines (the line being commented on, the line to write it in, and those
-/// said, waiting to go to the agent, with when each was written); gpui-kit's
-/// side-by-side view and fold state.
+/// said, waiting to go to the agent, with when each was written); fold and
+/// selection state, stash drop confirmation, and PR sync timestamps.
 pub struct Review {
     pub scope: Scope,
     pub message: Entity<TextareaState>,
@@ -36,8 +33,6 @@ pub struct Review {
     pub comments: Vec<(PathBuf, usize, String)>,
     /// Timestamp recorded when each draft comment was written.
     pub comment_times: BTreeMap<(PathBuf, usize), SystemTime>,
-    pub diff: Entity<DiffState>,
-    pub shown: Option<(u64, Scope, usize, usize)>,
     /// File fold overrides keyed by relative path for `folded_scope`.
     pub folded_scope: Option<(u64, Scope)>,
     pub folded_files: BTreeMap<String, bool>,
@@ -45,12 +40,23 @@ pub struct Review {
     pub reveal: Option<String>,
     /// The file currently selected in `ReviewCommit`'s `DiffFileTree`.
     pub selected_file: Option<String>,
+    /// Stash index awaiting Carbon `AlertDialog` confirmation before dropping.
+    pub confirm_drop_stash: Option<usize>,
+    /// Last time `Call::ReadPr` was requested for each session key.
+    pub pr_checked_at: RefCell<BTreeMap<u64, SystemTime>>,
     /// Sessions whose usage has already been requested when `Details` opened.
     pub used_asked: RefCell<HashSet<u64>>,
 }
 
 impl Review {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Desk>) -> Self {
+        let message = cx.new(|cx| TextareaState::new(window, cx));
+        cx.subscribe(&message, |_, _, e: &InputEvent, cx| {
+            if matches!(e, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
         let comment =
             cx.new(|cx| InputState::new(window, cx).placeholder(crate::tr("What of this line?")));
         cx.subscribe_in(
@@ -69,18 +75,18 @@ impl Review {
         .detach();
         Self {
             scope: Scope::All,
-            message: cx.new(|cx| TextareaState::new(window, cx)),
+            message,
             committing: false,
             commenting: None,
             comment,
             comments: Vec::new(),
             comment_times: BTreeMap::new(),
-            diff: cx.new(|cx| DiffState::new([], cx)),
-            shown: None,
             folded_scope: None,
             folded_files: BTreeMap::new(),
             reveal: None,
             selected_file: None,
+            confirm_drop_stash: None,
+            pr_checked_at: RefCell::new(BTreeMap::new()),
             used_asked: RefCell::new(HashSet::new()),
         }
     }
@@ -93,9 +99,6 @@ impl Desk {
         let Some(s) = self.sessions.at(key) else {
             return;
         };
-        if s.git_dir().is_none() {
-            return;
-        }
         let Some(dir) = s.git_dir() else { return };
         self.call(
             s.host,
@@ -105,6 +108,10 @@ impl Desk {
             },
         );
         // Without gh there is no answer, and no pull request shown.
+        self.review
+            .pr_checked_at
+            .borrow_mut()
+            .insert(key, SystemTime::now());
         self.call(s.host, Call::ReadPr { dir, key });
     }
 
@@ -179,10 +186,22 @@ impl Desk {
         };
         let calls = std::mem::take(&mut s.placing);
         if !calls.is_empty() {
-            let host = s.host;
+            let (host, working) = (s.host, matches!(s.state, State::Working));
             self.call(host, Call::Place { key, calls });
             // An edit made: the Diff tab shows it now, not at the turn's end.
             self.refresh_diffs(key);
+            if working
+                && self.current == Some(key)
+                && self.settings.proactive_panels
+                && !self.panes.right
+            {
+                self.columns
+                    .entry(key)
+                    .or_default()
+                    .open(super::Surface::Diff);
+                self.panes.whole = false;
+                self.panes.right = true;
+            }
         }
     }
 
@@ -224,10 +243,12 @@ impl Desk {
         if !self.pr_tick.is_multiple_of(2) {
             return;
         }
+        let now = SystemTime::now();
         for s in self.sessions.all.iter().filter(|s| {
             s.git_dir().is_some() && (s.meta.worktree.is_some() || Some(s.key) == self.current)
         }) {
             if let Some(dir) = s.git_dir() {
+                self.review.pr_checked_at.borrow_mut().insert(s.key, now);
                 self.call(s.host, Call::ReadPr { dir, key: s.key });
             }
         }

@@ -395,11 +395,6 @@ pub fn counts(faces: &Faces, added: usize, gone: usize, size: f32) -> Div {
         })
 }
 
-/// Quiet menu trigger button.
-pub fn opener(id: impl Into<gpui::ElementId>) -> Button {
-    Button::new(id).ghost().small()
-}
-
 /// Ghost icon button with accessible label and tooltip.
 pub fn icon_button(
     id: impl Into<gpui::ElementId>,

@@ -12,12 +12,12 @@
 
 use std::rc::Rc;
 
-use gpui::component::{WindowExt as _, scroll::ScrollableElement as _};
-use gpui::{Context, Div, FontWeight, SharedString, StyledText, div, prelude::*, px};
+use gpui::component::scroll::ScrollableElement as _;
+use gpui::{AnyElement, Context, Div, FontWeight, SharedString, StyledText, div, prelude::*, px};
 use u0ui::{
     components::{
-        Button, ButtonSize, ButtonVariant, Checkbox, MenuItem, ToggleGroup, ToggleGroupItem,
-        alert::AlertVariant, toggle::ToggleSize,
+        AlertDialog, Button, ButtonSize, ButtonVariant, Checkbox, MenuItem, ToggleGroup,
+        ToggleGroupItem, toggle::ToggleSize,
     },
     icons::{CarbonIcon, Icon},
     t3::{
@@ -354,7 +354,7 @@ impl Desk {
                 });
             });
 
-        let mode_val = if self.settings.side_by_side {
+        let mode_val = if self.use_split_diff() {
             "split"
         } else {
             "unified"
@@ -368,6 +368,7 @@ impl Desk {
             .on_value_change(move |vals, _, cx| {
                 let split = vals.first().is_some_and(|v| v.as_ref() == "split");
                 d_mode.update(cx, |this, cx| {
+                    this.settings.diff_auto_layout = false;
                     this.settings.side_by_side = split;
                     this.save_settings();
                     cx.notify();
@@ -406,8 +407,8 @@ impl Desk {
             .child(div().flex_none().child(switcher))
     }
 
-    /// 260px left column: `Files` (`DiffFileTree`), `Commits on <branch>` (`CommitRow`),
-    /// and `Stashes` (`StashRow` + warning note).
+    /// 360px left column: `Files` (`DiffFileTree`), `Commits on <branch>` (`CommitRow`),
+    /// and `Stashes` (`StashRow` + warning note + Carbon `AlertDialog` confirmation).
     fn review_left_rail(&self, faces: &Faces, s: &Session, cx: &mut Context<Self>) -> Div {
         let all_files = files_of(s, &self.review.scope).unwrap_or_default();
         let files: Vec<_> = all_files
@@ -527,77 +528,10 @@ impl Desk {
                             this.git_action(GitAction::StashApply { index, pop: true }, cx);
                         });
                     })
-                    .on_drop(move |window, cx| {
-                        let d_drop = d_drop.clone();
-                        let heading = crate::tr_with("Drop stash %{index}?", &[("index", &index)]);
-                        let body = crate::tr("The stashed changes will be removed for good.");
-                        window.open_dialog(cx, move |dialog, _, _| {
-                            let d_confirm = d_drop.clone();
-                            let heading = heading.clone();
-                            let body = body.clone();
-                            dialog
-                                .w(px(420.))
-                                .centered()
-                                .p_0()
-                                .rounded_none()
-                                .border_0()
-                                .bg(theme::role(ColorRole::Layer01))
-                                .close_button(false)
-                                .overlay_closable(true)
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(12.))
-                                        .p(px(16.))
-                                        .child(
-                                            div()
-                                                .type_style(TypeStyle::Heading03)
-                                                .text_color(theme::role(ColorRole::TextPrimary))
-                                                .child(heading),
-                                        )
-                                        .child(
-                                            div()
-                                                .type_style(TypeStyle::Body01)
-                                                .text_color(theme::role(ColorRole::TextSecondary))
-                                                .child(body),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .justify_end()
-                                                .gap(px(8.))
-                                                .pt(px(8.))
-                                                .child(
-                                                    Button::new(
-                                                        "stash-drop-cancel",
-                                                        crate::tr("Cancel"),
-                                                    )
-                                                    .variant(ButtonVariant::Secondary)
-                                                    .size(ButtonSize::Sm)
-                                                    .on_click(|_, window, cx| {
-                                                        window.close_dialog(cx);
-                                                    }),
-                                                )
-                                                .child(
-                                                    Button::new(
-                                                        "stash-drop-ok",
-                                                        crate::tr("Drop stash"),
-                                                    )
-                                                    .variant(ButtonVariant::Destructive)
-                                                    .size(ButtonSize::Sm)
-                                                    .on_click(move |_, window, cx| {
-                                                        window.close_dialog(cx);
-                                                        d_confirm.update(cx, |this, cx| {
-                                                            this.git_action(
-                                                                GitAction::StashDrop(index),
-                                                                cx,
-                                                            );
-                                                        });
-                                                    }),
-                                                ),
-                                        ),
-                                )
+                    .on_drop(move |_, cx| {
+                        d_drop.update(cx, |this, cx| {
+                            this.review.confirm_drop_stash = Some(index);
+                            cx.notify();
                         });
                     }),
                 );
@@ -649,15 +583,45 @@ impl Desk {
             }
         }
 
+        let drop_open = self.review.confirm_drop_stash.is_some();
+        let drop_idx = self.review.confirm_drop_stash.unwrap_or(0);
+        let (d_drop_change, d_drop_act) = (desk.clone(), desk);
+        let drop_alert = AlertDialog::new("rc-stash-drop-alert")
+            .open(drop_open)
+            .on_open_change(move |open, _, cx| {
+                if !open {
+                    d_drop_change.update(cx, |this, cx| {
+                        this.review.confirm_drop_stash = None;
+                        cx.notify();
+                    });
+                }
+            })
+            .title(crate::tr_with(
+                "Drop stash %{index}?",
+                &[("index", &drop_idx)],
+            ))
+            .description(crate::tr("The stashed changes will be removed for good."))
+            .cancel_text(crate::tr("Cancel"))
+            .action_text(crate::tr("Drop stash"))
+            .on_action(move |_, cx| {
+                d_drop_act.update(cx, |this, cx| {
+                    if let Some(ix) = this.review.confirm_drop_stash.take() {
+                        this.git_action(GitAction::StashDrop(ix), cx);
+                    }
+                    cx.notify();
+                });
+            });
+
         div()
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(260.))
+            .w(px(360.))
             .h_full()
             .border_r_1()
             .border_color(theme::role(ColorRole::BorderSubtle01))
             .bg(theme::role(ColorRole::Layer01))
+            .child(drop_alert)
             .child(
                 div()
                     .id("rc-left-rail")
@@ -783,20 +747,47 @@ impl Desk {
             )
         });
 
-        let warn_banner = (comment_count > 0).then(|| {
+        let warn_banner: Option<AnyElement> = (comment_count > 0).then(|| {
             let title = if comment_count == 1 {
-                crate::tr("1 comment isn’t sent yet.")
+                crate::tr("1 comment isn’t sent yet.").to_string()
             } else {
                 crate::tr_with("%{n} comments aren’t sent yet.", &[("n", &comment_count)])
+                    .to_string()
             };
             let body = if comment_count == 1 {
-                crate::tr("Committing now leaves it for a later turn.")
+                crate::tr("Committing now leaves it for a later turn.").to_string()
             } else {
-                crate::tr("Committing now leaves them for a later turn.")
+                crate::tr("Committing now leaves them for a later turn.").to_string()
             };
-            crate::ui::alert("rc-unsent-comments", AlertVariant::Warning)
-                .title(title)
-                .words(body)
+            let full = format!("{title} {body}");
+            let bold_range = 0..title.len();
+            div()
+                .flex()
+                .items_start()
+                .gap(px(8.))
+                .child(
+                    Icon::carbon(CarbonIcon::WarningAltFilled)
+                        .size_length(px(16.))
+                        .color(theme::role(ColorRole::SupportWarning))
+                        .flex_none(),
+                )
+                .child(
+                    div()
+                        .font_family(faces.ui.clone())
+                        .flex_1()
+                        .min_w(px(0.))
+                        .type_style(TypeStyle::Label01)
+                        .text_color(theme::role(ColorRole::TextSecondary))
+                        .child(StyledText::new(full).with_highlights([(
+                            bold_range,
+                            gpui::HighlightStyle {
+                                color: Some(theme::role(ColorRole::TextPrimary)),
+                                font_weight: Some(FontWeight::SEMIBOLD),
+                                ..Default::default()
+                            },
+                        )])),
+                )
+                .into_any_element()
         });
 
         div()
@@ -818,9 +809,14 @@ impl Desk {
                     .p(px(16.))
                     .gap(px(16.))
                     .children(pending_card)
-                    .children(warn_banner)
                     .when(s.git_dir().is_some(), |d| {
-                        d.child(Self::commit_composer("rc-commit-composer", s, false, cx))
+                        d.child(self.commit_composer(
+                            "rc-commit-composer",
+                            s,
+                            false,
+                            warn_banner,
+                            cx,
+                        ))
                     })
                     .overflow_y_scrollbar(),
             )
