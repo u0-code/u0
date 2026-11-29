@@ -3,7 +3,7 @@
 //! list, whether the agent says its modes as modes or as an option.
 
 use agent_client_protocol::v1::schema::SessionConfigOptionCategory as Category;
-use gpui::component::{Selectable as _, popover::Popover};
+use gpui::component::popover::Popover;
 use gpui::{Anchor, Context, Window, div, prelude::*, px};
 use u0ui::{
     components::kbd::Kbd,
@@ -18,7 +18,7 @@ use crate::{
     desk::{Desk, Popup},
     fonts::Faces,
     session::Session,
-    theme, ui,
+    theme,
 };
 
 /// A mode the session can be put in: its id, name and what it does, and
@@ -95,20 +95,18 @@ impl Desk {
     /// The picker's foot: the mode, its Carbon `ModeList` opening upward.
     pub(super) fn mode_button(
         &self,
-        faces: &Faces,
+        _faces: &Faces,
         s: &Session,
         cx: &mut Context<Self>,
     ) -> Option<Popover> {
         let name = Self::mode_name(s)?;
-        let button = ui::opener("picker-mode")
-            .h(px(28.))
-            .selected(self.popup == Popup::ModelMode)
-            .child(
-                ui::text(faces, name)
-                    .text_size(px(crate::style::CAPTION))
-                    .text_color(theme::muted()),
-            )
-            .child(ui::icon("chevron-up", 12.).text_color(theme::faint()));
+        let button = u0ui::t3::composer::ComposerControl::new("picker-mode", name)
+            .icon(if s.planning() {
+                CarbonIcon::View
+            } else {
+                CarbonIcon::Locked
+            })
+            .active(self.popup == Popup::ModelMode);
         Some(
             self.popover(
                 Popup::ModelMode,

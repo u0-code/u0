@@ -13,12 +13,12 @@ use gpui::{
 };
 
 use gpui::component::{
-    Sizable as _,
     input::{InputEvent, InputState},
     message_scroller::{MessageScroller, MessageScrollerState},
-    tab::{Tab, TabBar},
 };
 use u0ui::{
+    components::button::{Button as CarbonButton, ButtonSize, ButtonVariant},
+    icons::{CarbonIcon, Icon as CarbonGlyph},
     t3::{
         Spin,
         timeline::{
@@ -325,24 +325,62 @@ impl Desk {
             return None;
         }
         let tab = |key: u64, mark: Div, title: &str, closable: bool, cx: &mut Context<Self>| {
+            let selected = key == s.key;
             let group = SharedString::from(format!("family-{key}"));
-            Tab::new()
+            div()
+                .id(SharedString::from(format!("family-tab-{key}")))
                 .group(group.clone())
-                .label(title.to_owned())
-                .prefix(mark)
-                .when(closable, |t| {
-                    t.suffix(
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .h(px(32.))
+                .max_w(px(220.))
+                .pl(px(12.))
+                .pr(px(if closable { 2. } else { 12. }))
+                .cursor_pointer()
+                .border_b_2()
+                .border_color(theme::role(if selected {
+                    ColorRole::BorderInteractive
+                } else {
+                    ColorRole::BorderSubtle01
+                }))
+                .when(selected, |d| {
+                    d.bg(theme::role(ColorRole::Layer01))
+                        .text_color(theme::role(ColorRole::TextPrimary))
+                })
+                .when(!selected, |d| {
+                    d.text_color(theme::role(ColorRole::TextSecondary))
+                        .hover(|st| {
+                            st.bg(theme::role(ColorRole::LayerHover01))
+                                .text_color(theme::role(ColorRole::TextPrimary))
+                        })
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.show(key, window, cx);
+                }))
+                .child(mark)
+                .child(
+                    div()
+                        .min_w(px(0.))
+                        .truncate()
+                        .type_style(TypeStyle::BodyCompact01)
+                        .child(title.to_owned()),
+                )
+                .when(closable, |d| {
+                    d.child(
                         div()
                             .invisible()
                             .group_hover(group, gpui::Styled::visible)
-                            .when(key == s.key, gpui::Styled::visible)
+                            .when(selected, gpui::Styled::visible)
                             .child(
-                                ui::icon_button(
+                                CarbonButton::new(
                                     SharedString::from(format!("family-x-{key}")),
-                                    "x",
                                     crate::tr("Hide this tab; it goes on"),
                                 )
-                                .size(px(18.))
+                                .variant(ButtonVariant::Ghost)
+                                .size(ButtonSize::Sm)
+                                .icon(CarbonIcon::Close)
+                                .icon_only(true)
                                 .on_click(cx.listener(
                                     move |this, _, window, cx| {
                                         cx.stop_propagation();
@@ -357,18 +395,18 @@ impl Desk {
                     )
                 })
         };
-        let keys: Vec<u64> = std::iter::once(parent.key)
-            .chain(kids.iter().map(|c| c.key))
-            .collect();
-        let chosen = keys.iter().position(|k| *k == s.key);
-        let mut bar = TabBar::new("family-tabs")
-            .segmented()
-            .small()
-            .max_width(px(220.))
-            .when_some(chosen, TabBar::selected_index)
+        let mut bar = div()
+            .flex()
+            .items_center()
+            .gap(px(1.))
+            .overflow_x_hidden()
             .child(tab(
                 parent.key,
-                div().child(ui::icon("list", 13.).text_color(theme::faint())),
+                div().child(
+                    CarbonGlyph::carbon(CarbonIcon::List)
+                        .size_length(px(14.))
+                        .color(theme::role(ColorRole::IconSecondary)),
+                ),
                 &parent.meta.title,
                 false,
                 cx,
@@ -388,16 +426,9 @@ impl Desk {
                 .w_full()
                 .min_w(px(0.))
                 .px(px(12.))
-                .py(px(6.))
                 .border_b_1()
-                .border_color(theme::border())
-                .child(
-                    bar.on_click(cx.listener(move |this, ix: &usize, window, cx| {
-                        if let Some(key) = keys.get(*ix) {
-                            this.show(*key, window, cx);
-                        }
-                    })),
-                ),
+                .border_color(theme::role(ColorRole::BorderSubtle01))
+                .child(bar),
         )
     }
 

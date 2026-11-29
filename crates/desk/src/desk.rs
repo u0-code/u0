@@ -351,8 +351,6 @@ pub struct Desk {
     /// The PRs and Issues pages.
     pub forge: forge::Forge,
     pub output_scroll: gpui::UniformListScrollHandle,
-    /// gpui-kit's view of each edit opened in the thread, by its card.
-    pub edits: std::cell::RefCell<HashMap<String, Entity<gpui::component::diff::DiffState>>>,
     /// When the registry was last read.
     pub registry_read: Option<std::time::SystemTime>,
     pub(crate) tx: hub::Sender,
@@ -709,7 +707,6 @@ impl Desk {
             viewer: Viewer::new(window, cx),
             forge: forge::Forge::new(&settings::home(), window, cx),
             output_scroll: gpui::UniformListScrollHandle::new(),
-            edits: std::cell::RefCell::default(),
             registry_read: None,
             tx,
             last_host: machines.iter().map(|m| m.host.0).max().unwrap_or(0),
@@ -2543,6 +2540,8 @@ impl Render for Desk {
                 )
             })
             .children(self.zoomed(&faces, window, cx))
+            .children(self.attached_image_dialog(cx))
+            .children(self.thread_dialog_overlay(window, cx))
             .children(self.palette_overlay(window, cx))
             .children(self.notices_overlay(window, cx))
     }

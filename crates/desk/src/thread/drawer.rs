@@ -7,11 +7,9 @@
 use std::rc::Rc;
 
 use gpui::component::{
-    Sizable as _,
-    input::{Input, InputState},
+    input::InputState,
     menu::{ContextMenuExt as _, PopupMenuItem},
     separator::Separator,
-    switch::Switch,
 };
 use gpui::{
     Context, Div, Entity, FontWeight, InteractiveElement as _, KeyDownEvent, MouseButton,
@@ -19,7 +17,14 @@ use gpui::{
     prelude::*, px,
 };
 use u0ui::{
+    components::{
+        button::{Button as CarbonButton, ButtonSize, ButtonVariant},
+        form::FieldSize,
+        input::Input as CarbonInput,
+        switch::{Switch as CarbonSwitch, SwitchSize},
+    },
     t3::workspace::{TerminalDrawer, TerminalTab, TerminalTexts},
+    theme::LayerLevel,
     tokens::{ColorRole, TypeStyle},
     typography::TypeStyled as _,
 };
@@ -32,8 +37,7 @@ use crate::{
     },
     fonts::Faces,
     terminal::Terminal,
-    theme,
-    ui::{self, Weight},
+    theme, ui,
 };
 
 /// How tall the drawer stands (`TerminalBrowser` board: compact 200px bottom drawer).
@@ -249,26 +253,35 @@ impl Desk {
     /// Save, Delete (a script already kept) and Cancel.
     fn script_form(&self, faces: &Faces, cx: &mut Context<Self>) -> Option<Div> {
         let w = self.drawer.writing?;
-        let field = |input: &Entity<InputState>, width: f32| {
-            div()
-                .w(px(width))
-                .font_family(faces.mono.clone())
-                .child(Input::new(input).small())
+        let field = |id: &'static str, input: &Entity<InputState>, width: f32| {
+            div().w(px(width)).font_family(faces.mono.clone()).child(
+                CarbonInput::new(id, input)
+                    .size(FieldSize::Sm)
+                    .layer(LayerLevel::Two),
+            )
         };
         let flag =
             |id: &'static str, label: &'static str, on: bool, set: fn(&mut runs::Writing)| {
+                let desk = cx.entity();
                 div()
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .child(Switch::new(id).small().checked(on).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            if let Some(w) = &mut this.drawer.writing {
-                                set(w);
-                            }
-                            cx.notify();
-                        },
-                    )))
+                    .child(
+                        CarbonSwitch::new(id)
+                            .size(SwitchSize::Sm)
+                            .checked(on)
+                            .on_checked_change(move |checked, _, cx| {
+                                desk.update(cx, |this, cx| {
+                                    if let Some(w) = &mut this.drawer.writing
+                                        && checked != on
+                                    {
+                                        set(w);
+                                    }
+                                    cx.notify();
+                                });
+                            }),
+                    )
                     .child(
                         ui::text(faces, crate::tr(label))
                             .type_style(TypeStyle::Label01)
@@ -286,9 +299,9 @@ impl Desk {
             .bg(theme::role(ColorRole::Layer01))
             .border_b_1()
             .border_color(theme::role(ColorRole::BorderSubtle01))
-            .child(field(&self.drawer.name, 120.))
-            .child(field(&self.drawer.command, 280.))
-            .child(field(&self.drawer.preview, 220.))
+            .child(field("script-name-in", &self.drawer.name, 120.))
+            .child(field("script-cmd-in", &self.drawer.command, 280.))
+            .child(field("script-prev-in", &self.drawer.preview, 220.))
             .child(flag(
                 "script-worktree",
                 "In each new worktree",
@@ -325,23 +338,30 @@ impl Desk {
             ))
             .child(div().flex_1())
             .child(
-                ui::button("script-save", crate::tr("Save"), Weight::Primary)
+                CarbonButton::new("script-save", crate::tr("Save"))
+                    .variant(ButtonVariant::Primary)
+                    .size(ButtonSize::Sm)
                     .on_click(cx.listener(|this, _, _, cx| this.save_script(true, cx))),
             );
         if w.at.is_some() {
             form = form.child(
-                ui::button("script-delete", crate::tr("Delete"), Weight::Quiet)
+                CarbonButton::new("script-delete", crate::tr("Delete"))
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Sm)
                     .on_click(cx.listener(|this, _, _, cx| this.save_script(false, cx))),
             );
         }
-        Some(form.child(
-            ui::button("script-cancel", crate::tr("Cancel"), Weight::Quiet).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.drawer.writing = None;
-                    cx.notify();
-                },
-            )),
-        ))
+        Some(
+            form.child(
+                CarbonButton::new("script-cancel", crate::tr("Cancel"))
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Sm)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.drawer.writing = None;
+                        cx.notify();
+                    })),
+            ),
+        )
     }
 
     /// A terminal's screen, its cursor where keys go; the cells chosen
@@ -667,25 +687,33 @@ impl Desk {
         div().absolute().left(px(PAD + x)).top(px(TOP + y)).child(
             ui::menu("term-chosen")
                 .gap(px(2.))
-                .p(px(4.))
+                .p(px(2.))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .children(name.map(|(agent, name)| {
-                    ui::led_button(
-                        "ask-chosen",
-                        Some(ui::mark(faces, &self.mark_of(&agent), 12.)),
-                        crate::tr_with("Ask %{name} about this", &[("name", &name)]),
-                        Weight::Quiet,
-                    )
-                    .h(px(24.))
-                    .px(px(8.))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.ask_about_terminal(id, window, cx);
-                    }))
+                    div()
+                        .flex()
+                        .items_center()
+                        .pl(px(8.))
+                        .gap(px(4.))
+                        .child(ui::mark(faces, &self.mark_of(&agent), 14.))
+                        .child(
+                            CarbonButton::new(
+                                "ask-chosen",
+                                crate::tr_with("Ask %{name} about this", &[("name", &name)]),
+                            )
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Sm)
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.ask_about_terminal(id, window, cx);
+                                },
+                            )),
+                        )
                 }))
                 .child(
-                    ui::button("copy-chosen", crate::tr("Copy"), Weight::Quiet)
-                        .h(px(24.))
-                        .px(px(8.))
+                    CarbonButton::new("copy-chosen", crate::tr("Copy"))
+                        .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::Sm)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.copy_chosen(id, cx);
                         })),

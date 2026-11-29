@@ -19,7 +19,9 @@ use u0ui::{
     },
     tokens::{ColorRole, TypeStyle},
     typography::TypeStyled as _,
-    u0::thread::{NoteKind, NoteLine},
+    u0::thread::{
+        CheckpointMarker, CheckpointMarkerTexts, NoteKind, NoteLine, TurnFooter, TurnFooterTexts,
+    },
 };
 
 use crate::{
@@ -47,7 +49,12 @@ impl Desk {
     /// diff, as does Show in diff; while nothing goes on, Undo puts the
     /// files back as they were before it (Restore to before, for one not
     /// the latest), and once undone Redo puts its changes back.
-    fn turn_changes(s: &Session, i: usize, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    fn turn_changes(
+        &self,
+        s: &Session,
+        i: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<u0ui::t3::chat::TurnChanges> {
         use u0ui::t3::chat::{TurnChanges, TurnChangesTexts, TurnFile};
         let turn = s.turn_of(i)?;
         let marks = s.turns.get(turn)?;
@@ -76,6 +83,7 @@ impl Desk {
         let (review, open) = (cx.entity(), cx.entity());
         let mut card =
             TurnChanges::new(SharedString::from(format!("changes-{}-{i}", s.key)), files)
+                .review_variant(ButtonVariant::Ghost)
                 .texts(TurnChangesTexts {
                     changed: std::rc::Rc::new(|n| {
                         if n == 1 {
@@ -98,7 +106,7 @@ impl Desk {
                         this.reveal_in_diff(std::path::Path::new(path.as_ref()), cx);
                     });
                 });
-        if idle {
+        if idle && self.guest_machine().is_none() {
             let desk = cx.entity();
             card = card.on_undo(move |window, cx| {
                 desk.update(cx, |this, cx| this.ask_undo(turn, window, cx));
@@ -118,7 +126,7 @@ impl Desk {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         use agent_client_protocol::v1::schema::SessionConfigOptionCategory;
-        use u0ui::t3::timeline::AssistantMessage;
+        use u0ui::t3::timeline::{AssistantMessage, AssistantMessageTexts};
         let end = s.items[you + 1..]
             .iter()
             .position(|x| matches!(x, Item::You(_) | Item::Told(_)))
@@ -136,10 +144,14 @@ impl Desk {
             who = format!("{who} · {model}");
         }
         let head_id = format!("said-{}-{you}", s.key);
-        let group = SharedString::from(format!("{head_id}-group"));
-        let mut head = AssistantMessage::new(SharedString::from(head_id.clone()))
+        let mut head = AssistantMessage::new(SharedString::from(head_id))
             .mark(ui::mark(faces, &self.mark_of(&s.meta.agent), 16.))
-            .model(who);
+            .model(who)
+            .texts(AssistantMessageTexts {
+                copy: crate::tr("Copy"),
+                reply: crate::tr("Quote in your reply"),
+                fork: crate::tr("Branch off after this"),
+            });
         if let Some(secs) = secs {
             head = head.elapsed(secs);
         }
@@ -150,64 +162,33 @@ impl Desk {
                 self.settings.twelve,
             ));
         }
-        let mut actions = div()
-            .absolute()
-            .top_0()
-            .right_0()
-            .h(px(24.))
-            .flex()
-            .items_center()
-            .gap(px(2.))
-            .bg(theme::role(u0ui::tokens::ColorRole::Background))
-            .invisible()
-            .group_hover(group.clone(), gpui::Styled::visible);
         if let Some((at, text)) = answer {
             let key = s.key;
             let idle = matches!(
                 s.state,
                 crate::session::State::Idle | crate::session::State::Closed
             );
-            let (copy, quoted) = (text.clone(), text);
-            actions = actions
-                .child(copy_button(
-                    SharedString::from(format!("{head_id}-copy")),
-                    copy,
-                ))
-                .child(
-                    CarbonButton::new(
-                        SharedString::from(format!("{head_id}-reply")),
-                        crate::tr("Quote in your reply"),
-                    )
-                    .variant(ButtonVariant::Ghost)
-                    .size(ButtonSize::Sm)
-                    .icon(CarbonIcon::Reply)
-                    .icon_only(true)
-                    .on_click(cx.listener(move |this, _, window, cx| {
+            let copy = text.clone();
+            head = head.on_copy(move |_, cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone()));
+            });
+            if self.guest_machine().is_none() {
+                let quoted = text;
+                let desk_reply = cx.entity();
+                head = head.on_reply(move |window, cx| {
+                    desk_reply.update(cx, |this, cx| {
                         this.quote(&quoted, Some((key, at)), window, cx);
-                    })),
-                );
-            if idle && s.through(at).is_some() && self.can_fork(s) {
-                actions = actions.child(
-                    CarbonButton::new(
-                        SharedString::from(format!("{head_id}-fork")),
-                        crate::tr("Branch off after this"),
-                    )
-                    .variant(ButtonVariant::Ghost)
-                    .size(ButtonSize::Sm)
-                    .icon(CarbonIcon::Fork)
-                    .icon_only(true)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.fork_after(key, at, cx);
-                    })),
-                );
+                    });
+                });
+                if idle && s.through(at).is_some() && self.can_fork(s) {
+                    let desk_fork = cx.entity();
+                    head = head.on_fork(move |_, cx| {
+                        desk_fork.update(cx, |this, cx| this.fork_after(key, at, cx));
+                    });
+                }
             }
         }
-        div()
-            .relative()
-            .w_full()
-            .group(group)
-            .child(head)
-            .child(actions)
+        head
     }
 
     fn handoff_menu(
@@ -302,16 +283,106 @@ impl Desk {
                     .into_any_element()
             }
         };
-        let checkpoint_err = s
-            .turn_of(i)
+        let turn_ix = s.turn_of(i);
+        let checkpoint_err = turn_ix
             .and_then(|t| s.turns.get(t))
             .and_then(|t| t.checkpoint_error.as_deref());
+        let changes_card = self.turn_changes(s, i, cx);
+        let idle = !matches!(
+            s.state,
+            crate::session::State::Working | crate::session::State::Opening
+        );
+        let is_guest = self.guest_machine().is_some();
+        let earlier_turn = turn_ix.is_some_and(|t| t + 1 < s.turns.len());
+        let checkpoint_marker = turn_ix
+            .filter(|&t| {
+                changes_card.is_none()
+                    && checkpoint_err.is_none()
+                    && earlier_turn
+                    && s.turns.get(t).and_then(|m| m.before.as_ref()).is_some()
+            })
+            .map(|turn| {
+                let mut marker = CheckpointMarker::new(
+                    SharedString::from(format!("ckpt-{}-{i}", s.key)),
+                    crate::tr("Checkpoint"),
+                )
+                .texts(CheckpointMarkerTexts {
+                    restore: crate::tr("Restore to here"),
+                    files: std::rc::Rc::new(|n| crate::tr_with(" · %{n} files", &[("n", &n)])),
+                });
+                if let Some(t) = s.time_of(i) {
+                    marker = marker.time(when::clock(t, self.settings.twelve));
+                }
+                if idle && !is_guest {
+                    let desk = cx.entity();
+                    marker = marker.on_restore(move |window, cx| {
+                        desk.update(cx, |this, cx| this.ask_undo(turn, window, cx));
+                    });
+                }
+                marker
+            });
+
+        let turn_start = (0..i)
+            .rev()
+            .find(|&k| matches!(s.items[k], Item::You(_) | Item::Told(_)));
+        let turn_answer =
+            (turn_start.map_or(0, |u| u + 1)..i)
+                .rev()
+                .find_map(|k| match &s.items[k] {
+                    Item::Agent(text) => Some((k, text.clone())),
+                    _ => None,
+                });
+        let footer = (self.settings.view == crate::settings::View::Verbose)
+            .then_some(turn_answer)
+            .flatten()
+            .map(|(at, text)| {
+                use agent_client_protocol::v1::schema::SessionConfigOptionCategory;
+                let key = s.key;
+                let mut foot =
+                    TurnFooter::new(SharedString::from(format!("turnfoot-{}-{i}", s.key)))
+                        .texts(TurnFooterTexts {
+                            copy: crate::tr("Copy"),
+                            fork: crate::tr("Branch off after this"),
+                            retry: crate::tr("Try again"),
+                        })
+                        .on_copy(move |_, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+                        });
+                if let Some(model) = Self::option_name(s, &SessionConfigOptionCategory::Model) {
+                    foot = foot.model(model);
+                }
+                if let Some(t) = s.time_of(i) {
+                    foot = foot.time(when::clock(t, self.settings.twelve));
+                }
+                if idle && !is_guest {
+                    if s.through(at).is_some() && self.can_fork(s) {
+                        let desk_fork = cx.entity();
+                        foot = foot.on_fork(move |_, cx| {
+                            desk_fork.update(cx, |this, cx| this.fork_after(key, at, cx));
+                        });
+                    }
+                    if let Some(you_ix) = turn_start.filter(|&u| matches!(s.items[u], Item::You(_)))
+                        && s.meta.id.is_some()
+                    {
+                        let desk_retry = cx.entity();
+                        foot = foot.on_retry(move |window, cx| {
+                            desk_retry.update(cx, |this, cx| {
+                                this.rewind(key, you_ix, false, window, cx);
+                            });
+                        });
+                    }
+                }
+                foot
+            });
+
         div()
             .flex()
             .flex_col()
             .gap(px(6.))
             .child(body)
-            .children(Self::turn_changes(s, i, cx))
+            .children(changes_card)
+            .children(checkpoint_marker)
+            .children(footer)
             .when_some(checkpoint_err, |d, why| {
                 let title = crate::tr("This turn can't be undone");
                 let msg = crate::tr_with(
@@ -343,7 +414,9 @@ impl Desk {
     ) -> Div {
         let id = SharedString::from(format!("trouble-{}-{i}", s.key));
         let latest = !s.items[i..].iter().any(|x| matches!(x, Item::You(_)));
-        if !latest || !text.to_lowercase().contains("limit") {
+        let low = text.to_lowercase();
+        let is_limit = low.contains("limit") || low.contains("quota") || low.contains("rate");
+        if !latest || !is_limit {
             return div().child(ui::trouble(id, text.to_owned()));
         }
         let key = s.key;

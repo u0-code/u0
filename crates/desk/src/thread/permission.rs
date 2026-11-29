@@ -7,19 +7,23 @@ use agent_client_protocol::v1::schema::{PermissionOptionKind, ToolCallContent, T
 use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};
 use serde_json::Value;
 use u0ui::{
+    components::{
+        button::{Button as CarbonButton, ButtonSize, ButtonVariant},
+        textarea::Textarea as CarbonTextarea,
+    },
     icons::{CarbonIcon, Icon as CarbonGlyph},
     t3::timeline::{ApprovalCard, ApprovalKind, ApprovalOption},
+    theme::LayerLevel,
     tokens::{ColorRole, TypeStyle},
     typography::TypeStyled as _,
 };
 
-use super::{given, meta};
+use super::given;
 use crate::{
     acp::Asker,
     desk::Desk,
     fonts::Faces,
     session::{Asked, Session},
-    ui::{self, Weight},
     when,
 };
 
@@ -443,7 +447,7 @@ impl Desk {
     )]
     fn tell_editor(
         &self,
-        faces: &Faces,
+        _faces: &Faces,
         key: &str,
         name: &str,
         at: u64,
@@ -465,17 +469,14 @@ impl Desk {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(meta(faces, label))
             .child(
-                div()
-                    .px(px(10.))
-                    .py(px(6.))
-                    .bg(crate::theme::role(u0ui::tokens::ColorRole::Field02))
-                    .border_b_1()
-                    .border_color(crate::theme::role(u0ui::tokens::ColorRole::BorderStrong01))
-                    .child(
-                        gpui::component::input::Textarea::new(&self.tell_input).appearance(false),
-                    ),
+                CarbonTextarea::new(
+                    SharedString::from(format!("{key}-tell-area")),
+                    &self.tell_input,
+                )
+                .label(label)
+                .layer(LayerLevel::Two)
+                .rows(2),
             )
             .child(
                 div()
@@ -483,23 +484,20 @@ impl Desk {
                     .items_center()
                     .gap(px(8.))
                     .child(
-                        ui::button(
-                            SharedString::from(format!("{key}-tell-send")),
-                            submit,
-                            Weight::Primary,
-                        )
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
+                        CarbonButton::new(SharedString::from(format!("{key}-tell-send")), submit)
+                            .variant(ButtonVariant::Primary)
+                            .size(ButtonSize::Sm)
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 this.reject_and_tell(at, request, revise, window, cx);
-                            },
-                        )),
+                            })),
                     )
                     .child(
-                        ui::button(
+                        CarbonButton::new(
                             SharedString::from(format!("{key}-tell-back")),
                             crate::tr("Back to the options"),
-                            Weight::Quiet,
                         )
+                        .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::Sm)
                         .on_click(cx.listener(|this, _, window, cx| this.cancel_tell(window, cx))),
                     ),
             )

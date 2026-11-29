@@ -225,23 +225,29 @@ impl Desk {
         )
         .when(focused, |d| {
             d.child(
-                ui::icon_button(
+                Button::new(
                     "split-toggle-drawer",
-                    "terminal",
                     crate::keys::hint(cx, &crate::tr("Terminal"), "drawer"),
                 )
+                .variant(ButtonVariant::Ghost)
+                .size(ButtonSize::Sm)
+                .icon(CarbonIcon::Terminal)
+                .icon_only(true)
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_drawer(window, cx))),
             )
             .child(
-                ui::icon_button(
+                Button::new(
                     "split-toggle-aside",
-                    "panel-right",
                     crate::keys::hint(
                         cx,
                         &crate::tr("Show or hide the right column"),
                         "right_column",
                     ),
                 )
+                .variant(ButtonVariant::Ghost)
+                .size(ButtonSize::Sm)
+                .icon(CarbonIcon::RightPanelOpen)
+                .icon_only(true)
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_aside(cx))),
             )
         })

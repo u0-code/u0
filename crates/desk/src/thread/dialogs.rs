@@ -5,26 +5,22 @@
 use std::time::SystemTime;
 
 use gpui::component::{
-    WindowExt as _,
     input::{InputEvent, InputState},
     scroll::ScrollableElement as _,
 };
-use gpui::{
-    AnyElement, Context, Div, Entity, FontWeight, SharedString, Window, div, prelude::*, px,
-};
+use gpui::{AnyElement, Context, Entity, SharedString, Window, div, prelude::*, px};
 use u0ui::{
     components::{
-        Button, ButtonSize, ButtonVariant, Checkbox, RadioGroup, RadioGroupItem, RadioOrientation,
-        alert::AlertVariant,
+        AlertDialog, Checkbox, Dialog, DialogSize, RadioGroup, RadioGroupItem, RadioOrientation,
+        alert::{Alert, AlertVariant},
     },
-    icons::CarbonIcon,
     tokens::{ColorRole, TypeStyle},
     typography::TypeStyled as _,
     u0::{fields, primitives::TimeField},
 };
 
 use crate::{
-    desk::{Desk, Later, Over, Place, lists},
+    desk::{Desk, Later, Place, lists},
     fonts,
     git::Scope,
     github::Kind,
@@ -33,8 +29,18 @@ use crate::{
     theme, when,
 };
 
+/// Which thread modal is currently open over the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActiveDialog {
+    Undo,
+    Snooze,
+    LinkPr,
+    Delete,
+}
+
 /// Ephemeral form state for the thread modals.
 pub struct ThreadDialogs {
+    pub active: Option<ActiveDialog>,
     pub snooze_keys: Vec<u64>,
     pub snooze_choice: String,
     pub snooze_date: Entity<InputState>,
@@ -65,6 +71,7 @@ impl ThreadDialogs {
         })
         .detach();
         Self {
+            active: None,
             snooze_keys: Vec::new(),
             snooze_choice: "tomorrow".into(),
             snooze_date,
@@ -80,91 +87,6 @@ impl ThreadDialogs {
     }
 }
 
-/// Carbon `.dlg-modal` frame: `layer-01` ground, square corners, top-right
-/// ghost Close icon button, `16px` body padding and `32px` right-aligned footer.
-fn modal_frame(
-    eyebrow: impl Into<SharedString>,
-    heading: impl Into<SharedString>,
-    body: impl IntoElement,
-    footer: Vec<AnyElement>,
-) -> Div {
-    div()
-        .relative()
-        .flex()
-        .flex_col()
-        .w_full()
-        .bg(theme::role(ColorRole::Layer01))
-        .text_color(theme::role(ColorRole::TextPrimary))
-        .child(
-            div().absolute().top(px(8.)).right(px(8.)).child(
-                Button::new("dlg-close", crate::tr("Close"))
-                    .variant(ButtonVariant::Ghost)
-                    .size(ButtonSize::Sm)
-                    .icon(CarbonIcon::Close)
-                    .icon_only(true)
-                    .on_click(|_, window, cx| window.close_dialog(cx)),
-            ),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(12.))
-                .pt(px(16.))
-                .px(px(16.))
-                .pb(px(24.))
-                .child(
-                    div()
-                        .pr(px(40.))
-                        .mb(px(-4.))
-                        .type_style(TypeStyle::Label01)
-                        .text_color(theme::role(ColorRole::TextSecondary))
-                        .child(eyebrow.into()),
-                )
-                .child(
-                    div()
-                        .pr(px(32.))
-                        .type_style(TypeStyle::Heading03)
-                        .font_weight(FontWeight::NORMAL)
-                        .text_color(theme::role(ColorRole::TextPrimary))
-                        .child(heading.into()),
-                )
-                .child(body),
-        )
-        .child(
-            div()
-                .flex()
-                .justify_end()
-                .gap(px(8.))
-                .px(px(16.))
-                .pb(px(16.))
-                .children(footer),
-        )
-}
-
-fn open_carbon_modal(
-    width: f32,
-    draw: fn(&mut Desk, &mut Window, &mut Context<Desk>) -> AnyElement,
-    window: &mut Window,
-    cx: &mut Context<Desk>,
-) {
-    let desk = cx.entity();
-    let shown = cx.new(|cx| Over::new(desk, draw, cx));
-    window.open_dialog(cx, move |dialog, _, _| {
-        // Carbon's modal stands in the middle of the window, over its scrim.
-        dialog
-            .w(px(width))
-            .centered()
-            .p_0()
-            .rounded_none()
-            .border_0()
-            .bg(theme::role(ColorRole::Layer01))
-            .close_button(false)
-            .overlay_closable(true)
-            .child(shown.clone())
-    });
-}
-
 /// Reset time mentioned in the session's latest limit note, if any.
 fn session_limit_reset(s: &Session, now: SystemTime) -> Option<SystemTime> {
     s.items.iter().rev().find_map(|item| match item {
@@ -177,9 +99,28 @@ fn session_limit_reset(s: &Session, now: SystemTime) -> Option<SystemTime> {
 }
 
 impl Desk {
+    /// Active thread dialog (`u0ui::components::{Dialog, AlertDialog}`), if open.
+    pub(crate) fn thread_dialog_overlay(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        match self.dialogs.active? {
+            ActiveDialog::Undo => self.undo_dialog_view(cx),
+            ActiveDialog::Snooze => self.snooze_dialog_view(window, cx),
+            ActiveDialog::LinkPr => self.link_pr_dialog_view(window, cx),
+            ActiveDialog::Delete => self.delete_dialog_view(cx),
+        }
+    }
+
+    fn close_thread_dialog(&mut self, cx: &mut Context<Self>) {
+        self.dialogs.active = None;
+        cx.notify();
+    }
+
     /// Confirm before restoring files to before `turn` when `turn` changed
     /// files; Redo runs immediately.
-    pub fn ask_undo(&mut self, turn: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn ask_undo(&mut self, turn: usize, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(s) = self.session() else { return };
         let undone = s.redo.as_ref().is_some_and(|(t, _)| *t == turn);
         let has_files = s
@@ -192,13 +133,12 @@ impl Desk {
             return;
         }
         self.dialogs.undo_turn = Some((s.key, turn));
-        open_carbon_modal(480., Self::undo_dialog_view, window, cx);
+        self.dialogs.active = Some(ActiveDialog::Undo);
+        cx.notify();
     }
 
-    fn undo_dialog_view(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let Some((key, turn)) = self.dialogs.undo_turn else {
-            return div().into_any_element();
-        };
+    fn undo_dialog_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (key, turn) = self.dialogs.undo_turn?;
         let faces = fonts::faces(cx).clone();
         let files = self
             .sessions
@@ -244,8 +184,8 @@ impl Desk {
                     })
                     .cursor_pointer()
                     .hover(|st| st.bg(theme::role(ColorRole::LayerHover02)))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        window.close_dialog(cx);
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.dialogs.active = None;
                         this.show_changes(Scope::Turn(turn), cx);
                     }))
                     .child(
@@ -272,43 +212,44 @@ impl Desk {
                     )),
             );
         }
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .child(
-                div()
-                    .type_style(TypeStyle::Body01)
-                    .text_color(theme::role(ColorRole::TextSecondary))
-                    .child(crate::tr(
-                        "Only files go back; the thread stays. Your uncommitted work is kept.",
-                    )),
-            )
-            .child(tree);
         let ok_label = if n == 1 {
             crate::tr("Undo 1 file change")
         } else {
             crate::tr_with("Undo %{n} file changes", &[("n", &n)])
         };
-        let desk = cx.entity();
-        let footer = vec![
-            Button::new("undo-cancel", crate::tr("Cancel"))
-                .variant(ButtonVariant::Secondary)
-                .size(ButtonSize::Sm)
-                .on_click(|_, window, cx| window.close_dialog(cx))
-                .into_any_element(),
-            Button::new("undo-confirm", ok_label)
-                .size(ButtonSize::Sm)
-                .on_click(move |_, window, cx| {
-                    window.close_dialog(cx);
-                    desk.update(cx, |d, cx| {
+        let desk_close = cx.entity();
+        let desk_cancel = cx.entity();
+        let desk_ok = cx.entity();
+        Some(
+            Dialog::new("undo-dialog")
+                .open(true)
+                .size(DialogSize::Sm)
+                .label(eyebrow)
+                .title(heading)
+                .description(crate::tr(
+                    "Only files go back; the thread stays. Your uncommitted work is kept.",
+                ))
+                .close_label(crate::tr("Close"))
+                .secondary_text(crate::tr("Cancel"))
+                .primary_text(ok_label)
+                .on_open_change(move |open, _, cx| {
+                    if !open {
+                        desk_close.update(cx, Desk::close_thread_dialog);
+                    }
+                })
+                .on_secondary(move |_, cx| {
+                    desk_cancel.update(cx, Desk::close_thread_dialog);
+                })
+                .on_primary(move |_, cx| {
+                    desk_ok.update(cx, |d, cx| {
+                        d.dialogs.active = None;
                         d.current = Some(key);
                         d.undo(turn, cx);
                     });
                 })
+                .child(tree)
                 .into_any_element(),
-        ];
-        modal_frame(eyebrow, heading, body, footer).into_any_element()
+        )
     }
 
     /// Open the Carbon Snooze modal (`Dialogs` board) for `keys`.
@@ -339,10 +280,14 @@ impl Desk {
         self.dialogs.snooze_time = "09:00".into();
         self.dialogs.snooze_keys = keys;
         self.popup = crate::desk::Popup::Closed;
-        open_carbon_modal(440., Self::snooze_dialog_view, window, cx);
+        self.dialogs.active = Some(ActiveDialog::Snooze);
+        cx.notify();
     }
 
-    fn snooze_dialog_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn snooze_dialog_view(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.dialogs.snooze_keys.is_empty() {
+            return None;
+        }
         let now = SystemTime::now();
         let twelve = self.settings.twelve;
         let heading = match self.dialogs.snooze_keys.as_slice() {
@@ -459,22 +404,35 @@ impl Desk {
             .gap(px(14.))
             .child(group)
             .child(custom_row);
+        let desk_close = cx.entity();
+        let desk_cancel = cx.entity();
         let desk_ok = cx.entity();
-        let footer = vec![
-            Button::new("snooze-cancel", crate::tr("Cancel"))
-                .variant(ButtonVariant::Secondary)
-                .size(ButtonSize::Sm)
-                .on_click(|_, window, cx| window.close_dialog(cx))
-                .into_any_element(),
-            Button::new("snooze-ok", crate::tr("Snooze thread"))
-                .size(ButtonSize::Sm)
-                .on_click(move |_, window, cx| {
-                    window.close_dialog(cx);
-                    desk_ok.update(cx, Desk::confirm_snooze_dialog);
+        Some(
+            Dialog::new("snooze-dialog")
+                .open(true)
+                .size(DialogSize::Sm)
+                .label(crate::tr("Snooze"))
+                .title(heading)
+                .close_label(crate::tr("Close"))
+                .secondary_text(crate::tr("Cancel"))
+                .primary_text(crate::tr("Snooze thread"))
+                .on_open_change(move |open, _, cx| {
+                    if !open {
+                        desk_close.update(cx, Desk::close_thread_dialog);
+                    }
                 })
+                .on_secondary(move |_, cx| {
+                    desk_cancel.update(cx, Desk::close_thread_dialog);
+                })
+                .on_primary(move |_, cx| {
+                    desk_ok.update(cx, |d, cx| {
+                        d.dialogs.active = None;
+                        d.confirm_snooze_dialog(cx);
+                    });
+                })
+                .child(body)
                 .into_any_element(),
-        ];
-        modal_frame(crate::tr("Snooze"), heading, body, footer).into_any_element()
+        )
     }
 
     fn confirm_snooze_dialog(&mut self, cx: &mut Context<Self>) {
@@ -523,13 +481,12 @@ impl Desk {
             .update(cx, |i, cx| i.set_value("", window, cx));
         self.want_offers();
         self.popup = crate::desk::Popup::Closed;
-        open_carbon_modal(460., Self::link_pr_dialog_view, window, cx);
+        self.dialogs.active = Some(ActiveDialog::LinkPr);
+        cx.notify();
     }
 
-    fn link_pr_dialog_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let Some(key) = self.dialogs.link_key else {
-            return div().into_any_element();
-        };
+    fn link_pr_dialog_view(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let key = self.dialogs.link_key?;
         let faces = fonts::faces(cx).clone();
         let eyebrow = self
             .sessions
@@ -623,14 +580,6 @@ impl Desk {
             .gap(px(12.))
             .child(
                 div()
-                    .type_style(TypeStyle::Body01)
-                    .text_color(theme::role(ColorRole::TextSecondary))
-                    .child(crate::tr(
-                        "The thread follows the PR's checks and reviews until it merges.",
-                    )),
-            )
-            .child(
-                div()
                     .flex()
                     .flex_col()
                     .gap(px(4.))
@@ -661,20 +610,34 @@ impl Desk {
                         });
                     }),
             );
+        let desk_close = cx.entity();
+        let desk_cancel = cx.entity();
         let desk_ok = cx.entity();
         let can_link = self.dialogs.link_chosen.is_some();
-        let footer = vec![
-            Button::new("link-pr-cancel", crate::tr("Cancel"))
-                .variant(ButtonVariant::Secondary)
-                .size(ButtonSize::Sm)
-                .on_click(|_, window, cx| window.close_dialog(cx))
-                .into_any_element(),
-            Button::new("link-pr-ok", crate::tr("Link pull request"))
-                .size(ButtonSize::Sm)
-                .disabled(!can_link)
-                .on_click(move |_, window, cx| {
-                    window.close_dialog(cx);
+        Some(
+            Dialog::new("link-pr-dialog")
+                .open(true)
+                .size(DialogSize::Sm)
+                .label(eyebrow)
+                .title(crate::tr("Link a pull request"))
+                .description(crate::tr(
+                    "The thread follows the PR's checks and reviews until it merges.",
+                ))
+                .close_label(crate::tr("Close"))
+                .secondary_text(crate::tr("Cancel"))
+                .primary_text(crate::tr("Link pull request"))
+                .primary_disabled(!can_link)
+                .on_open_change(move |open, _, cx| {
+                    if !open {
+                        desk_close.update(cx, Desk::close_thread_dialog);
+                    }
+                })
+                .on_secondary(move |_, cx| {
+                    desk_cancel.update(cx, Desk::close_thread_dialog);
+                })
+                .on_primary(move |_, cx| {
                     desk_ok.update(cx, |d, cx| {
+                        d.dialogs.active = None;
                         if let Some((number, title)) = d.dialogs.link_chosen.take() {
                             d.link(
                                 key,
@@ -692,9 +655,9 @@ impl Desk {
                         }
                     });
                 })
+                .child(body)
                 .into_any_element(),
-        ];
-        modal_frame(eyebrow, crate::tr("Link a pull request"), body, footer).into_any_element()
+        )
     }
 
     /// Open the Carbon Delete thread alertdialog (`Dialogs` board), warning
@@ -702,7 +665,7 @@ impl Desk {
     pub fn open_delete_dialog(
         &mut self,
         keys: Vec<u64>,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if keys.is_empty() {
@@ -711,13 +674,14 @@ impl Desk {
         self.dialogs.delete_keys = keys;
         self.dialogs.delete_keep_wt = false;
         self.popup = crate::desk::Popup::Closed;
-        open_carbon_modal(460., Self::delete_dialog_view, window, cx);
+        self.dialogs.active = Some(ActiveDialog::Delete);
+        cx.notify();
     }
 
-    fn delete_dialog_view(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn delete_dialog_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let keys = self.dialogs.delete_keys.clone();
         if keys.is_empty() {
-            return div().into_any_element();
+            return None;
         }
         let sole_wt = match keys.as_slice() {
             [only] => self
@@ -762,15 +726,12 @@ impl Desk {
         } else {
             crate::tr("This permanently clears conversation history for this thread.")
         };
-        let mut body = div().flex().flex_col().gap(px(12.)).child(
-            div()
-                .type_style(TypeStyle::Body01)
-                .text_color(theme::role(ColorRole::TextSecondary))
-                .child(desc),
-        );
+        let mut extra = div().flex().flex_col().gap(px(12.));
+        let mut has_extra = false;
         if !dirty.is_empty()
             && let Some(wt) = &sole_wt
         {
+            has_extra = true;
             let warn_title = if dirty.len() == 1 {
                 crate::tr("1 uncommitted file")
             } else {
@@ -781,15 +742,18 @@ impl Desk {
                 "On %{branch}, %{files} are not in any commit. They go too.",
                 &[("branch", &wt.branch), ("files", &listed)],
             );
-            body = body.child(
-                crate::ui::alert("delete-dirty-alert", AlertVariant::Warning)
+            extra = extra.child(
+                Alert::new("delete-dirty-alert")
+                    .variant(AlertVariant::Warning)
+                    .full_width(true)
                     .title(warn_title)
                     .words(warn_desc),
             );
         }
         if sole_wt.is_some() {
+            has_extra = true;
             let desk_keep = cx.entity();
-            body = body.child(
+            extra = extra.child(
                 Checkbox::new("delete-keep-worktree")
                     .label(crate::tr("Keep the worktree folder on disk"))
                     .checked(self.dialogs.delete_keep_wt)
@@ -801,31 +765,39 @@ impl Desk {
                     }),
             );
         }
+        let desk_close = cx.entity();
         let desk_ok = cx.entity();
-        let footer = vec![
-            Button::new("del-cancel", crate::tr("Cancel"))
-                .variant(ButtonVariant::Secondary)
-                .size(ButtonSize::Sm)
-                .on_click(|_, window, cx| window.close_dialog(cx))
-                .into_any_element(),
-            Button::new("del-confirm", crate::tr("Delete thread"))
-                .variant(ButtonVariant::Destructive)
-                .size(ButtonSize::Sm)
-                .on_click(move |_, window, cx| {
-                    window.close_dialog(cx);
-                    desk_ok.update(cx, |d, cx| {
-                        let keys = std::mem::take(&mut d.dialogs.delete_keys);
-                        if d.dialogs.delete_keep_wt
-                            && let [only] = keys.as_slice()
-                        {
-                            d.keep_worktree.insert(*only);
-                        }
-                        d.undoable(lists::Undone::Delete, &keys, cx);
-                    });
-                })
-                .into_any_element(),
-        ];
-        modal_frame(crate::tr("Delete"), heading, body, footer).into_any_element()
+        let mut dlg = AlertDialog::new("delete-dialog")
+            .open(true)
+            .size(DialogSize::Sm)
+            .label(crate::tr("Delete"))
+            .title(heading)
+            .description(desc)
+            .close_label(crate::tr("Close"))
+            .cancel_text(crate::tr("Cancel"))
+            .action_text(crate::tr("Delete thread"))
+            .danger(true)
+            .on_open_change(move |open, _, cx| {
+                if !open {
+                    desk_close.update(cx, Desk::close_thread_dialog);
+                }
+            })
+            .on_action(move |_, cx| {
+                desk_ok.update(cx, |d, cx| {
+                    d.dialogs.active = None;
+                    let keys = std::mem::take(&mut d.dialogs.delete_keys);
+                    if d.dialogs.delete_keep_wt
+                        && let [only] = keys.as_slice()
+                    {
+                        d.keep_worktree.insert(*only);
+                    }
+                    d.undoable(lists::Undone::Delete, &keys, cx);
+                });
+            });
+        if has_extra {
+            dlg = dlg.child(extra);
+        }
+        Some(dlg.into_any_element())
     }
 }
 

@@ -11,7 +11,7 @@ use std::path::Path;
 use gpui::component::{
     diff::{
         Diff, DiffAnnotation, DiffChangeIndicator, DiffFile, DiffFileStatus as KitStatus,
-        DiffInlineUnit, DiffLinePosition, DiffMode, DiffSide, DiffState,
+        DiffInlineUnit, DiffLinePosition, DiffMode, DiffSide,
     },
     scroll::ScrollableElement as _,
 };
@@ -1315,32 +1315,28 @@ impl Desk {
         )
     }
 
-    /// An edit in the thread, `key` naming its card: gpui-kit's view of it,
+    /// An edit in the thread, `key` naming its card: Carbon `u0ui::DiffView`
+    /// (`+/-` gutter marks, `LayerAccent01` hunk headers, word highlights),
     /// as tall as its lines up to `LINES_SHOWN`, the rest scrolled to.
     pub(crate) fn edit_view(
         &self,
         key: &str,
         file: &FileDiff,
-        cx: &mut Context<Self>,
+        _cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let state = self
-            .edits
-            .borrow_mut()
-            .entry(key.to_owned())
-            .or_insert_with(|| cx.new(|cx| DiffState::new(parsed(&[file]), cx)))
-            .clone();
-        let rows = file
-            .patch
-            .lines()
-            .filter(|l| !l.starts_with("---") && !l.starts_with("+++"))
-            .count();
-        div().h(px(ROW * rows.min(LINES_SHOWN) as f32 + 8.)).child(
-            Diff::new(&state)
-                .size_full()
-                .header_visible(false)
-                .soft_wrap(self.settings.diff_wrap)
-                .change_indicator(DiffChangeIndicator::Bars),
-        )
+        let hunks = parse_hunks(&file.patch, self.settings.highlight_words);
+        let rows: usize = hunks
+            .iter()
+            .map(|h| 1 + h.lines.len())
+            .sum::<usize>()
+            .max(1);
+        div()
+            .id(SharedString::from(format!("edit-diff-scroll-{key}")))
+            .max_h(px(ROW * rows.min(LINES_SHOWN) as f32 + 2.))
+            .border_1()
+            .border_color(theme::role(ColorRole::BorderSubtle01))
+            .overflow_y_scrollbar()
+            .child(DiffView::new(SharedString::from(format!("edit-dfv-{key}"))).hunks(hunks))
     }
 }
 

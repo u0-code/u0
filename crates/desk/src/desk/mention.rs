@@ -75,6 +75,8 @@ pub struct Composer {
     pub editing_queued: Option<(u64, String)>,
     /// Attached excerpt chip index currently showing its preview card.
     pub previewing_chip: Option<usize>,
+    /// Attached image index currently open in the full-size `Dialog` viewer.
+    pub viewing_attached: Option<usize>,
     pub stashed: Vec<Stashed>,
     pub recalled: Option<usize>,
     pub suggested: Option<(u64, String)>,
@@ -228,6 +230,7 @@ impl Composer {
             held: None,
             editing_queued: None,
             previewing_chip: None,
+            viewing_attached: None,
             stashed: Vec::new(),
             recalled: None,
             suggested: None,
@@ -928,6 +931,7 @@ impl Desk {
         }
         self.composer.noting = None;
         self.composer.previewing_chip = None;
+        self.composer.viewing_attached = None;
         cx.notify();
     }
 
@@ -1014,6 +1018,7 @@ impl Desk {
         swap_draft(&mut c.draft, &mut c.drafts, from, to);
         c.noting = None;
         c.previewing_chip = None;
+        c.viewing_attached = None;
     }
 
     /// A session dragged onto the composer: named in what you write, as

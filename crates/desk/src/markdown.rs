@@ -621,7 +621,11 @@ fn code_actions(desk: &WeakEntity<Desk>, lang: &str, code: &str) -> Div {
         .gap(px(2.))
         .when(shell, |d| {
             d.child(
-                ui::icon_button("run", "play", crate::tr("Run it in a terminal of yours"))
+                u0ui::components::Button::new("run", crate::tr("Run it in a terminal of yours"))
+                    .variant(u0ui::components::ButtonVariant::Ghost)
+                    .size(u0ui::components::ButtonSize::Sm)
+                    .icon(u0ui::icons::CarbonIcon::Play)
+                    .icon_only(true)
                     .on_click(move |_, window, cx| {
                         let _ =
                             desk.update(cx, |d, cx| d.open_terminal(Some(&command), window, cx));
@@ -629,9 +633,14 @@ fn code_actions(desk: &WeakEntity<Desk>, lang: &str, code: &str) -> Div {
             )
         })
         .child(
-            ui::icon_button("copy", "copy", crate::tr("Copy")).on_click(move |_, _, cx| {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone()));
-            }),
+            u0ui::components::Button::new("copy", crate::tr("Copy"))
+                .variant(u0ui::components::ButtonVariant::Ghost)
+                .size(u0ui::components::ButtonSize::Sm)
+                .icon(u0ui::icons::CarbonIcon::Copy)
+                .icon_only(true)
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone()));
+                }),
         )
 }
 

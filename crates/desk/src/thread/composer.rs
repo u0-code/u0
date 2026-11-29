@@ -7,8 +7,8 @@
 //! effort, mode, context meter, dictation and `ComposerPrimaryActions`).
 
 use gpui::component::{
-    Selectable as _, Sizable as _,
-    input::{Enter, Escape, IndentInline, Input as KitInput, MoveDown, MoveUp, Textarea},
+    Sizable as _,
+    input::{Enter, Escape, IndentInline, MoveDown, MoveUp, Textarea},
     menu::PopupMenu,
     popover::Popover,
     progress::ProgressCircle,
@@ -22,6 +22,9 @@ use gpui::{
 use u0ui::{
     components::{
         button::{Button as CarbonButton, ButtonSize, ButtonVariant},
+        dialog::{Dialog, DialogSize},
+        form::FieldSize,
+        input::Input as CarbonInput,
         kbd::Kbd,
     },
     icons::{CarbonIcon, Icon as CarbonGlyph},
@@ -32,6 +35,7 @@ use u0ui::{
         PrimaryActionTexts, ReadOnlyComposerBar, VoiceInputPill, VoiceState, VoiceTexts,
     },
     t3::timeline::{WorkingIndicator, WorkingState},
+    theme::LayerLevel,
     tokens::{ColorRole, TypeStyle},
     typography::TypeStyled as _,
     u0::composer::{
@@ -839,17 +843,11 @@ impl Desk {
 
     /// `+` attach trigger in the Carbon footer left group.
     fn add_menu(&self, s: &Session, cx: &mut Context<Self>) -> Popover {
-        let button = ui::opener("add")
-            .size(px(32.))
-            .px(px(0.))
-            .rounded(px(0.))
-            .justify_center()
-            .child(
-                CarbonGlyph::carbon(CarbonIcon::Add)
-                    .size_length(px(16.))
-                    .color(theme::role(ColorRole::IconPrimary)),
-            )
-            .tooltip(crate::tr("Add files, a window, a folder"));
+        let button = CarbonButton::new("add", crate::tr("Add files, a window, a folder"))
+            .variant(ButtonVariant::Ghost)
+            .size(ButtonSize::Sm)
+            .icon(CarbonIcon::Add)
+            .icon_only(true);
         let able = s.state == State::Draft
             && self
                 .slot(s.host, &s.meta.agent)
@@ -1052,12 +1050,13 @@ impl Desk {
                         CarbonButton::new("sign-in-now", crate::tr("Sign in"))
                             .variant(ButtonVariant::Primary)
                             .size(ButtonSize::Sm)
+                            .icon(CarbonIcon::Launch)
                             .on_click(move |_, _, cx| {
                                 desk_in.update(cx, |this, cx| this.sign_in_agent(host, &a, cx));
                             }),
                     )
                     .action(
-                        CarbonButton::new("signed-in", crate::tr("I've signed in"))
+                        CarbonButton::new("signed-in", crate::tr("I’ve signed in"))
                             .variant(ButtonVariant::Ghost)
                             .size(ButtonSize::Sm)
                             .on_click(move |_, _, cx| {
@@ -1517,10 +1516,9 @@ impl Desk {
                                 }),
                                 ..AttachmentTexts::default()
                             })
-                            .on_open(move |name, window, cx| {
+                            .on_open(move |name, _, cx| {
                                 if let Some(&(_, ix)) = opened.iter().find(|(n, _)| *n == name) {
-                                    desk_open
-                                        .update(cx, |this, cx| this.view_image(ix, window, cx));
+                                    desk_open.update(cx, |this, cx| this.view_image(ix, cx));
                                 }
                             })
                             .on_remove(move |name, _, cx| {
@@ -1537,38 +1535,53 @@ impl Desk {
         )
     }
 
-    /// The attached image `n` at full size in `ImageViewer`, in a dialog
-    /// that fits the window; a click outside it or Escape closes it.
-    fn view_image(&self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
-        use gpui::component::WindowExt as _;
+    /// Open attached image `n` at full size in a Carbon `Dialog`.
+    fn view_image(&mut self, n: usize, cx: &mut Context<Self>) {
+        if matches!(
+            self.composer.draft.attached.get(n),
+            Some(mention::Attached::Image { .. })
+        ) {
+            self.composer.viewing_attached = Some(n);
+            cx.notify();
+        }
+    }
+
+    /// Carbon `Dialog` showing the currently opened composer attachment image.
+    pub(crate) fn attached_image_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let n = self.composer.viewing_attached?;
         let Some(mention::Attached::Image { mime, bytes }) = self.composer.draft.attached.get(n)
         else {
-            return;
+            return None;
         };
         let picture = std::sync::Arc::new(gpui::Image::from_bytes(
             gpui::ImageFormat::from_mime_type(mime.as_str()).unwrap_or(gpui::ImageFormat::Png),
             bytes.clone(),
         ));
-        let bytes = bytes.clone();
         let name = crate::tr_with("Image %{n}", &[("n", &(n + 1))]);
-        window.open_dialog(cx, move |dialog, window, _| {
-            let room = window.viewport_size();
-            let w = (room.width * 0.72).min(px(960.));
-            dialog
-                .w(w)
-                .p_0()
-                .rounded_none()
-                .border_0()
-                .bg(theme::role(ColorRole::Layer01))
-                .overlay_closable(true)
+        let desk_close = cx.entity();
+        Some(
+            Dialog::new("attached-image-dialog")
+                .open(true)
+                .size(DialogSize::Lg)
+                .passive(true)
                 .title(name.clone())
+                .close_label(crate::tr("Close"))
+                .on_open_change(move |open, _, cx| {
+                    if !open {
+                        desk_close.update(cx, |this, cx| {
+                            this.composer.viewing_attached = None;
+                            cx.notify();
+                        });
+                    }
+                })
                 .child(super::image_viewer(
                     SharedString::from(format!("attached-image-viewer-{n}")),
-                    name.clone(),
-                    gpui::ImageSource::Image(picture.clone()),
-                    &bytes,
+                    name,
+                    gpui::ImageSource::Image(picture),
+                    bytes,
                 ))
-        });
+                .into_any_element(),
+        )
     }
 
     /// Expanded excerpt preview (`ComposerChip`) and note field when a text
@@ -1604,17 +1617,11 @@ impl Desk {
                 .items_center()
                 .gap(px(8.))
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .h(px(32.))
-                        .px(px(8.))
-                        .flex()
-                        .items_center()
-                        .bg(theme::role(ColorRole::Field02))
-                        .border_b_1()
-                        .border_color(theme::role(ColorRole::BorderStrong01))
-                        .child(KitInput::new(&self.composer.note).appearance(false).small()),
+                    div().flex_1().min_w(px(0.)).child(
+                        CarbonInput::new("chip-note-input", &self.composer.note)
+                            .size(FieldSize::Sm)
+                            .layer(LayerLevel::Two),
+                    ),
                 )
                 .when(has_origin, |d| {
                     d.child(

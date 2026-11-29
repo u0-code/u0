@@ -3,11 +3,15 @@
 //! with its list over it.
 
 use gpui::component::{
-    button::Button,
     menu::{PopupMenu, PopupMenuItem},
     popover::Popover,
 };
 use gpui::{Context, Div, Entity, SharedString, Window, div, prelude::*, px};
+use u0ui::{
+    components::button::{Button as CarbonButton, ButtonSize, ButtonVariant},
+    icons::CarbonIcon,
+    t3::composer::ComposerControl,
+};
 
 use super::composer::over_line;
 use crate::{
@@ -19,17 +23,25 @@ use crate::{
 impl Desk {
     /// The mark that opens `popup`: its icon, and how many it holds when
     /// it holds any.
-    fn popup_chip(faces: &Faces, icon: &'static str, count: usize, tip: &'static str) -> Button {
-        ui::opener(SharedString::from(format!("chip-{icon}")))
-            .h(px(26.))
-            .px(px(8.))
-            .rounded(px(0.))
-            .text_color(theme::role(u0ui::tokens::ColorRole::TextSecondary))
-            .child(ui::icon(icon, 14.))
-            .when(count > 0, |d| {
-                d.child(ui::text(faces, count.to_string()).text_size(px(crate::style::CAPTION)))
-            })
-            .tooltip(crate::tr(tip))
+    fn popup_chip(
+        _faces: &Faces,
+        icon: &'static str,
+        count: usize,
+        tip: &'static str,
+        open: bool,
+    ) -> ComposerControl {
+        let carbon_icon = match icon {
+            "archive" => CarbonIcon::Archive,
+            _ => CarbonIcon::Time,
+        };
+        let label = if count > 0 {
+            SharedString::from(count.to_string())
+        } else {
+            crate::tr(tip)
+        };
+        ComposerControl::new(SharedString::from(format!("chip-{icon}")), label)
+            .icon(carbon_icon)
+            .active(open)
     }
 
     /// What you put aside (⌘S): a mark with how many, and under it each,
@@ -40,7 +52,8 @@ impl Desk {
             faces,
             "archive",
             self.composer.stashed.len(),
-            "Put aside (⌘S), to take back (⌘S on an empty line)",
+            "Stash",
+            self.popup == Popup::Stash,
         );
         let faces = faces.clone();
         over_line(self.menu(
@@ -68,8 +81,11 @@ impl Desk {
                 .items_center()
                 .gap(px(10.))
                 .child(
-                    ui::icon_button(id.clone(), "x", crate::tr("Let it go"))
-                        .size(px(22.))
+                    CarbonButton::new(id.clone(), crate::tr("Let it go"))
+                        .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::Sm)
+                        .icon(CarbonIcon::Close)
+                        .icon_only(true)
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
                             desk.update(cx, |d, cx| {
@@ -129,7 +145,13 @@ impl Desk {
         s: &crate::session::Session,
         cx: &mut Context<Self>,
     ) -> Popover {
-        let mark = Self::popup_chip(faces, "clock", self.waiting_in(s).len(), "Say it later");
+        let mark = Self::popup_chip(
+            faces,
+            "clock",
+            self.waiting_in(s).len(),
+            "Say it later",
+            self.popup == Popup::Later,
+        );
         let (faces, key) = (faces.clone(), s.key);
         over_line(self.menu(
             Popup::Later,
