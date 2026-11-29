@@ -97,16 +97,24 @@ impl Desk {
     }
 
     /// The lines of the session on screen, now; none for a draft not begun.
-    fn lines_now(&self) -> Vec<Line> {
-        self.session()
-            .map_or_else(Vec::new, |s| self.session_lines(s))
+    fn lines_now(&self) -> (Vec<Line>, Vec<u64>) {
+        let Some(s) = self.session() else {
+            return (Vec::new(), Vec::new());
+        };
+        let lines = self.session_lines(s);
+        let stamps = lines
+            .iter()
+            .map(|l| line_stamp(s, l, &self.expanded))
+            .collect();
+        (lines, stamps)
     }
 
     /// Bring the list in step with the session on screen: another session
     /// starts it afresh; in the same one, what follows the first line that
-    /// changed is measured again. A thread read at its foot follows it.
+    /// changed is measured again, and surviving rows whose underlying item
+    /// mutated in place are remeasured without disturbing the scroll anchor.
     pub(crate) fn sync_lines(&mut self, cx: &mut App) {
-        let lines = self.lines_now();
+        let (lines, stamps) = self.lines_now();
         let (old, now) = (self.lines.len(), lines.len());
         if self.lines_of == self.current {
             let same = self
@@ -115,15 +123,24 @@ impl Desk {
                 .zip(&lines)
                 .take_while(|(a, b)| a == b)
                 .count();
+            let mutated = changed_stamps(&self.line_stamps, &stamps, same);
             if same < old || same < now {
                 self.list
                     .update(cx, |l, cx| l.splice(same..old, now - same, cx));
+            }
+            if !mutated.is_empty() {
+                self.list.update(cx, |l, cx| {
+                    for ix in mutated {
+                        l.remeasure_items(ix..ix + 1, cx);
+                    }
+                });
             }
         } else {
             self.lines_of = self.current;
             self.list.update(cx, |l, cx| l.reset(now, cx));
         }
         self.lines = lines;
+        self.line_stamps = stamps;
         if let Some(item) = self.reveal.take()
             && let Some(ix) = self.lines.iter().position(|l| match l {
                 Line::Item(i) => *i == item,
@@ -173,7 +190,7 @@ impl Desk {
             Line::Item(i) | Line::Work(WorkGroup { from: i, .. }) => Some(*i),
             _ => None,
         });
-        let yours = |i: &usize| matches!(s.items[*i], Item::You(_));
+        let yours = |i: &usize| matches!(s.items.get(*i), Some(Item::You(_)));
         let to = if ahead {
             (at.map_or(0, |a| a + 1)..s.items.len()).find(yours)
         } else {
@@ -440,6 +457,9 @@ impl Desk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if self.lines_of != self.current {
+            return div().into_any_element();
+        }
         let faces = fonts::faces(cx).clone();
         let (Some(line), Some(s)) = (self.lines.get(ix), self.session()) else {
             return div().into_any_element();
@@ -465,16 +485,35 @@ impl Desk {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let pane = if window.is_some() { "m" } else { "s" };
+        let row_id = SharedString::from(match line {
+            Line::Head => format!("tl-{pane}-{}-head", s.key),
+            Line::Said(you) => format!("tl-{pane}-{}-said-{you}", s.key),
+            Line::Work(w) => format!("tl-{pane}-{}-work-{}", s.key, w.from),
+            Line::Item(i) => format!("tl-{pane}-{}-item-{i}", s.key),
+            Line::Since => format!("tl-{pane}-{}-since", s.key),
+            Line::State => format!("tl-{pane}-{}-state", s.key),
+        });
         let gap = match (before, line) {
             (None, _) => 16.,
-            (Some(_), Line::Item(i)) if matches!(s.items[*i], Item::You(_) | Item::Told(_)) => 24.,
+            (Some(_), Line::Item(i))
+                if matches!(s.items.get(*i), Some(Item::You(_) | Item::Told(_))) =>
+            {
+                24.
+            }
             (Some(_), _) => 12.,
         };
         let el: AnyElement = match line {
             Line::Head => self.turn_header(faces, s, cx).into_any_element(),
             Line::Said(you) => self.said_head(faces, s, *you, cx).into_any_element(),
             Line::Work(w) => self.work_log(faces, s, w, cx),
-            Line::Item(i) => self.item(faces, s, *i, &s.items[*i], window, cx),
+            Line::Item(i) => {
+                if let Some(it) = s.items.get(*i) {
+                    self.item(faces, s, *i, it, window, cx)
+                } else {
+                    div().into_any_element()
+                }
+            }
             Line::Since => {
                 let unread = s.seen.map_or(0, |n| s.items.len().saturating_sub(n));
                 let label = if unread <= 1 {
@@ -546,6 +585,7 @@ impl Desk {
             },
         };
         div()
+            .id(row_id)
             .w_full()
             .flex()
             .justify_center()
@@ -728,5 +768,256 @@ impl Desk {
                 .child(switch)
                 .child(bar),
         )
+    }
+}
+
+/// Indices within `0..limit` whose content stamp changed while their `Line`
+/// variant and item index stayed equal.
+fn changed_stamps(old: &[u64], now: &[u64], limit: usize) -> Vec<usize> {
+    let cap = limit.min(old.len()).min(now.len());
+    (0..cap).filter(|&ix| old[ix] != now[ix]).collect()
+}
+
+fn state_stamp(state: &State, h: &mut impl std::hash::Hasher) {
+    use std::hash::Hash as _;
+    match state {
+        State::Idle => 0u8.hash(h),
+        State::Opening => 1u8.hash(h),
+        State::Working => 2u8.hash(h),
+        State::SignIn => 3u8.hash(h),
+        State::Closed => 4u8.hash(h),
+        State::Broken(why) => {
+            5u8.hash(h);
+            why.hash(h);
+        }
+        State::Draft => 6u8.hash(h),
+    }
+}
+
+fn item_stamp(s: &Session, ix: usize, item: &Item, h: &mut impl std::hash::Hasher) {
+    use std::hash::Hash as _;
+    match item {
+        Item::You(text) => {
+            0u8.hash(h);
+            text.hash(h);
+            let mut k = ix + 1;
+            while let Some(next) = s.items.get(k) {
+                match next {
+                    Item::File { name, uri } => {
+                        name.hash(h);
+                        uri.hash(h);
+                    }
+                    Item::Image { yours: true, .. } => {}
+                    _ => break,
+                }
+                k += 1;
+            }
+        }
+        Item::Agent(text) => {
+            1u8.hash(h);
+            text.hash(h);
+        }
+        Item::Thought { text, secs } => {
+            2u8.hash(h);
+            text.hash(h);
+            secs.hash(h);
+        }
+        Item::Tool(tool) => {
+            3u8.hash(h);
+            tool.call.tool_call_id.0.hash(h);
+            tool.call.title.hash(h);
+            std::mem::discriminant(&tool.call.status).hash(h);
+            tool.call.content.len().hash(h);
+            for c in &tool.call.content {
+                format!("{c:?}").len().hash(h);
+            }
+            tool.took.map(|d| d.as_secs()).hash(h);
+        }
+        Item::Asked(asked) => {
+            4u8.hash(h);
+            asked.id.hash(h);
+            asked.chosen.as_ref().map(|(n, _)| n).hash(h);
+            asked.noted.hash(h);
+        }
+        Item::Elicited(elicit) => {
+            5u8.hash(h);
+            elicit.id.hash(h);
+            elicit.answered.hash(h);
+        }
+        Item::Plan(plan) => {
+            6u8.hash(h);
+            plan.entries.len().hash(h);
+            for e in &plan.entries {
+                e.content.hash(h);
+                std::mem::discriminant(&e.status).hash(h);
+            }
+        }
+        Item::Note { text, trouble } => {
+            7u8.hash(h);
+            text.hash(h);
+            trouble.hash(h);
+        }
+        Item::Image { image, yours } => {
+            8u8.hash(h);
+            image.bytes.len().hash(h);
+            yours.hash(h);
+        }
+        Item::File { name, uri } => {
+            9u8.hash(h);
+            name.hash(h);
+            uri.hash(h);
+        }
+        Item::Child {
+            id,
+            title,
+            role,
+            task,
+            answer,
+        } => {
+            10u8.hash(h);
+            id.0.hash(h);
+            title.hash(h);
+            role.hash(h);
+            task.hash(h);
+            answer.hash(h);
+        }
+        Item::Told(text) => {
+            11u8.hash(h);
+            text.hash(h);
+        }
+        Item::Compacted {
+            before,
+            after,
+            summary,
+        } => {
+            12u8.hash(h);
+            before.hash(h);
+            after.hash(h);
+            summary.hash(h);
+        }
+        Item::Ended { reason, secs } => {
+            13u8.hash(h);
+            std::mem::discriminant(reason).hash(h);
+            secs.hash(h);
+            if let Some(turn_ix) = s.turn_of(ix)
+                && let Some(turn) = s.turns.get(turn_ix)
+            {
+                turn.before.hash(h);
+                turn.after.hash(h);
+                turn.diff.as_ref().map(Vec::len).hash(h);
+                turn.checkpoint_error.hash(h);
+            }
+        }
+    }
+}
+
+/// Deterministic content fingerprint for one projected `Line` of `s` so
+/// in-place item mutations invalidate cached row heights without polling clocks.
+fn line_stamp(s: &Session, line: &Line, expanded: &HashSet<String>) -> u64 {
+    use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+    let mut h = DefaultHasher::new();
+    match line {
+        Line::Head => {
+            0u8.hash(&mut h);
+            s.setup.hash(&mut h);
+            s.holding.len().hash(&mut h);
+            s.meta.worktree.as_ref().map(|w| &w.branch).hash(&mut h);
+            s.handoff_agent().hash(&mut h);
+            state_stamp(&s.state, &mut h);
+        }
+        Line::Said(you) => {
+            1u8.hash(&mut h);
+            you.hash(&mut h);
+            let after = s.items.get(you + 1..).unwrap_or(&[]);
+            let end = after
+                .iter()
+                .position(|x| matches!(x, Item::You(_) | Item::Told(_)))
+                .map_or(s.items.len(), |p| you + 1 + p);
+            let turn_items = s.items.get(you + 1..end).unwrap_or(&[]);
+            let secs = turn_items.iter().find_map(|x| match x {
+                Item::Ended { secs, .. } => Some(*secs),
+                _ => None,
+            });
+            let has_answer = turn_items.iter().any(|x| matches!(x, Item::Agent(_)));
+            secs.hash(&mut h);
+            has_answer.hash(&mut h);
+            matches!(s.state, State::Idle | State::Closed).hash(&mut h);
+        }
+        Line::Work(w) => {
+            2u8.hash(&mut h);
+            w.from.hash(&mut h);
+            w.live.hash(&mut h);
+            w.open.hash(&mut h);
+            w.secs.hash(&mut h);
+            expanded
+                .contains(&fold::turn_key(s.key, w.from))
+                .hash(&mut h);
+            for &idx in &w.steps {
+                if let Some(it) = s.items.get(idx) {
+                    item_stamp(s, idx, it, &mut h);
+                    if let Item::Tool(t) = it {
+                        expanded.contains(&super::tool_key(s.key, t)).hash(&mut h);
+                    } else if matches!(it, Item::Thought { .. }) {
+                        expanded.contains(&format!("{}-{idx}", s.key)).hash(&mut h);
+                    }
+                }
+            }
+            for &idx in &w.children {
+                if let Some(it) = s.items.get(idx) {
+                    item_stamp(s, idx, it, &mut h);
+                }
+            }
+            if let Some(&first_child) = w.children.first() {
+                expanded
+                    .contains(&format!("subbar-open-{}-{first_child}", s.key))
+                    .hash(&mut h);
+            }
+        }
+        Line::Item(i) => {
+            3u8.hash(&mut h);
+            i.hash(&mut h);
+            if let Some(it) = s.items.get(*i) {
+                item_stamp(s, *i, it, &mut h);
+            }
+        }
+        Line::Since => {
+            4u8.hash(&mut h);
+            s.seen.hash(&mut h);
+            s.items.len().hash(&mut h);
+        }
+        Line::State => {
+            5u8.hash(&mut h);
+            s.items.is_empty().hash(&mut h);
+            state_stamp(&s.state, &mut h);
+        }
+    }
+    h.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changed_stamps_reports_only_surviving_rows_whose_content_mutated() {
+        assert_eq!(
+            changed_stamps(&[10, 20, 30], &[10, 20, 30], 3),
+            Vec::<usize>::new()
+        );
+        assert_eq!(changed_stamps(&[10, 20, 30], &[10, 21, 99], 2), vec![1]);
+    }
+
+    #[test]
+    fn line_stamp_changes_when_streamed_agent_text_grows_in_place() {
+        let mut s = Session::new(1, "claude-code", "/tmp".into());
+        s.items.push(Item::You("hi".into()));
+        s.items.push(Item::Agent("first line".into()));
+        let expanded = HashSet::new();
+        let line = Line::Item(1);
+        let before = line_stamp(&s, &line, &expanded);
+        s.items[1] = Item::Agent("first line\nsecond line\nthird line".into());
+        let after = line_stamp(&s, &line, &expanded);
+        assert_ne!(before, after);
+        assert_eq!(after, line_stamp(&s, &line, &expanded));
     }
 }

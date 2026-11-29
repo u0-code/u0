@@ -127,16 +127,18 @@ impl Desk {
     ) -> impl IntoElement {
         use agent_client_protocol::v1::schema::SessionConfigOptionCategory;
         use u0ui::t3::timeline::{AssistantMessage, AssistantMessageTexts};
-        let end = s.items[you + 1..]
+        let after = s.items.get(you + 1..).unwrap_or(&[]);
+        let end = after
             .iter()
             .position(|x| matches!(x, Item::You(_) | Item::Told(_)))
             .map_or(s.items.len(), |p| you + 1 + p);
-        let secs = s.items[you + 1..end].iter().find_map(|x| match x {
+        let turn_items = s.items.get(you + 1..end).unwrap_or(&[]);
+        let secs = turn_items.iter().find_map(|x| match x {
             Item::Ended { secs, .. } => Some(*secs),
             _ => None,
         });
-        let answer = (you + 1..end).rev().find_map(|k| match &s.items[k] {
-            Item::Agent(text) => Some((k, text.clone())),
+        let answer = (you + 1..end).rev().find_map(|k| match s.items.get(k) {
+            Some(Item::Agent(text)) => Some((k, text.clone())),
             _ => None,
         });
         let mut who = self.short_name_of(&s.meta.agent);
@@ -329,12 +331,12 @@ impl Desk {
 
         let turn_start = (0..i)
             .rev()
-            .find(|&k| matches!(s.items[k], Item::You(_) | Item::Told(_)));
+            .find(|&k| matches!(s.items.get(k), Some(Item::You(_) | Item::Told(_))));
         let turn_answer =
             (turn_start.map_or(0, |u| u + 1)..i)
                 .rev()
-                .find_map(|k| match &s.items[k] {
-                    Item::Agent(text) => Some((k, text.clone())),
+                .find_map(|k| match s.items.get(k) {
+                    Some(Item::Agent(text)) => Some((k, text.clone())),
                     _ => None,
                 });
         let footer = (self.settings.view == crate::settings::View::Verbose)
@@ -366,7 +368,8 @@ impl Desk {
                             desk_fork.update(cx, |this, cx| this.fork_after(key, at, cx));
                         });
                     }
-                    if let Some(you_ix) = turn_start.filter(|&u| matches!(s.items[u], Item::You(_)))
+                    if let Some(you_ix) =
+                        turn_start.filter(|&u| matches!(s.items.get(u), Some(Item::You(_))))
                         && s.meta.id.is_some()
                     {
                         let desk_retry = cx.entity();
@@ -418,7 +421,12 @@ impl Desk {
         cx: &mut Context<Self>,
     ) -> Div {
         let id = SharedString::from(format!("trouble-{}-{i}", s.key));
-        let latest = !s.items[i..].iter().any(|x| matches!(x, Item::You(_)));
+        let latest = !s
+            .items
+            .get(i..)
+            .unwrap_or(&[])
+            .iter()
+            .any(|x| matches!(x, Item::You(_)));
         let low = text.to_lowercase();
         let is_limit = low.contains("limit") || low.contains("quota") || low.contains("rate");
         if !latest || !is_limit {

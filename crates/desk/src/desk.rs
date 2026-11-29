@@ -340,6 +340,7 @@ pub struct Desk {
     /// session they are of; an item to bring into view once it is drawn.
     pub list: Entity<gpui::component::message_scroller::MessageScrollerState>,
     pub lines: Vec<crate::thread::Line>,
+    pub line_stamps: Vec<u64>,
     pub lines_of: Option<u64>,
     pub reveal: Option<usize>,
     pub find: crate::thread::Find,
@@ -706,6 +707,7 @@ impl Desk {
             held: HashMap::new(),
             list: cx.new(|cx| gpui::component::message_scroller::MessageScrollerState::new(0, cx)),
             lines: Vec::new(),
+            line_stamps: Vec::new(),
             lines_of: None,
             reveal: None,
             find: crate::thread::Find::new(window, cx),

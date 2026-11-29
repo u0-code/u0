@@ -1223,20 +1223,23 @@ impl Desk {
             }
         }
 
-        let decline = CarbonButton::new("form-decline", crate::tr("Decline"))
-            .variant(ButtonVariant::Ghost)
-            .size(ButtonSize::Sm)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                let no = CreateElicitationResponse::new(ElicitationAction::Decline);
-                this.answer_form(
-                    &agent,
-                    key,
-                    id,
-                    Answer::Form(no),
-                    &crate::tr("Declined"),
-                    cx,
-                );
-            }));
+        let decline = CarbonButton::new(
+            SharedString::from(format!("form-decline-{key}-{id}")),
+            crate::tr("Decline"),
+        )
+        .variant(ButtonVariant::Ghost)
+        .size(ButtonSize::Sm)
+        .on_click(cx.listener(move |this, _, _, cx| {
+            let no = CreateElicitationResponse::new(ElicitationAction::Decline);
+            this.answer_form(
+                &agent,
+                key,
+                id,
+                Answer::Form(no),
+                &crate::tr("Declined"),
+                cx,
+            );
+        }));
         div()
             .flex()
             .flex_col()

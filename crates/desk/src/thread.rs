@@ -1523,7 +1523,10 @@ impl Desk {
                 });
             });
         }
-        let latest = !s.items[i + 1..]
+        let latest = !s
+            .items
+            .get(i + 1..)
+            .unwrap_or(&[])
             .iter()
             .any(|x| matches!(x, Item::Plan(_) | Item::You(_)));
         let resting = matches!(
@@ -1688,8 +1691,8 @@ impl Desk {
         let pure_summary = w.children.is_empty()
             && w.steps.iter().all(|&idx| {
                 matches!(
-                    &s.items[idx],
-                    Item::Tool(tool) if tool.call.kind != ToolKind::Execute && !has_body(tool)
+                    s.items.get(idx),
+                    Some(Item::Tool(tool)) if tool.call.kind != ToolKind::Execute && !has_body(tool)
                 )
             });
         if pure_summary {
@@ -1697,7 +1700,7 @@ impl Desk {
                 .steps
                 .iter()
                 .filter_map(|&idx| {
-                    let Item::Tool(tool) = &s.items[idx] else {
+                    let Some(Item::Tool(tool)) = s.items.get(idx) else {
                         return None;
                     };
                     let call = &tool.call;
@@ -1811,11 +1814,11 @@ impl Desk {
         let mut list = div().flex().flex_col().mt(px(4.));
 
         for &idx in &w.steps {
-            match &s.items[idx] {
-                Item::Thought { text, secs } => {
+            match s.items.get(idx) {
+                Some(Item::Thought { text, secs }) => {
                     list = list.child(self.work_thought(s, idx, w.live, is_guest, text, *secs));
                 }
-                Item::Tool(tool) => {
+                Some(Item::Tool(tool)) => {
                     list = list.child(self.work_tool(faces, s, w.live, tool, cx));
                 }
                 _ => {}

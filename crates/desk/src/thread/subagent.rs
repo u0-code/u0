@@ -90,8 +90,8 @@ impl Desk {
     ) -> Option<Div> {
         let entries: Vec<(Option<&Session>, SubagentStatus)> = children
             .iter()
-            .filter_map(|&idx| match &s.items[idx] {
-                Item::Child { id, .. } => {
+            .filter_map(|&idx| match s.items.get(idx) {
+                Some(Item::Child { id, .. }) => {
                     let child = self
                         .sessions
                         .all

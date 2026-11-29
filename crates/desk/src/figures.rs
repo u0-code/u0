@@ -120,7 +120,30 @@ fn key(c: gpui::Rgba) -> u32 {
 }
 
 /// `source` drawn as `kind` is, in `colour`.
+///
+/// Third-party diagram and formula parsers (`mermaid-rs-renderer`, `ratex`,
+/// `usvg`) are called inside `catch_unwind` so a malformed block scrolled
+/// into view inside `AppKit`'s scroll callback degrades to an inline error card
+/// instead of aborting the process.
 fn draw(kind: &Kind, source: &str, colour: gpui::Rgba) -> Result<Drawn, String> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        draw_inner(kind, source, colour)
+    })) {
+        Ok(res) => res,
+        Err(payload) => {
+            let why = if let Some(s) = payload.downcast_ref::<&str>() {
+                (*s).to_owned()
+            } else if let Some(s) = payload.downcast_ref::<String>() {
+                s.clone()
+            } else {
+                String::from("layout panicked")
+            };
+            Err(why)
+        }
+    }
+}
+
+fn draw_inner(kind: &Kind, source: &str, colour: gpui::Rgba) -> Result<Drawn, String> {
     let (svg, baseline) = match kind {
         Kind::Mermaid => (mermaid(source, colour)?, 0.),
         Kind::Math { display } => tex(source, *display, colour)?,
@@ -483,6 +506,12 @@ mod tests {
     #[test]
     fn a_diagram_that_does_not_read_says_why() {
         assert!(draw(&Kind::Mermaid, "not a diagram at all", BLACK).is_err());
+    }
+
+    #[test]
+    fn a_diagram_whose_parser_panics_returns_an_error_instead_of_crashing() {
+        assert!(draw(&Kind::Mermaid, "flowchart LR\n  A[/] --> B", BLACK).is_err());
+        assert!(draw(&Kind::Mermaid, "flowchart LR\n  A[\\] --> B", BLACK).is_err());
     }
 
     #[test]
