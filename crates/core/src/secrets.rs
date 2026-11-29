@@ -92,8 +92,10 @@ pub fn set_ref(home: &Path, mut entry: SecretRef, value: Option<&str>) -> Result
             entry.reference = entry
                 .reference
                 .map(|r| r.trim().to_owned())
-                .filter(|r| !r.is_empty());
-            if let Some(v) = value {
+                .filter(|r| !r.is_empty() && !r.starts_with("op://"));
+            if entry.reference.is_some() && value.is_none() {
+                let _ = set(&ref_account(&name), None);
+            } else if let Some(v) = value {
                 set(&ref_account(&name), Some(v))?;
             }
         }
@@ -240,21 +242,20 @@ pub fn env(
 fn resolve_secret_ref(r: &SecretRef) -> Option<String> {
     match r.source {
         SecretSource::OnePassword => r.reference.clone().and_then(|v| resolve(v).ok()),
-        SecretSource::Keychain | SecretSource::Plain => {
+        SecretSource::Plain => get(&ref_account(&r.name)).ok().flatten(),
+        SecretSource::Keychain => {
             if let Some(custom) = r
                 .reference
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty() && !s.starts_with("u0 / "))
-                && let Some((svc, acct)) = custom.split_once('/')
             {
+                let (svc, acct) = custom.split_once('/')?;
                 let (svc, acct) = (svc.trim(), acct.trim());
-                if !svc.is_empty()
-                    && !acct.is_empty()
-                    && let Ok(Some(v)) = store::get(svc, acct)
-                {
-                    return Some(v);
+                if svc.is_empty() || acct.is_empty() {
+                    return None;
                 }
+                return store::get(svc, acct).ok().flatten();
             }
             get(&ref_account(&r.name)).ok().flatten()
         }
@@ -463,6 +464,52 @@ mod tests {
         drop_ref(home.path(), "STRIPE_TEST_KEY").unwrap();
         assert!(load_refs(home.path()).unwrap().is_empty());
         assert_eq!(get(&ref_account("STRIPE_TEST_KEY")).unwrap(), None);
+    }
+
+    #[test]
+    fn custom_keychain_reference_clears_typed_slot_and_does_not_fall_back() {
+        let home = tempfile::tempdir().unwrap();
+        set_ref(
+            home.path(),
+            SecretRef {
+                name: "NPM_TOKEN".into(),
+                source: SecretSource::Plain,
+                reference: None,
+                projects: Vec::new(),
+            },
+            Some("typed-old"),
+        )
+        .unwrap();
+        assert_eq!(
+            get(&ref_account("NPM_TOKEN")).unwrap().as_deref(),
+            Some("typed-old")
+        );
+
+        // Switching to a custom `service / account` Keychain reference clears `ref/NPM_TOKEN`
+        // and does not fall back to it when `other-svc / missing-acct` has no value.
+        set_ref(
+            home.path(),
+            SecretRef {
+                name: "NPM_TOKEN".into(),
+                source: SecretSource::Keychain,
+                reference: Some("other-svc / missing-acct".into()),
+                projects: Vec::new(),
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(get(&ref_account("NPM_TOKEN")).unwrap(), None);
+        let env = project_env(home.path(), &crate::settings::Settings::default(), None);
+        assert!(env.iter().all(|(k, _)| k != "NPM_TOKEN"));
+
+        store::set("other-svc", "missing-acct", "from-custom").unwrap();
+        let env = project_env(home.path(), &crate::settings::Settings::default(), None);
+        assert!(
+            env.iter()
+                .any(|(k, v)| k == "NPM_TOKEN" && v == "from-custom")
+        );
+        store::remove("other-svc", "missing-acct").unwrap();
+        drop_ref(home.path(), "NPM_TOKEN").unwrap();
     }
 
     /// Run by hand (`cargo test -p u0-core -- --ignored keychain`): it

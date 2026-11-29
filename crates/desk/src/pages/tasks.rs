@@ -1349,12 +1349,8 @@ impl Desk {
                 )))
                 .label(crate::tr("Secret, as the sender has it"))
                 .level(LayerLevel::Two)
-                .source(if has_saved_secret && draft.secret.is_empty() {
-                    SecretSource::Keychain
-                } else {
-                    SecretSource::Plain
-                })
-                .sources([SecretSource::Plain, SecretSource::Keychain])
+                .source(SecretSource::Plain)
+                .sources([SecretSource::Plain])
                 .value(initial_sec)
                 .placeholder(sec_placeholder)
                 .show_labels(crate::tr("Show value"), crate::tr("Hide value"))

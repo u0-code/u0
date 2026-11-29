@@ -239,8 +239,8 @@ pub struct Pages {
     pub(super) confirm_delete_task: bool,
     /// Pending draft-replace confirmation for `Desk::begin_about`.
     pub(crate) pending_about: Option<(u64, crate::desk::Place, Option<String>, crate::desk::Fill)>,
-    /// Pending composer-replace confirmation for `u0://` link prompts.
-    pub(crate) pending_link_prompt: Option<String>,
+    /// Pending composer-replace confirmation `(session_key, prompt)` for `u0://` link prompts.
+    pub(crate) pending_link_prompt: Option<(u64, String)>,
 }
 
 impl Pages {

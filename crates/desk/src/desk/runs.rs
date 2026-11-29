@@ -876,10 +876,10 @@ impl Desk {
     /// Keep the script being written in `u0.json`, or (`keep` false)
     /// take it away.
     pub fn save_script(&mut self, keep: bool, cx: &mut Context<Self>) {
-        let (Some(w), Some((host, key, dir, project))) = (
+        let (Some(w), Some((host, key, dir))) = (
             self.drawer.writing,
             self.session()
-                .map(|s| (s.host, s.key, s.meta.folder.clone(), s.meta.project.clone())),
+                .map(|s| (s.host, s.key, s.meta.folder.clone())),
         ) else {
             return;
         };
@@ -902,8 +902,6 @@ impl Desk {
             return;
         }
         self.drawer.writing = None;
-        let refresh_project =
-            (!project.as_os_str().is_empty() && project != dir).then_some(project);
         let call = Call::SaveScript {
             dir,
             at: w.at,
@@ -911,9 +909,6 @@ impl Desk {
             key,
         };
         self.call(host, call);
-        if let Some(folder) = refresh_project {
-            self.call(host, Call::ReadProject { folder });
-        }
         cx.notify();
     }
 

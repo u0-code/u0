@@ -917,7 +917,7 @@ impl Desk {
             let value_editor: AnyElement = if is_secret {
                 let source = match value.as_deref() {
                     Some(v) if v.starts_with("op://") => SecretSource::OnePassword,
-                    _ => SecretSource::Keychain,
+                    _ => SecretSource::Plain,
                 };
                 let shown_val = value.clone().unwrap_or_default();
                 let (desk_c, desk_s) = (cx.entity(), cx.entity());
@@ -929,6 +929,7 @@ impl Desk {
                 )))
                 .level(LayerLevel::Two)
                 .source(source)
+                .sources([SecretSource::Plain, SecretSource::OnePassword])
                 .value(shown_val)
                 .placeholder(match source {
                     SecretSource::OnePassword => "op://Vault/Item/field",
@@ -966,20 +967,29 @@ impl Desk {
                         .on_source_change(move |src, _, cx| {
                             let (a, v) = (a_s.clone(), v_s.clone());
                             desk_s.update(cx, |this, cx| {
+                                let drop_keychain = matches!(src, SecretSource::OnePassword);
                                 let vars =
                                     this.settings_on_mut(host).env.entry(a.clone()).or_default();
                                 match src {
-                                    SecretSource::Keychain => {
-                                        vars.insert(v, None);
-                                    }
                                     SecretSource::OnePassword => {
-                                        vars.insert(v, Some("op://".into()));
+                                        vars.insert(v.clone(), Some("op://".into()));
                                     }
-                                    SecretSource::Plain => {
-                                        vars.insert(v, Some(String::new()));
+                                    SecretSource::Plain | SecretSource::Keychain => {
+                                        vars.insert(v.clone(), None);
                                     }
                                 }
+                                if drop_keychain {
+                                    this.call(
+                                        host,
+                                        Call::Secret {
+                                            account: crate::secrets::env_account(&a, &v),
+                                            value: None,
+                                        },
+                                    );
+                                }
                                 this.save_settings_on(host);
+                                this.let_go(host, &a);
+                                this.look_here(host);
                                 cx.notify();
                             });
                         });
@@ -1077,17 +1087,28 @@ impl Desk {
                                         }
                                         this.settings_on_mut(host)
                                             .env
-                                            .entry(a)
+                                            .entry(a.clone())
                                             .or_default()
                                             .insert(v, None);
                                     } else {
+                                        if prev.is_none() {
+                                            this.call(
+                                                host,
+                                                Call::Secret {
+                                                    account: crate::secrets::env_account(&a, &v),
+                                                    value: None,
+                                                },
+                                            );
+                                        }
                                         this.settings_on_mut(host)
                                             .env
-                                            .entry(a)
+                                            .entry(a.clone())
                                             .or_default()
                                             .insert(v, Some(String::new()));
                                     }
                                     this.save_settings_on(host);
+                                    this.let_go(host, &a);
+                                    this.look_here(host);
                                     cx.notify();
                                 });
                             }),

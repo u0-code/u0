@@ -3202,7 +3202,7 @@ impl Desk {
 
     fn link_prompt_dialog_overlay(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         use u0ui::components::alert_dialog::AlertDialog;
-        let prompt = self.pages.pending_link_prompt.clone()?;
+        let (key, prompt) = self.pages.pending_link_prompt.clone()?;
         let (desk_open, desk_act) = (cx.entity(), cx.entity());
         Some(
             AlertDialog::new("replace-link-prompt-dialog")
@@ -3225,6 +3225,20 @@ impl Desk {
                     let prompt = prompt.clone();
                     desk_act.update(cx, |d, cx| {
                         d.pages.pending_link_prompt = None;
+                        if d.current != Some(key)
+                            || d.sessions.at(key).is_none_or(|s| d.session_shut(s))
+                        {
+                            cx.notify();
+                            return;
+                        }
+                        d.composer.draft.attached.clear();
+                        d.composer.draft.mentions.clear();
+                        d.composer.noting = None;
+                        d.composer.previewing_chip = None;
+                        d.composer.viewing_attached = None;
+                        if let Some(s) = d.sessions.at_mut(key) {
+                            s.attached.clear();
+                        }
                         d.write_prompt(Some(prompt), window, cx);
                         cx.notify();
                     });

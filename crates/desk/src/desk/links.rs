@@ -200,10 +200,11 @@ impl Desk {
                 if self.sessions.at(key).is_some_and(|s| self.session_shut(s)) {
                     return;
                 }
-                if self.typed(cx).is_empty() {
+                if self.typed(cx).is_empty() && self.composer.draft.attached.is_empty() {
+                    self.composer.draft.mentions.clear();
                     self.write_prompt(Some(prompt), window, cx);
                 } else {
-                    self.pages.pending_link_prompt = Some(prompt);
+                    self.pages.pending_link_prompt = Some((key, prompt));
                     cx.notify();
                 }
             }

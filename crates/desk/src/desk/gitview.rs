@@ -163,28 +163,23 @@ impl Desk {
         entry.repo = repo;
         entry.repos.clone_from(&repos);
         entry.scripts.clone_from(&scripts);
-        let project_root = self
+        for s in self
             .sessions
-            .at(key)
-            .filter(|s| {
-                s.host == host
-                    && s.meta.folder == folder
-                    && !s.meta.project.as_os_str().is_empty()
-                    && s.meta.project != folder
-            })
-            .map(|s| s.meta.project.clone());
-        if let Some(proj) = &project_root
-            && let Some(proj_entry) = self.held.get_mut(&super::Place::new(host, proj.clone()))
+            .all
+            .iter_mut()
+            .filter(|s| s.host == host && s.meta.folder == folder)
         {
-            proj_entry.scripts.clone_from(&scripts);
-        }
-        for s in self.sessions.all.iter_mut().filter(|s| {
-            s.host == host
-                && (s.meta.folder == folder
-                    || s.meta.project == folder
-                    || project_root.as_deref() == Some(s.meta.project.as_path()))
-        }) {
             s.scripts.clone_from(&scripts);
+        }
+        let worktree_keys: Vec<u64> = self
+            .sessions
+            .all
+            .iter()
+            .filter(|s| s.host == host && s.meta.project == folder && s.meta.folder != folder)
+            .map(|s| s.key)
+            .collect();
+        for wk in worktree_keys {
+            self.look(wk);
         }
         let under = self.worktree_folders(host);
         let Some(s) = self

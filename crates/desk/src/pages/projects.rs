@@ -19,8 +19,7 @@ use u0ui::{
     },
     icons::{CarbonIcon, Icon as CarbonGlyph},
     theme::LayerLevel,
-    tokens::{ColorRole, TypeStyle},
-    typography::TypeStyled as _,
+    tokens::ColorRole,
     u0::{
         primitives::{EnvVar, KeyValueEditor, key_value_editor::is_duplicate},
         settings::{ScriptRow, ScriptRowTexts},
@@ -150,7 +149,10 @@ impl Desk {
                         });
                     }),
                 ],
-            ),
+            )
+            .description(crate::tr(
+                "Where a project made or cloned in the palette goes.",
+            )),
         ];
 
         if let Some(folder) = &selected {
@@ -734,6 +736,9 @@ impl Desk {
             crate::tr_with("Repositories in %{project}", &[("project", &project_name)]),
             rows,
         )
+        .description(crate::tr(
+            "Repositories in this folder, external folders and submodules. Worktrees are made for each one.",
+        ))
     }
 
     fn project_actions_group(
@@ -920,6 +925,9 @@ impl Desk {
             crate::tr_with("Actions in %{project}", &[("project", &project_name)]),
             rows,
         )
+        .description(crate::tr(
+            "From u0.json at the repository root. Run them from the commands drawer or the title bar.",
+        ))
     }
 
     fn project_env_group(
@@ -933,8 +941,8 @@ impl Desk {
             .env
             .iter()
             .map(|(k, v)| {
-                if let Some(sec_name) = v.strip_prefix("secret:") {
-                    EnvVar::new(k.clone(), format!("secret:{sec_name}")).secret(true)
+                if v.starts_with("secret:") {
+                    EnvVar::new(k.clone(), String::new()).secret(true)
                 } else {
                     EnvVar::new(k.clone(), v.clone())
                 }
@@ -970,6 +978,7 @@ impl Desk {
             editor = editor.on_change(move |vars, _, cx| {
                 let dir = dir_kv.clone();
                 desk_kv.update(cx, |this, cx| {
+                    let prev_env = this.prefs(&dir).env.clone();
                     let mut next = std::collections::BTreeMap::new();
                     for var in &vars {
                         let key = var.key.trim().to_owned();
@@ -977,25 +986,43 @@ impl Desk {
                             continue;
                         }
                         let stored = if var.secret {
-                            if !var.value.is_empty() && !var.value.starts_with("secret:") {
+                            let sec_name = prev_env
+                                .get(&key)
+                                .and_then(|v| v.strip_prefix("secret:"))
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or(&key)
+                                .to_owned();
+                            if !var.value.is_empty() && !var.value.chars().all(|c| c == '•') {
+                                let existing = this
+                                    .pages
+                                    .secret_refs
+                                    .iter()
+                                    .find(|r| r.name == sec_name)
+                                    .cloned();
+                                let projects = match existing {
+                                    Some(r) if r.projects.is_empty() => Vec::new(),
+                                    Some(mut r) => {
+                                        if !r.projects.contains(&dir.folder) {
+                                            r.projects.push(dir.folder.clone());
+                                        }
+                                        r.projects
+                                    }
+                                    None => vec![dir.folder.clone()],
+                                };
                                 this.call(
                                     dir.host,
                                     Call::SetSecretRef {
                                         entry: crate::secrets::SecretRef {
-                                            name: key.clone(),
-                                            source: crate::secrets::SecretSource::Keychain,
+                                            name: sec_name.clone(),
+                                            source: crate::secrets::SecretSource::Plain,
                                             reference: None,
-                                            projects: vec![dir.folder.clone()],
+                                            projects,
                                         },
                                         value: Some(var.value.clone()),
                                     },
                                 );
                             }
-                            if var.value.starts_with("secret:") {
-                                var.value.clone()
-                            } else {
-                                format!("secret:{key}")
-                            }
+                            format!("secret:{sec_name}")
                         } else {
                             var.value.clone()
                         };
@@ -1006,44 +1033,35 @@ impl Desk {
             });
         }
 
-        let block = div()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
+        let editor_wrap = div()
+            .relative()
             .w_full()
-            .child(
-                div()
-                    .type_style(TypeStyle::HeadingCompact02)
-                    .text_color(theme::role(ColorRole::TextPrimary))
-                    .child(heading.clone()),
-            )
-            .child(
-                div()
-                    .relative()
-                    .w_full()
-                    .when(env_locked, |d| d.opacity(0.5))
-                    .child(editor)
-                    .when(env_locked, |d| {
-                        d.child(
-                            div()
-                                .id("proj-env-editor-disabled")
-                                .absolute()
-                                .inset_0()
-                                .cursor_not_allowed()
-                                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                                    cx.stop_propagation();
-                                }),
-                        )
-                    }),
-            )
-            .into_any_element();
+            .when(env_locked, |d| d.opacity(0.5))
+            .child(editor)
+            .when(env_locked, |d| {
+                d.child(
+                    div()
+                        .id("proj-env-editor-disabled")
+                        .absolute()
+                        .inset_0()
+                        .cursor_not_allowed()
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        }),
+                )
+            });
 
-        SGroup::bare(vec![(
-            SharedString::from(format!(
-                "{heading} {search_terms} environment variables secret add paste .env"
-            )),
-            block,
-        )])
+        SGroup::of(
+            heading,
+            vec![whole_row(
+                "proj-env-editor-row",
+                format!("{search_terms} environment variables secret add paste .env"),
+                editor_wrap,
+            )],
+        )
+        .description(crate::tr(
+            "Given to agents and actions in this project. A secret is a reference to an entry in Secrets, never a value stored here.",
+        ))
     }
 
     fn on_project<E: 'static>(

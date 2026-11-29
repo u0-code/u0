@@ -94,12 +94,6 @@ pub fn write_script(dir: &Path, at: Option<usize>, script: Option<Script>) -> Re
     let mut text = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
     text.push('\n');
     crate::whole::write(&path, text.as_bytes()).map_err(|e| e.to_string())?;
-    if let Some(mp) = main_path
-        && mp != path
-        && mp.is_file()
-    {
-        let _ = crate::whole::write(&mp, text.as_bytes());
-    }
     Ok(())
 }
 
@@ -159,5 +153,53 @@ mod tests {
             std::fs::read_to_string(dir.join("u0.json")).expect("kept"),
             "{ not json"
         );
+    }
+
+    #[test]
+    fn worktree_u0_json_inherits_or_isolates_from_main_checkout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let main = tmp.path().join("repo");
+        let wt = tmp.path().join("wt");
+        std::fs::create_dir_all(&main).unwrap();
+        let git = |cwd: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(cwd)
+                .output()
+                .expect("git");
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&main, &["init", "-q"]);
+        git(&main, &["config", "user.email", "t@u0.local"]);
+        git(&main, &["config", "user.name", "u0"]);
+        std::fs::write(main.join("README.md"), "hi\n").unwrap();
+        git(&main, &["add", "README.md"]);
+        git(&main, &["commit", "-qm", "init"]);
+        git(
+            &main,
+            &["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()],
+        );
+
+        let script = |name: &str| Script {
+            name: name.into(),
+            command: format!("echo {name}"),
+            ..Script::default()
+        };
+        // 1. Inheriting worktree (no `<wt>/u0.json`) writes and reads `<main>/u0.json`.
+        write_script(&wt, None, Some(script("shared"))).unwrap();
+        assert!(main.join("u0.json").is_file());
+        assert!(!wt.join("u0.json").exists());
+        assert_eq!(config(&wt).scripts.len(), 1);
+        assert_eq!(config(&main).scripts[0].name, "shared");
+
+        // 2. Worktree with its own `<wt>/u0.json` keeps `<main>/u0.json` untouched.
+        std::fs::write(wt.join("u0.json"), "{\"scripts\": []}\n").unwrap();
+        write_script(&wt, None, Some(script("branch-only"))).unwrap();
+        assert_eq!(config(&wt).scripts[0].name, "branch-only");
+        assert_eq!(config(&main).scripts[0].name, "shared");
     }
 }

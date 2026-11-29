@@ -232,9 +232,7 @@ impl Desk {
             return self.review_workspace(faces, s, cx);
         }
         let other = self.split.and_then(|sp| self.sessions.at(sp.other));
-        let inspecting = self
-            .split
-            .is_some()
+        let inspecting = (self.split.is_some() && !self.panes.whole)
             .then(|| inspecting(faces, s, other, cx).child(self.layout_controls(cx)));
         let head = div()
             .flex()

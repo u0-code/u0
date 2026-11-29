@@ -692,7 +692,17 @@ impl Server {
                 at,
                 script,
                 key,
-            } => self.off(move || repo::save_script(dir, at, script, key)),
+            } => {
+                let send = self.shared.send.clone();
+                acp::runtime().spawn_blocking(move || {
+                    let ev = repo::save_script(dir.clone(), at, script, key);
+                    let ok = matches!(ev, Event::Looked { .. });
+                    send(ev);
+                    if ok && let Some(main) = git::main_project_root(&dir).filter(|m| *m != dir) {
+                        send(repo::read_project(main));
+                    }
+                });
+            }
             Call::ReadProject { folder } => self.off(move || repo::read_project(folder)),
             Call::Uncommitted {
                 dir,

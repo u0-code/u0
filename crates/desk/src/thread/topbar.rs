@@ -466,6 +466,7 @@ impl Desk {
             .size(ComboButtonSize::Sm)
             .compact(true)
             .label_style(TypeStyle::Code01)
+            .text_color(theme::role(ColorRole::TextPrimary))
             .menu_label(crate::tr("Scripts"))
             .on_click(move |_, window, cx| {
                 main_action_desk.update(cx, |this, cx| {

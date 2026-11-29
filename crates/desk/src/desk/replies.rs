@@ -660,12 +660,27 @@ impl Desk {
                 }
             }
             Event::Held { folder, held } => {
-                for s in self.sessions.all.iter_mut().filter(|s| {
-                    s.host == host && (s.meta.folder == folder || s.meta.project == folder)
-                }) {
+                for s in self
+                    .sessions
+                    .all
+                    .iter_mut()
+                    .filter(|s| s.host == host && s.meta.folder == folder)
+                {
                     s.scripts.clone_from(&held.scripts);
                 }
+                let worktree_keys: Vec<u64> = self
+                    .sessions
+                    .all
+                    .iter()
+                    .filter(|s| {
+                        s.host == host && s.meta.project == folder && s.meta.folder != folder
+                    })
+                    .map(|s| s.key)
+                    .collect();
                 self.held.insert(at(folder), held);
+                for wk in worktree_keys {
+                    self.look(wk);
+                }
             }
             Event::Placed { key, starts } => {
                 if let Some(s) = self.sessions.at_mut(key) {
