@@ -506,10 +506,24 @@ impl Desk {
     /// under Scratch until you name it, which makes it a project where it
     /// is, as t3code does.
     pub fn new_scratch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let host = self
+        let candidate = self
             .session()
-            .filter(|s| !self.is_read_only_host(s.host))
-            .map_or(Host::HERE, |s| s.host);
+            .map(|s| s.host)
+            .or_else(|| self.unbegun().map(|s| s.host))
+            .or_else(|| {
+                (self.page == super::Page::Thread && self.projects().is_empty())
+                    .then_some(self.onboarding.host)
+            })
+            .unwrap_or(Host::HERE);
+        let host = if self
+            .machines
+            .iter()
+            .any(|m| m.host == candidate && !self.is_read_only_host(m.host))
+        {
+            candidate
+        } else {
+            Host::HERE
+        };
         self.new_scratch_on(host, window, cx);
     }
 

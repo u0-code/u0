@@ -596,6 +596,9 @@ impl Desk {
             vec![ListItem::labeled("__all__", crate::tr("All projects"))];
         let mut seen_folders: Vec<PathBuf> = Vec::new();
         for p in self.projects() {
+            if p.folder.as_os_str().is_empty() || self.is_scratch(&p) {
+                continue;
+            }
             if !seen_folders.contains(&p.folder) {
                 seen_folders.push(p.folder.clone());
                 project_items.push(ListItem::labeled(

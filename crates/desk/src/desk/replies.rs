@@ -190,7 +190,7 @@ impl Desk {
             }
             Msg::Notice(Ok(text)) => self.done(text, None),
             Msg::Notice(Err((text, why))) => self.trouble(text, Some(why), None),
-            Msg::Link(host, state) => self.linked(host, state),
+            Msg::Link(host, state) => self.linked(host, state, window, cx),
             Msg::Forwarded {
                 host,
                 address,
@@ -202,7 +202,7 @@ impl Desk {
             Msg::Paired(paired) => {
                 self.pages.pairing = false;
                 self.read_servers();
-                self.hold_servers();
+                self.hold_servers(window, cx);
                 match paired {
                     Ok(crate::link::Paired {
                         name,
@@ -256,7 +256,13 @@ impl Desk {
     /// was said), what the desk has of it is read afresh; dropped, it is
     /// shown out of reach, what the desk has of it still read, and it is
     /// reached again on its own.
-    pub(crate) fn linked(&mut self, host: Host, state: crate::link::State) {
+    pub(crate) fn linked(
+        &mut self,
+        host: Host,
+        state: crate::link::State,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         use crate::link::State;
         let Some(m) = self.machine_mut(host) else {
             return;
@@ -286,8 +292,7 @@ impl Desk {
                     && self.pages.on == host
                 {
                     self.set_settings_host(Host::HERE);
-                    self.flows.list.clear();
-                    self.flows.runs = Ok(Vec::new());
+                    self.reload_after_host_reset(window, cx);
                 }
                 if resumed {
                     if matches!(was, hub::Up::Lost(_)) {
@@ -897,7 +902,8 @@ impl Desk {
     /// unread if you looked elsewhere, you are told as you asked, and what
     /// was said meanwhile goes now.
     pub(super) fn turn_over(&mut self, key: u64, ok: bool, cx: &mut Context<Self>) {
-        let away = self.current != Some(key);
+        let away = self.current != Some(key)
+            && !(self.panes.right && self.surface() == Some(super::Surface::Side(key)));
         let behind = self.behind;
         if let Some(s) = self.sessions.at_mut(key) {
             // Kept, so the list says so before its record is read back.

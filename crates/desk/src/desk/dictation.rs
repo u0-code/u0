@@ -18,6 +18,7 @@ use crate::{settings::VoiceKey, voice};
 pub struct Speech {
     pub state: Entity<SpeechState>,
     pub error: Option<SharedString>,
+    words_stamp: Vec<String>,
     _heard: Subscription,
 }
 
@@ -49,6 +50,17 @@ impl Dictation {
 const HOLD: Duration = Duration::from_millis(400);
 
 impl Desk {
+    /// Project-specific dictionary lines (`prefs.dictionary`) for the active project.
+    fn active_project_dictionary(&self) -> Vec<String> {
+        let Some(place) = self.chosen_project() else {
+            return Vec::new();
+        };
+        if self.is_scratch(&place) {
+            return Vec::new();
+        }
+        self.prefs(&place).dictionary
+    }
+
     /// The speech recognition dictation goes through, made as your
     /// settings say where there is none yet.
     pub(crate) fn speech(
@@ -56,11 +68,28 @@ impl Desk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<SpeechState> {
+        let extra = self.active_project_dictionary();
+        let combined: Vec<String> = self
+            .settings
+            .voice
+            .dictionary
+            .iter()
+            .chain(extra.iter())
+            .cloned()
+            .collect();
+        if self.dictation.is_none()
+            && self
+                .speech
+                .as_ref()
+                .is_some_and(|s| s.words_stamp != combined)
+        {
+            self.speech = None;
+        }
         if let Some(s) = &self.speech {
             return s.state.clone();
         }
         let v = &self.settings.voice;
-        let (words, _) = voice::dictionary(&v.dictionary);
+        let (words, _) = voice::dictionary(&combined);
         let mut recognizer = SystemRecognizer::new().expected_phrases(words);
         if let Some(language) = &v.language {
             recognizer = recognizer.locale(language.clone());
@@ -72,6 +101,7 @@ impl Desk {
         self.speech = Some(Speech {
             state: state.clone(),
             error: None,
+            words_stamp: combined,
             _heard: heard,
         });
         state
@@ -207,6 +237,7 @@ impl Desk {
             window.focus(&composer, cx);
             self.dictation = Some(Dictation::new(false));
         }
+        let extra = self.active_project_dictionary();
         let Some(d) = &mut self.dictation else {
             return;
         };
@@ -256,7 +287,7 @@ impl Desk {
                 return;
             }
         };
-        let text = voice::tidy(&heard, &self.settings.voice);
+        let text = voice::tidy(&heard, &self.settings.voice, &extra);
         match self.current {
             Some(key) if self.settings.voice.clean && !text.is_empty() => {
                 d.cleaning = Some(text.clone());

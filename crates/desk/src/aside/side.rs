@@ -79,7 +79,7 @@ impl Desk {
                             .when_some(clock(n), AssistantMessage::time)
                             .child(markdown::render_in(
                                 faces,
-                                Some(key),
+                                s.beside.map(|(up, _)| up),
                                 &format!("side-{key}-{n}"),
                                 text,
                                 cx,

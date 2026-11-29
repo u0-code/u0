@@ -895,14 +895,14 @@ impl Desk {
                         d_reach.update(cx, |this, cx| this.reach_again(host, cx));
                     })
                 })
-                .on_forget(move |_, cx| {
+                .on_forget(move |window, cx| {
                     let n = name_forget.clone();
                     d_forget.update(cx, |this, cx| {
                         this.change_servers(|sv| {
                             sv.forget(&n);
                             Ok(())
                         });
-                        this.hold_servers();
+                        this.hold_servers(window, cx);
                         cx.notify();
                     });
                 });
@@ -978,16 +978,16 @@ impl Desk {
         self.call(self.pages.on, crate::proto::Call::Share(share));
     }
 
-    pub(crate) fn set_control(&mut self, on: bool, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn set_control(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.change_servers(|s| {
             s.control = on;
             Ok(())
         });
-        self.hold_servers();
+        self.hold_servers(window, cx);
         cx.notify();
     }
 
-    pub(crate) fn hold_servers(&mut self) {
+    pub(crate) fn hold_servers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let port = crate::access::Access::new(&self.home)
             .kept()
             .map_or(0, |k| k.port);
@@ -997,11 +997,13 @@ impl Desk {
             .filter(|m| !wanted.iter().any(|s| m.paired.as_ref() == Some(s)))
             .map(|m| m.host)
             .collect();
+        let mut reset_host = false;
         for host in gone {
             self.forget_host(host, true);
             self.machines.retain(|m| m.host != host);
             if self.pages.on == host {
                 self.set_settings_host(Host::HERE);
+                reset_host = true;
             }
         }
         for s in wanted {
@@ -1010,6 +1012,9 @@ impl Desk {
                 let m = Machine::linked(Host(self.last_host), &s, &self.tx);
                 self.machines.push(m);
             }
+        }
+        if reset_host {
+            self.reload_after_host_reset(window, cx);
         }
     }
 

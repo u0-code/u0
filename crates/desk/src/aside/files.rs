@@ -134,6 +134,7 @@ pub struct Viewer {
     pub active_place: Option<crate::desk::Place>,
     pub path: Option<PathBuf>,
     pub shown: Option<Shown>,
+    pub saving: bool,
     pub editor: Entity<EditorState>,
     pub drafts: HashMap<(crate::desk::Place, PathBuf), OpenFile>,
     pub drawn: bool,
@@ -169,6 +170,7 @@ impl Viewer {
             active_place: None,
             path: None,
             shown: None,
+            saving: false,
             editor: cx.new(|cx| {
                 EditorState::new(window, cx)
                     .line_number(true)
@@ -279,35 +281,6 @@ fn quoted_line_slice(text: &str, from: usize, to: usize) -> (usize, usize, Vec<&
         .take(safe_to - safe_from + 1)
         .collect();
     (safe_from, safe_to, lines)
-}
-
-/// Updated `Shown` model after saving `text` to `path`, preserving `Shown::Table` for CSV/TSV.
-fn updated_shown_after_save(prev: Option<&Shown>, path: &Path, text: String) -> Shown {
-    if let Some(Shown::Table {
-        headers: prev_h, ..
-    }) = prev
-    {
-        let is_tsv = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("tsv"));
-        let sep = if is_tsv { '\t' } else { ',' };
-        let (headers, rows, total_rows) = crate::repo::parse_delimited(&text, sep)
-            .unwrap_or_else(|| (prev_h.clone(), Vec::new(), 0));
-        return Shown::Table {
-            headers,
-            rows,
-            total_rows,
-            raw: text,
-        };
-    }
-    let total_bytes = text.len() as u64;
-    Shown::Text {
-        original: text,
-        total_bytes,
-        truncated: false,
-        minified: false,
-    }
 }
 
 /// Format a byte count cleanly (`4 KB`, `2.1 MB`).
@@ -576,6 +549,7 @@ impl Desk {
         }
         self.viewer.active_place = Some(folder.clone());
         self.viewer.path = Some(full.clone());
+        self.viewer.saving = false;
         if let Some(open) = self.viewer.drafts.remove(&(folder.clone(), full.clone())) {
             self.viewer.shown = Some(open.shown);
             self.viewer.editor = open.editor;
@@ -685,6 +659,11 @@ impl Desk {
         if self.viewer.path.as_deref() != Some(path) {
             return;
         }
+        let keep_editor = std::mem::take(&mut self.viewer.saving)
+            && matches!(
+                self.viewer.shown,
+                Some(Shown::Text { .. } | Shown::Table { .. })
+            );
         let wrap = self.viewer.wrap;
         let make_editor =
             |text: &str, soft_wrap: bool, window: &mut Window, cx: &mut Context<Self>| {
@@ -711,7 +690,8 @@ impl Desk {
                 truncated,
                 minified,
             }) => {
-                next_editor = Some(make_editor(&text, wrap && !minified, window, cx));
+                next_editor =
+                    (!keep_editor).then(|| make_editor(&text, wrap && !minified, window, cx));
                 Shown::Text {
                     original: text,
                     total_bytes,
@@ -725,7 +705,7 @@ impl Desk {
                 total_rows,
                 raw,
             }) => {
-                next_editor = Some(make_editor(&raw, wrap, window, cx));
+                next_editor = (!keep_editor).then(|| make_editor(&raw, wrap, window, cx));
                 Shown::Table {
                     headers,
                     rows,
@@ -932,6 +912,7 @@ impl Desk {
             );
 
         let desk = cx.entity();
+        let save_host = s.host;
         let (edit_p, reveal_p, saved_p) = (full.clone(), full.clone(), full.clone());
         let (d_crumb, d_comment, d_wrap, d_edit, d_save, d_dev) = (
             desk.clone(),
@@ -994,13 +975,15 @@ impl Desk {
                             let p = saved_p.clone();
                             d_save.update(cx, |this, cx| {
                                 let text = this.viewer.editor.read(cx).value().to_string();
-                                let next = updated_shown_after_save(
-                                    this.viewer.shown.as_ref(),
-                                    &p,
-                                    text.clone(),
+                                this.viewer.saving = true;
+                                this.call(
+                                    save_host,
+                                    Call::WriteFile {
+                                        path: p,
+                                        text,
+                                        read_back: true,
+                                    },
                                 );
-                                this.write(p, text);
-                                this.viewer.shown = Some(next);
                                 cx.notify();
                             });
                         }),
@@ -1655,7 +1638,7 @@ impl Desk {
                             .text_color(theme::role(ColorRole::TextSecondary)),
                     )
                     .child(div().flex_1())
-                    .when(!guest, |d| {
+                    .when(!guest && !outside, |d| {
                         d.child(
                             Button::new("zip-extract", crate::tr("Extract…"))
                                 .variant(ButtonVariant::Ghost)
@@ -1990,6 +1973,7 @@ impl Desk {
                     let agent_name = self.name_of(&s.meta.agent);
                     let (d_restore, d_diff) = (desk.clone(), desk.clone());
                     let restore_full = full.clone();
+                    let restore_place = crate::desk::Place::folder_of(s);
                     let host = s.host;
                     let body_msg = crate::tr_with(
                         "%{agent} removed %{path}. Restore just this file, or see the change in the turn’s diff.",
@@ -2003,17 +1987,25 @@ impl Desk {
                                 Phrase::marking(&body_msg, &rel_display)
                                     .styled(400, theme::role(ColorRole::TextSecondary)),
                             );
-                    if !guest {
+                    if !guest && !outside {
                         del_state = del_state.action(
                             Button::new("del-restore", crate::tr("Restore this file"))
                                 .variant(ButtonVariant::Secondary)
                                 .size(ButtonSize::Sm)
                                 .on_click(move |_, _, cx| {
                                     let p = restore_full.clone();
+                                    let place = restore_place.clone();
                                     let text = restored.clone();
                                     d_restore.update(cx, |this, cx| {
-                                        this.write(p.clone(), text);
-                                        this.read_file(host, p);
+                                        this.files.remove(&place);
+                                        this.call(
+                                            host,
+                                            Call::WriteFile {
+                                                path: p,
+                                                text,
+                                                read_back: true,
+                                            },
+                                        );
                                         cx.notify();
                                     });
                                 }),
@@ -2506,31 +2498,30 @@ mod tests {
     fn saving_a_csv_table_preserves_table_view_and_reparses_rows() {
         assert!(u0ui::icons::Symbol::named("table").is_some());
         assert!(u0ui::icons::Symbol::named("music_note").is_some());
-        let prev = Shown::Table {
-            headers: vec!["name".into(), "color".into()],
-            rows: vec![vec!["primary".into(), "#0f62fe".into()]],
-            total_rows: 1,
-            raw: "name,color\nprimary,#0f62fe\n".into(),
-        };
-        let next = updated_shown_after_save(
-            Some(&prev),
-            Path::new("tokens.csv"),
-            "name,color\nprimary,#0f62fe\ndanger,#da1e28\n".into(),
-        );
-        match next {
-            Shown::Table {
-                headers,
-                rows,
-                total_rows,
-                raw,
-            } => {
-                assert_eq!(headers, vec!["name", "color"]);
-                assert_eq!(total_rows, 2);
-                assert_eq!(rows.len(), 2);
-                assert_eq!(rows[1], vec!["danger", "#da1e28"]);
-                assert!(raw.contains("#da1e28"));
-            }
-            _ => panic!("expected Shown::Table to be preserved after saving CSV"),
+        let dir = tempfile::tempdir().expect("tempdir");
+        let csv_path = dir.path().join("tokens.csv");
+        crate::repo::write_file(&csv_path, "name,color\nprimary,#0f62fe\ndanger,#da1e28\n")
+            .expect("write csv");
+        match crate::repo::read_file(csv_path, false) {
+            crate::proto::Event::FileRead {
+                path: _,
+                body: Ok(b),
+            } => match *b {
+                Body::Table {
+                    headers,
+                    rows,
+                    total_rows,
+                    raw,
+                } => {
+                    assert_eq!(headers, vec!["name", "color"]);
+                    assert_eq!(total_rows, 2);
+                    assert_eq!(rows.len(), 2);
+                    assert_eq!(rows[1], vec!["danger", "#da1e28"]);
+                    assert!(raw.contains("#da1e28"));
+                }
+                other => panic!("expected Body::Table after saving CSV, got {other:?}"),
+            },
+            other => panic!("expected Event::FileRead(Ok), got {other:?}"),
         }
     }
 

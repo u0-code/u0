@@ -416,7 +416,11 @@ impl Desk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let reset_host = self.pages.on != Host::HERE;
         self.set_settings_host(Host::HERE);
+        if reset_host {
+            self.reload_after_host_reset(window, cx);
+        }
         if read_only {
             self.pages.grant.scope = Scope::Read;
             self.pages.grant.days = Some(1);

@@ -2187,7 +2187,10 @@ impl Desk {
                 self.pages.secrets_adding = false;
                 self.call(on, Call::Secrets);
             }
-            crate::pages::Tab::Usage => self.read_used(),
+            crate::pages::Tab::Usage => {
+                self.pages.usage_host = (self.machines.len() > 1).then_some(on);
+                self.read_used();
+            }
             crate::pages::Tab::Diagnostics => {
                 self.pages.processes = Default::default();
                 self.pages.troubles.clear();
@@ -2287,6 +2290,17 @@ impl Desk {
         self.pages.confirm_delete_task = false;
     }
 
+    /// Reload any open settings tab or standalone `Workflows` page after an
+    /// indirect `set_settings_host(Host::HERE)` reset.
+    pub(crate) fn reload_after_host_reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pages.open {
+            self.tab_shown(self.pages.tab, window, cx);
+        }
+        if self.page == Page::Workflows && self.flows.host != Some(self.flows_host()) {
+            self.read_flows(window, cx);
+        }
+    }
+
     /// Sync the text inputs on `Settings › Worktrees` for `self.pages.on`
     /// and `self.pages.scope`.
     pub(crate) fn sync_worktree_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2335,6 +2349,7 @@ impl Desk {
     pub fn open_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         match &page {
             Page::Usage => {
+                self.pages.usage_host = None;
                 self.call(
                     hub::Host::HERE,
                     Call::Telemetry(crate::telemetry::Ask::Opened("usage".into())),

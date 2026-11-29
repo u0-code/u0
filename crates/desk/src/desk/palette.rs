@@ -558,26 +558,45 @@ impl Desk {
         if matches!(self.page, super::Page::Forge(_))
             && let Some(place) = self.forge.folder.clone()
         {
-            if let Some(sk) = self
+            if self
+                .session()
+                .is_some_and(|s| s.host == place.host && s.meta.folder == place.folder)
+            {
+                self.page = super::Page::Thread;
+            } else if let Some(sk) = self
                 .sessions
                 .all
                 .iter()
-                .find(|s| {
+                .filter(|s| {
                     s.host == place.host
+                        && self.listed_now(s)
                         && (s.meta.folder == place.folder || s.meta.project == place.folder)
                 })
+                .max_by_key(|s| (s.meta.folder == place.folder, super::lists::used(s)))
                 .map(|s| s.key)
             {
                 self.page = super::Page::Thread;
                 self.focus_session(sk, window, cx);
-            } else if place.host == crate::hub::Host::HERE {
-                self.open_named_in(None, name);
-                return;
+            } else if !self.is_read_only_host(place.host) {
+                self.new_in(place.clone(), window, cx);
+                if self.session().is_none() {
+                    if place.host == crate::hub::Host::HERE {
+                        self.open_named_in(None, name);
+                    }
+                    return;
+                }
             } else {
-                self.new_in(place, window, cx);
+                if place.host == crate::hub::Host::HERE {
+                    self.open_named_in(None, name);
+                }
+                return;
             }
-        } else if self.session().is_none() && self.unbegun().is_some() {
-            self.begin_unbegun(window, cx);
+        } else if self.session().is_none() && self.chosen_project().is_some() {
+            self.page = super::Page::Thread;
+            self.onto_draft(window, cx);
+            if self.session().is_none() {
+                self.begin_unbegun(window, cx);
+            }
         }
         if self.session().is_some() {
             self.page = super::Page::Thread;
@@ -607,26 +626,16 @@ impl Desk {
         cx: &mut Context<Self>,
     ) {
         if let Some(sk) = session {
+            self.page = super::Page::Thread;
             self.focus_session(sk, window, cx);
             self.open_file(name, window, cx);
             return;
         }
         if matches!(self.page, super::Page::Forge(_))
             && let Some(place) = self.forge.folder.clone()
+            && place.host == crate::hub::Host::HERE
         {
-            if place.host == crate::hub::Host::HERE {
-                self.open_named_in(None, name);
-            } else if let Some(sk) = self
-                .sessions
-                .all
-                .iter()
-                .find(|s| s.host == place.host && s.meta.project == place.folder)
-                .map(|s| s.key)
-            {
-                self.page = super::Page::Thread;
-                self.focus_session(sk, window, cx);
-                self.open_file(name, window, cx);
-            }
+            self.open_named_in(None, name);
             return;
         }
         self.open_file(name, window, cx);

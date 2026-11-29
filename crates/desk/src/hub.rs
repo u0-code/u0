@@ -519,11 +519,11 @@ pub fn set_keys(
 pub fn write(path: PathBuf, text: String, tx: Sender) {
     off(tx, move || {
         let shown = crate::desk::Desk::shown(&path);
-        Msg::Notice(match crate::whole::write(&path, text.as_bytes()) {
-            Ok(()) => Ok(crate::tr_with("It is in %{shown}", &[("shown", &shown)]).into()),
-            Err(e) => Err((
+        Msg::Notice(match crate::repo::write_file(&path, &text) {
+            Ok(_) => Ok(crate::tr_with("It is in %{shown}", &[("shown", &shown)]).into()),
+            Err((_, why)) => Err((
                 crate::tr_with("Couldn't write %{shown}", &[("shown", &shown)]).into(),
-                e.to_string(),
+                why,
             )),
         })
     });

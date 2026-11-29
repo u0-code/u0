@@ -433,6 +433,13 @@ impl Pages {
         });
         cx.subscribe(&otlp_input, |this, input, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                if this.edited_offline()
+                    || this.edited_unreadable()
+                    || crate::policy::current().is_err()
+                    || crate::policy::locked("otlp_endpoint").is_some()
+                {
+                    return;
+                }
                 let raw = input.read(cx).value().trim().to_owned();
                 let next = (!raw.is_empty()).then_some(raw);
                 if this.edited().otlp_endpoint != next {

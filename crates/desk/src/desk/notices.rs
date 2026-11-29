@@ -350,7 +350,22 @@ fn run_way(
     let _ = desk.update(cx, |d, cx| match way {
         Some(Way::Open(url)) => d.browse(&url, cx),
         Some(Way::Agent(host, agent)) => d.open_agent(host, &agent, window, cx),
-        Some(Way::Show(key) | Way::Asks(key)) => d.show(key, window, cx),
+        Some(Way::Show(key)) => {
+            if let Some((up, _)) = d.sessions.at(key).and_then(|s| s.beside)
+                && d.sessions.at(up).is_some()
+            {
+                d.show(up, window, cx);
+                d.columns
+                    .entry(up)
+                    .or_default()
+                    .open(crate::aside::Surface::Side(key));
+                d.panes.right = true;
+                cx.notify();
+            } else {
+                d.show(key, window, cx);
+            }
+        }
+        Some(Way::Asks(key)) => d.show(key, window, cx),
         Some(Way::Undo) => d.take_back(cx),
         Some(Way::Update) => d.open_tab(crate::pages::Tab::About, window, cx),
         Some(Way::Clone(url, to)) => d.clone_into(to, url, cx),

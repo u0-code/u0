@@ -106,22 +106,29 @@ impl Desk {
                             });
                         },
                     ),
-                SRow::new("about-welcome-page", crate::tr("Welcome page"))
-                    .description(crate::tr(
-                        "Set up agents, your phone and projects again.",
-                    ))
-                    .button(
-                        crate::tr("Open welcome page"),
-                        ButtonVariant::Tertiary,
-                        move |window, cx| {
-                            desk_welcome.update(cx, |this, cx| {
-                                this.settings.welcomed = false;
-                                this.onboarding.reopened = true;
-                                this.save_settings();
-                                this.close_settings(window, cx);
-                            });
-                        },
-                    ),
+                self.local_srow(
+                    "welcomed",
+                    crate::tr("Welcome page"),
+                    crate::tr("Set up agents, your phone and projects again."),
+                )
+                .button(
+                    crate::tr("Open welcome page"),
+                    ButtonVariant::Tertiary,
+                    move |window, cx| {
+                        desk_welcome.update(cx, |this, cx| {
+                            this.set_settings_host(crate::hub::Host::HERE);
+                            this.onboarding.show_pair = false;
+                            this.onboarding.picked_folders.clear();
+                            this.onboarding.excluded_folders.clear();
+                            this.onboarding.reopened = true;
+                            this.call(
+                                crate::hub::Host::HERE,
+                                crate::proto::Call::Share(crate::share::Share::Look),
+                            );
+                            this.close_settings(window, cx);
+                        });
+                    },
+                ),
             ],
         )
         .description(crate::tr(

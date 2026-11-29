@@ -672,35 +672,38 @@ impl Desk {
                 )
             });
 
-        let project_folder = self
-            .pages
-            .scope
-            .clone()
-            .or_else(|| self.settings.folders.first().cloned());
-        let proj_locked = crate::policy::locked("prefs").is_some()
-            || crate::policy::current().is_err()
-            || self.settings_readonly(Host::HERE);
-        let project_section = project_folder.map(|folder| {
-            let place = Place::new(Host::HERE, folder.clone());
+        let project_place = (self.pages.on == Host::HERE)
+            .then(|| self.pages.scope.clone())
+            .flatten()
+            .map(|f| Place::new(Host::HERE, f))
+            .or_else(|| self.chosen_project())
+            .or_else(|| self.projects().into_iter().find(|p| !self.is_scratch(p)))
+            .filter(|p| {
+                !p.folder.as_os_str().is_empty() && !self.is_scratch(p) && !self.prefs(p).archived
+            });
+        let project_section = project_place.map(|place| {
+            let proj_locked = crate::policy::locked("prefs").is_some()
+                || crate::policy::current().is_err()
+                || self.settings_readonly(place.host);
             let name = self.project_name(&place);
-            let words: Vec<String> = self
-                .settings
-                .prefs
-                .get(&folder)
-                .map(|p| p.dictionary.clone())
-                .unwrap_or_default();
+            let words: Vec<String> = self.prefs(&place).dictionary;
             let wp = cx.entity().downgrade();
             let mut editor = DictionaryEditor::new("voice-project-dictionary")
                 .label(crate::tr_with("%{name} project", &[("name", &name)]))
                 .words(words)
                 .texts(texts);
             if !proj_locked {
+                let save_place = place;
                 editor = editor.on_change(move |words, _, cx| {
-                    let folder = folder.clone();
+                    let place = save_place.clone();
                     let _ = wp.update(cx, |d, cx| {
-                        d.settings.prefs.entry(folder).or_default().dictionary =
-                            words.iter().map(ToString::to_string).collect();
-                        d.save_settings();
+                        d.settings_on_mut(place.host)
+                            .prefs
+                            .entry(place.folder.clone())
+                            .or_default()
+                            .dictionary = words.iter().map(ToString::to_string).collect();
+                        d.save_settings_on(place.host);
+                        d.speech = None;
                         cx.notify();
                     });
                 });

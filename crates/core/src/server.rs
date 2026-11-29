@@ -762,6 +762,21 @@ impl Server {
                     }
                 });
             }
+            Call::WriteFile {
+                path,
+                text,
+                read_back,
+            } => {
+                let send = self.shared.send.clone();
+                self.off(move || match repo::write_file(&path, &text) {
+                    Ok(msg) if read_back => {
+                        send(Event::Notice(Ok(msg)));
+                        repo::read_file(path, false)
+                    }
+                    Ok(msg) => Event::Notice(Ok(msg)),
+                    Err(err) => Event::Notice(Err(err)),
+                });
+            }
             Call::Forge {
                 folder,
                 kind,

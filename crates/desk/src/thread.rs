@@ -679,6 +679,7 @@ impl Desk {
             );
 
         // `.nt-where`: Project Select + BranchToolbar + helper/checkbox row.
+        let cur_host = active.map_or(Host::HERE, |s| s.host);
         let projects: Vec<Place> = self
             .projects()
             .into_iter()
@@ -724,7 +725,9 @@ impl Desk {
                     .on_value_change(move |val, window, cx| {
                         let Some(val) = val else { return };
                         if val.as_ref() == "__scratch__" {
-                            desk_proj.update(cx, |this, cx| this.new_scratch(window, cx));
+                            desk_proj.update(cx, |this, cx| {
+                                this.new_scratch_on(cur_host, window, cx);
+                            });
                             return;
                         }
                         if val.as_ref() == "__choose__" {
@@ -762,7 +765,6 @@ impl Desk {
                     .bg(theme::role(ColorRole::BorderSubtle01)),
             );
 
-        let cur_host = active.map_or(Host::HERE, |s| s.host);
         let machine_label = |h: Host, name: &str| -> SharedString {
             if h == Host::HERE {
                 crate::tr("This Mac")
@@ -863,14 +865,20 @@ impl Desk {
                     }
                 });
             })
-            .on_mode_change(move |mode, _, cx| {
+            .on_mode_change(move |mode, window, cx| {
                 desk_mode.update(cx, |this, cx| {
+                    if this.current.is_none() {
+                        this.begin_unbegun(window, cx);
+                    }
                     this.set_worktree(mode == WorkspaceMode::Worktree, cx);
                 });
             })
-            .on_branch(move |picked, _, cx| {
+            .on_branch(move |picked, window, cx| {
                 let prs = prs.clone();
                 desk_branch.update(cx, |this, cx| {
+                    if this.current.is_none() {
+                        this.begin_unbegun(window, cx);
+                    }
                     let Some(key) = active_key.or(this.current) else {
                         return;
                     };
@@ -1540,11 +1548,19 @@ impl Desk {
                 .detach();
             }
         });
-        if is_local && !is_guest {
+        if !is_guest {
             let desk = cx.entity();
+            let host = s.host;
             card = card.on_save(move |_, cx| {
                 desk.update(cx, |this, _| {
-                    this.write(folder.join("PLAN.md"), keep.clone());
+                    this.call(
+                        host,
+                        crate::proto::Call::WriteFile {
+                            path: folder.join("PLAN.md"),
+                            text: keep.clone(),
+                            read_back: false,
+                        },
+                    );
                 });
             });
         }

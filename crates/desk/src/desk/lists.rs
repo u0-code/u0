@@ -852,11 +852,17 @@ impl Desk {
         let Some(s) = self.sessions.at(key) else {
             return;
         };
-        let Some((to, _)) = s.beside else { return };
-        let answer = s.items.iter().enumerate().rev().find_map(|(n, i)| match i {
-            Item::Agent(t) => Some((n, t.clone())),
-            _ => None,
-        });
+        let Some((to, at)) = s.beside else { return };
+        let answer = s
+            .items
+            .iter()
+            .enumerate()
+            .skip(at.min(s.items.len()))
+            .rev()
+            .find_map(|(n, i)| match i {
+                Item::Agent(t) => Some((n, t.clone())),
+                _ => None,
+            });
         self.show(to, window, cx);
         if let Some((n, answer)) = answer {
             self.quote(&answer, Some((key, n)), window, cx);
@@ -1109,22 +1115,26 @@ impl Desk {
     /// is pinned or shown, in either pane of a split. The sessions settled
     /// so come back, for what runs as they settle.
     pub(crate) fn settle_idle(&mut self) -> Vec<u64> {
-        let rules: Vec<(crate::hub::Host, Option<u32>, bool, Option<u32>)> = (self.machines.iter())
+        let rules: Vec<(crate::hub::Host, crate::settings::Settings)> = (self.machines.iter())
             .filter(|m| !self.is_read_only_host(m.host))
-            .map(|m| {
-                let s = self.settings_on(m.host);
-                (m.host, s.settle_days, s.keep_with_pr, s.archive_after)
-            })
+            .map(|m| (m.host, self.settings_on(m.host).clone()))
             .collect();
         let now = SystemTime::now();
         let mut settled = Vec::new();
         let mut archived = Vec::new();
         let shown = [self.current, self.split.map(|s| s.other)];
         for s in &mut self.sessions.all {
-            let Some(&(_, settle_days, keep_with_pr, archive_after)) =
-                rules.iter().find(|r| r.0 == s.host)
-            else {
+            if s.parent.is_some() || s.beside.is_some() || s.is_draft() {
                 continue;
+            }
+            let Some((_, ms)) = rules.iter().find(|(h, _)| *h == s.host) else {
+                continue;
+            };
+            let (keep_with_pr, archive_after) = (ms.keep_with_pr, ms.archive_after);
+            let settle_days = if s.meta.project.as_os_str().is_empty() {
+                ms.settle_days
+            } else {
+                ms.of(&s.meta.project).settle_days
             };
             let resting = matches!(s.state, State::Closed | State::Idle);
             if resting

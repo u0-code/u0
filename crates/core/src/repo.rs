@@ -866,6 +866,43 @@ pub fn copy_file(from: &Path, to: &Path) -> Event {
     Event::Notice(result)
 }
 
+/// Write `text` atomically to `path`, keeping an existing file's permissions
+/// (or `0o644` when creating a new file) so executable scripts and tracked
+/// files never get clobbered to `0o600`.
+pub fn write_file(path: &Path, text: &str) -> Result<String, (String, String)> {
+    (|| {
+        let dir = path
+            .parent()
+            .ok_or_else(|| "has no parent folder".to_owned())?;
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        let existing_perms = std::fs::metadata(path).ok().map(|m| m.permissions());
+        let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+        std::io::Write::write_all(&mut tmp, text.as_bytes()).map_err(|e| e.to_string())?;
+        if let Some(perms) = existing_perms {
+            tmp.as_file()
+                .set_permissions(perms)
+                .map_err(|e| e.to_string())?;
+        } else {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                tmp.as_file()
+                    .set_permissions(std::fs::Permissions::from_mode(0o644))
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        tmp.as_file().sync_all().map_err(|e| e.to_string())?;
+        tmp.persist(path).map_err(|e| e.error.to_string())?;
+        Ok(format!(
+            "Saved {}",
+            path.file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+        ))
+    })()
+    .map_err(|why| ("Couldn't write the file".into(), why))
+}
+
 /// A PDF's first pages drawn, as hayro draws them: in Rust, with no library
 /// of the system's or a web view.
 fn pdf_pages(bytes: Vec<u8>) -> Result<Body, String> {
@@ -1134,5 +1171,29 @@ mod tests {
             s.placed(&id, starts);
         }
         assert_eq!(s.tools().next().unwrap().starts, vec![Some(3)]);
+    }
+
+    #[test]
+    fn write_file_preserves_executable_permissions_and_uses_standard_mode_for_new_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let fresh = dir.path().join("notes.md");
+        write_file(&fresh, "# Notes\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&fresh).unwrap(), "# Notes\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(
+                std::fs::metadata(&fresh).unwrap().permissions().mode() & 0o777,
+                0o644
+            );
+            let script = dir.path().join("check.sh");
+            std::fs::write(&script, "#!/bin/sh\necho one\n").unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            write_file(&script, "#!/bin/sh\necho two\n").unwrap();
+            assert_eq!(
+                std::fs::metadata(&script).unwrap().permissions().mode() & 0o777,
+                0o755
+            );
+        }
     }
 }

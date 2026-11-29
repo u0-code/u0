@@ -358,6 +358,15 @@ pub enum Call {
         from: PathBuf,
         to: PathBuf,
     },
+    /// Write `text` atomically to `path` on the server, preserving an
+    /// existing file's permissions (or `0o644` for a new file), and
+    /// optionally read `path` back as `Event::FileRead`.
+    WriteFile {
+        path: PathBuf,
+        text: String,
+        #[serde(default)]
+        read_back: bool,
+    },
     /// Where `words` are in the files of `folder` git sees, looked for
     /// `how`.
     Grep {
@@ -738,6 +747,7 @@ impl Call {
             | Self::MakeFolder { .. }
             | Self::ExtractArchive { .. }
             | Self::CopyFile { .. }
+            | Self::WriteFile { .. }
             | Self::Forge { .. }
             | Self::Repos
             | Self::Create { .. }
@@ -1610,6 +1620,11 @@ mod tests {
             Call::CopyFile {
                 from: PathBuf::from("/tmp/spec.md"),
                 to: dir.join("spec.md"),
+            },
+            Call::WriteFile {
+                path: dir.join("spec.md"),
+                text: "# Spec\n".into(),
+                read_back: true,
             },
             Call::Forge {
                 folder: dir.clone(),

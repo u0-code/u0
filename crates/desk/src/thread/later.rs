@@ -13,7 +13,7 @@ use u0ui::{
     t3::composer::ComposerControl,
 };
 
-use super::composer::over_line;
+use super::composer::{over_box, over_line};
 use crate::{
     desk::{Desk, Popup},
     fonts::Faces,
@@ -56,12 +56,20 @@ impl Desk {
             self.popup == Popup::Stash,
         );
         let faces = faces.clone();
-        over_line(self.menu(
-            Popup::Stash,
-            mark,
-            move |d, menu, desk, _| d.stashed_list(&faces, menu, desk),
-            cx,
-        ))
+        let anchor = if self.is_new_thread_page() {
+            gpui::Anchor::TopLeft
+        } else {
+            gpui::Anchor::BottomLeft
+        };
+        over_box(
+            self.menu(
+                Popup::Stash,
+                mark,
+                move |d, menu, desk, _| d.stashed_list(&faces, menu, desk),
+                cx,
+            ),
+            anchor,
+        )
     }
 
     /// A line of a menu that can be let go (its ×), as `let_go` does.
@@ -254,6 +262,12 @@ impl Desk {
     pub(crate) fn take_stashed(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
         if n >= self.composer.stashed.len() {
             return;
+        }
+        if self.page == crate::desk::Page::Thread
+            && self.current.is_none()
+            && self.unbegun().is_some()
+        {
+            self.begin_unbegun(window, cx);
         }
         let crate::desk::mention::Stashed { text, attached } = self.composer.stashed.remove(n);
         self.composer.draft.attached.extend(attached);

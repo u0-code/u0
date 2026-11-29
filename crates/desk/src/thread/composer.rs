@@ -126,7 +126,7 @@ impl Desk {
         let has_offers = offers.is_some();
         let banners = self.banners_above(s, &name, column, cx);
 
-        let mut root = div()
+        let root = div()
             .flex()
             .flex_col()
             .when(docked, |d| d.flex_none().items_center().pb(px(16.)))
@@ -139,10 +139,8 @@ impl Desk {
             .children(self.children_asking(faces, s, column, cx))
             .children(banners)
             .children(offers)
-            .children(Self::planning_strip(faces, s, &short_name, column, cx));
-        if docked {
-            root = root.children(self.workspace_strip(faces, s, column, cx));
-        }
+            .children(Self::planning_strip(faces, s, &short_name, column, cx))
+            .children(self.workspace_strip(faces, s, docked.then_some(column), cx));
         root.child(self.tc_stack(
             faces,
             s,
@@ -933,19 +931,20 @@ impl Desk {
     }
 
     /// Stashed prompts (`⌘S`) and scheduled prompts (`Say it later`) above
-    /// the docked composer when any apply.
+    /// the composer when any apply.
     fn workspace_strip(
         &self,
         faces: &Faces,
         s: &Session,
-        column: f32,
+        docked: Option<f32>,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let mut row = div()
             .flex()
             .items_center()
             .gap(px(2.))
-            .w(px(column))
+            .when_some(docked, |d, col| d.w(px(col)))
+            .when(docked.is_none(), gpui::Styled::w_full)
             .mb(px(6.));
         let mut any = false;
         if !self.composer.stashed.is_empty() {
@@ -1093,7 +1092,7 @@ impl Desk {
             );
         }
 
-        if let Some((up, _)) = s.beside {
+        if let Some((up, at)) = s.beside {
             let title = self
                 .sessions
                 .at(up)
@@ -1102,6 +1101,8 @@ impl Desk {
             let key = s.key;
             let answered = s
                 .items
+                .get(at..)
+                .unwrap_or(&[])
                 .iter()
                 .any(|i| matches!(i, crate::session::Item::Agent(_)));
             let mut banner = ComposerBanner::new("banner-beside", BannerKind::Info)

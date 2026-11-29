@@ -28,11 +28,18 @@ pub fn dictionary(lines: &[String]) -> (Vec<String>, Vec<(String, String)>) {
     (words, aliases)
 }
 
-/// What was `heard`, as you asked for it written: your dictionary's
-/// words in place of what was heard for them, each sentence you took back
-/// with your correction cue gone, and your filler words left out.
-pub fn tidy(heard: &str, voice: &Voice) -> String {
-    let (_, aliases) = dictionary(&voice.dictionary);
+/// What was `heard`, as you asked for it written: your dictionary's (and
+/// active project `extra` dictionary's) words in place of what was heard for
+/// them, each sentence you took back with your correction cue gone, and your
+/// filler words left out.
+pub fn tidy(heard: &str, voice: &Voice, extra: &[String]) -> String {
+    let combined: Vec<String> = voice
+        .dictionary
+        .iter()
+        .chain(extra.iter())
+        .cloned()
+        .collect();
+    let (_, aliases) = dictionary(&combined);
     let mut text = heard.trim().to_owned();
     for (from, to) in &aliases {
         text = replace_words(&text, from, to);
@@ -229,22 +236,26 @@ mod tests {
         assert_eq!(
             tidy(
                 "Fix the login bug. Rename it scratch that, rename the theme",
-                &v
+                &v,
+                &[],
             ),
             "Fix the login bug. Rename the theme"
         );
         assert_eq!(
-            tidy("Fix the login bug. Scratch that. Ship it", &v),
+            tidy("Fix the login bug. Scratch that. Ship it", &v, &[]),
             "Ship it"
         );
-        assert_eq!(tidy("scratch that", &v), "");
-        assert_eq!(tidy("Don't scratch thatch", &v), "Don't scratch thatch");
+        assert_eq!(tidy("scratch that", &v, &[]), "");
+        assert_eq!(
+            tidy("Don't scratch thatch", &v, &[]),
+            "Don't scratch thatch"
+        );
         let off = Voice {
             correction_cue: String::new(),
             ..v
         };
         assert_eq!(
-            tidy("Rename it scratch that", &off),
+            tidy("Rename it scratch that", &off, &[]),
             "Rename it scratch that"
         );
     }
@@ -260,8 +271,12 @@ mod tests {
         assert_eq!(aliases, [("gpui kit".to_owned(), "gpui-kit".to_owned())]);
         let v = voice(&["gpui kit = gpui-kit"], false);
         assert_eq!(
-            tidy("Use GPUI Kit for it, not gpui kitchen", &v),
+            tidy("Use GPUI Kit for it, not gpui kitchen", &v, &[]),
             "Use gpui-kit for it, not gpui kitchen"
+        );
+        assert_eq!(
+            tidy("Use GPUI Kit in u zero", &v, &["u zero = u0".to_owned()],),
+            "Use gpui-kit in u0"
         );
     }
 
@@ -269,18 +284,18 @@ mod tests {
     fn fillers_are_left_out_only_where_asked_and_a_sentence_still_ends() {
         let said = "Um, so we should uh ship it, um. Then hmm test it";
         assert_eq!(
-            tidy(said, &voice(&[], true)),
+            tidy(said, &voice(&[], true), &[]),
             "So we should ship it. Then test it"
         );
-        assert_eq!(tidy(said, &voice(&[], false)), said);
-        assert_eq!(tidy("um", &voice(&[], true)), "");
+        assert_eq!(tidy(said, &voice(&[], false), &[]), said);
+        assert_eq!(tidy("um", &voice(&[], true), &[]), "");
         // Your list is the one left out.
         let yours = Voice {
             fillers: "so, Then".into(),
             ..voice(&[], true)
         };
         assert_eq!(
-            tidy(said, &yours),
+            tidy(said, &yours, &[]),
             "Um, we should uh ship it, um. hmm test it"
         );
     }
@@ -289,9 +304,16 @@ mod tests {
     fn dictionary_and_correction_cue_work_when_lowercase_changes_utf8_length() {
         // Turkish capital 'İ' (2 UTF-8 bytes) lowercases to "i\u{307}" (3 UTF-8 bytes).
         let v = voice(&["gpui kit = gpui-kit"], false);
-        assert_eq!(tidy("İstanbul uses GPUI Kit", &v), "İstanbul uses gpui-kit");
         assert_eq!(
-            tidy("İstanbul bug. Rename GPUI Kit scratch that, keep it", &v),
+            tidy("İstanbul uses GPUI Kit", &v, &[]),
+            "İstanbul uses gpui-kit"
+        );
+        assert_eq!(
+            tidy(
+                "İstanbul bug. Rename GPUI Kit scratch that, keep it",
+                &v,
+                &[],
+            ),
             "İstanbul bug. Keep it"
         );
     }
