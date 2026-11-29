@@ -104,19 +104,23 @@ impl Desk {
     pub fn finish_welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.onboarding.reopened = false;
         let excluded = std::mem::take(&mut self.onboarding.excluded_folders);
-        if !excluded.is_empty() {
-            self.settings.folders.retain(|f| !excluded.contains(f));
-        }
         let picked: Vec<PathBuf> = self
             .onboarding
             .picked_folders
             .drain()
             .filter(|f| !excluded.contains(f))
             .collect();
-        for folder in picked {
-            self.adopt(&Place::new(Host::HERE, folder));
+        if !self.setting_locked_on(Host::HERE, &["folders"]) {
+            if !excluded.is_empty() {
+                self.settings.folders.retain(|f| !excluded.contains(f));
+            }
+            for folder in picked {
+                self.adopt(&Place::new(Host::HERE, folder));
+            }
         }
-        self.settings.welcomed = true;
+        if !self.setting_locked_on(Host::HERE, &["welcomed"]) {
+            self.settings.welcomed = true;
+        }
         self.save_settings();
         self.ask_telemetry(window, cx);
         cx.notify();
@@ -231,6 +235,7 @@ impl Desk {
             let desk_cancel = cx.entity();
             let (id_inst, id_sign, id_tog, id_cancel) =
                 (id.clone(), id.clone(), id.clone(), id.clone());
+            let agents_locked = self.setting_locked_on(Host::HERE, &["enabled"]);
             let mark = crate::ui::mark(crate::fonts::faces(cx), &self.mark_of(&id), 24.);
             let mut row = AgentRow::new(SharedString::from(format!("wl-agent-{id}")), name)
                 .mark(mark)
@@ -251,12 +256,14 @@ impl Desk {
                 .on_sign_in(move |_, cx| {
                     desk_sign.update(cx, |d, cx| d.sign_in_agent(Host::HERE, &id_sign, cx));
                 })
-                .on_toggle(move |_, _, cx| {
-                    desk_toggle.update(cx, |d, cx| d.toggle_agent(Host::HERE, &id_tog, cx));
-                })
                 .on_cancel(move |_, cx| {
                     desk_cancel.update(cx, |d, cx| d.cancel_install(Host::HERE, &id_cancel, cx));
                 });
+            if !agents_locked {
+                row = row.on_toggle(move |_, _, cx| {
+                    desk_toggle.update(cx, |d, cx| d.toggle_agent(Host::HERE, &id_tog, cx));
+                });
+            }
             if let Some(v) = version {
                 row = row.version(v);
             }
@@ -317,8 +324,9 @@ impl Desk {
                         .child(text),
                 )
         };
+        let remote_blocked = crate::policy::allows(crate::policy::Limit::Remote).is_err();
         let desk_pair = cx.entity();
-        let inline_pair = self.onboarding.show_pair.then(|| {
+        let inline_pair = (self.onboarding.show_pair && !remote_blocked).then(|| {
             let now_secs = store::secs(std::time::SystemTime::now());
             let live = self.pages.shared.as_ref().and_then(|s| s.offer);
             let active_offer = self
@@ -391,7 +399,7 @@ impl Desk {
                 .child(
                     Button::new(
                         "wl-show-pair",
-                        crate::tr(if self.onboarding.show_pair {
+                        crate::tr(if self.onboarding.show_pair && !remote_blocked {
                             "Hide pairing link"
                         } else {
                             "Show pairing link"
@@ -400,8 +408,12 @@ impl Desk {
                     .variant(ButtonVariant::Tertiary)
                     .size(ButtonSize::Sm)
                     .icon(CarbonIcon::QrCode)
+                    .disabled(remote_blocked)
                     .on_click(move |_, _, cx| {
                         desk_pair.update(cx, |d, cx| {
+                            if crate::policy::allows(crate::policy::Limit::Remote).is_err() {
+                                return;
+                            }
                             d.onboarding.show_pair = !d.onboarding.show_pair;
                             if d.onboarding.show_pair {
                                 d.share(crate::share::Share::Serve(true));
@@ -453,13 +465,18 @@ impl Desk {
         );
 
         // Card 3: Projects and history
+        let wl_folders_locked = self.setting_locked_on(Host::HERE, &["folders"]);
         let desk_drop = cx.entity();
-        let dropzone = Dropzone::new("wl-dropzone")
+        let mut dropzone = Dropzone::new("wl-dropzone")
             .folder(true)
             .label(crate::tr("Drop a project folder"))
-            .hint(crate::tr("or click to choose a repository or any folder"))
-            .on_files(move |paths, _, cx| {
+            .hint(crate::tr("or click to choose a repository or any folder"));
+        if !wl_folders_locked {
+            dropzone = dropzone.on_files(move |paths, _, cx| {
                 desk_drop.update(cx, |d, cx| {
+                    if d.setting_locked_on(Host::HERE, &["folders"]) {
+                        return;
+                    }
                     for p in paths {
                         d.onboarding.excluded_folders.remove(&p);
                         d.onboarding.picked_folders.insert(p);
@@ -467,6 +484,7 @@ impl Desk {
                     cx.notify();
                 });
             });
+        }
 
         let mut agent_history = div().flex().flex_col();
         let mut listed_history_folders = HashSet::<PathBuf>::new();
@@ -552,6 +570,7 @@ impl Desk {
                                             )))
                                             .label(Desk::shown(folder))
                                             .checked(checked)
+                                            .disabled(wl_folders_locked)
                                             .on_checked_change(move |v, _, cx| {
                                                 desk_chk.update(cx, |d, cx| {
                                                     if v {
@@ -645,6 +664,7 @@ impl Desk {
                             )))
                             .label(Desk::shown(&folder))
                             .checked(checked)
+                            .disabled(wl_folders_locked)
                             .on_checked_change(move |v, _, cx| {
                                 desk_chk.update(cx, |d, cx| {
                                     if v {
@@ -895,6 +915,7 @@ impl Desk {
                                             .variant(ButtonVariant::Secondary)
                                             .size(ButtonSize::Sm)
                                             .icon(CarbonIcon::FolderOpen)
+                                            .disabled(folders_locked)
                                             .on_click(move |_, window, cx| {
                                                 let answer = cx.prompt_for_paths(
                                                     gpui::PathPromptOptions {
@@ -1034,6 +1055,7 @@ impl Desk {
                                             .variant(ButtonVariant::Secondary)
                                             .size(ButtonSize::Sm)
                                             .icon(CarbonIcon::FolderOpen)
+                                            .disabled(folders_locked)
                                             .on_click(move |_, window, cx| {
                                                 let answer =
                                                     cx.prompt_for_paths(gpui::PathPromptOptions {
@@ -1365,6 +1387,7 @@ impl Desk {
                             .variant(ButtonVariant::Tertiary)
                             .size(ButtonSize::Sm)
                             .icon(CarbonIcon::Add)
+                            .disabled(folders_locked)
                             .on_click(move |_, window, cx| {
                                 desk_adopt.update(cx, |d, cx| {
                                     d.add_and_begin(&place, window, cx);

@@ -574,9 +574,11 @@ impl Desk {
                 dir: folder.clone(),
             },
         );
-        self.settings_on_mut(host).used(&folder);
+        if !self.setting_locked_on(host, &["folders"]) {
+            self.settings_on_mut(host).used(&folder);
+            self.save_settings_on(host);
+        }
         self.popup = Popup::Closed;
-        self.save_settings_on(host);
         Some(Place::new(host, folder))
     }
 }

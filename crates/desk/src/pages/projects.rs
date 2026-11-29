@@ -710,6 +710,7 @@ impl Desk {
                             |d, f, _, _| {
                                 if let Some(dir) = d.pages.project.clone()
                                     && dir.host == crate::hub::Host::HERE
+                                    && !d.setting_locked_on(dir.host, &["prefs"])
                                 {
                                     let prefs = d.edited_mut().prefs.entry(dir.folder).or_default();
                                     if !prefs.external_folders.contains(&f) {

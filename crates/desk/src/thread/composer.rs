@@ -1082,6 +1082,7 @@ impl Desk {
                     .body(crate::tr(
                         "Review it before sending — nothing runs until you send it.",
                     ))
+                    .labels(crate::tr("Dismiss"), crate::tr("In progress"))
                     .on_dismiss(move |_, cx| {
                         desk.update(cx, |this, cx| {
                             this.composer.draft.from_link = false;
@@ -1239,6 +1240,7 @@ impl Desk {
                         crate::tr_with("Sending once %{n} pictures are ready", &[("n", &n)])
                     })
                     .body(crate::tr("Edit, or press Escape, to keep it back"))
+                    .labels(crate::tr("Dismiss"), crate::tr("In progress"))
                     .on_dismiss(move |_, cx| {
                         desk.update(cx, |this, cx| {
                             this.composer.held = None;

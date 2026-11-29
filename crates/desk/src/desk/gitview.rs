@@ -372,7 +372,7 @@ impl Desk {
         let Some(fresh) = self
             .sessions
             .at(key)
-            .is_some_and(|s| s.meta.worktree.is_some())
+            .is_some_and(|s| s.meta.worktree.is_some() && !self.session_shut(s))
             .then(|| self.beside(key))
             .flatten()
         else {

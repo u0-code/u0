@@ -117,17 +117,7 @@ impl Desk {
     }
 
     fn composer_shows_dictation(&self) -> bool {
-        self.page == super::Page::Thread
-            && self.guest_machine().is_none()
-            && self.session().is_some_and(|s| {
-                let wt_gone = self.worktree_removed(s);
-                s.parent.is_none()
-                    && !s.meta.flags.archived
-                    && !wt_gone
-                    && self.machine(s.host).is_none_or(|m| {
-                        m.host == crate::hub::Host::HERE || m.scope != crate::access::Scope::Read
-                    })
-            })
+        self.guest_machine().is_none() && self.has_writable_composer()
     }
 
     /// The dictation key: begin listening for the composer, or finish.
@@ -144,6 +134,7 @@ impl Desk {
             Some(d) if d.held => {}
             Some(_) => self.finish_dictation(cx),
             None => {
+                self.ensure_thread_session(window, cx);
                 self.dictation = Some(Dictation::new(true));
                 let speech = self.speech(window, cx);
                 if let Some(s) = &mut self.speech {

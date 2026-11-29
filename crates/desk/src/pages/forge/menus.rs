@@ -61,10 +61,7 @@ impl Desk {
                 entry("Rebase and merge", merge("rebase", false));
                 entry(
                     "Merge when its checks pass",
-                    merge(
-                        self.settings_in(self.forge.folder.as_ref()).merge.gh(),
-                        true,
-                    ),
+                    merge(self.settings_in(Some(&folder)).merge.gh(), true),
                 );
                 entry(
                     if item.draft {

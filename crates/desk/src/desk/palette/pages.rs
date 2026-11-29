@@ -113,8 +113,15 @@ impl Desk {
         if matches!(sub, Sub::Add | Sub::Clone | Sub::Make) && self.palette.pages.len() == 1 {
             self.palette.on = self
                 .session()
-                .filter(|s| !self.is_read_only_host(s.host))
-                .map_or(crate::hub::Host::HERE, |s| s.host);
+                .map(|s| s.host)
+                .filter(|&h| !self.setting_locked_on(h, &["folders"]))
+                .or_else(|| {
+                    self.machines
+                        .iter()
+                        .map(|m| m.host)
+                        .find(|&h| !self.setting_locked_on(h, &["folders"]))
+                })
+                .unwrap_or(crate::hub::Host::HERE);
         }
         if sub == Sub::Clone {
             self.ask_repos(self.palette.on);
@@ -717,7 +724,11 @@ impl Desk {
             .iter()
             .filter(|m| m.up == crate::hub::Up::On && !self.setting_locked_on(m.host, &["folders"]))
             .collect();
-        if writable.len() < 2 {
+        if writable.len() < 2
+            && writable
+                .first()
+                .is_none_or(|m| m.host == crate::hub::Host::HERE)
+        {
             return Vec::new();
         }
         writable

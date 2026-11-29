@@ -726,7 +726,7 @@ impl Desk {
     /// Whether the agent of `s` can branch a session off, as it said when
     /// it last started.
     pub fn can_fork(&self, s: &Session) -> bool {
-        !self.is_read_only_host(s.host)
+        !self.session_shut(s)
             && s.meta.id.is_some()
             && self
                 .slot(s.host, &s.meta.agent)
@@ -759,6 +759,10 @@ impl Desk {
         let Some(origin) = self.sessions.at(key) else {
             return;
         };
+        if self.is_read_only_host(origin.host) {
+            return;
+        }
+        let wt_gone = self.worktree_removed(origin);
         let (title, folder, project, from) = (
             origin.meta.title.clone(),
             origin.meta.folder.clone(),
@@ -775,7 +779,7 @@ impl Desk {
         let mut s = self.begun_in(new, agent, project);
         s.meta.from = from;
         s.wants_worktree = false;
-        if s.meta.folder != folder {
+        if !wt_gone && s.meta.folder != folder {
             s.meta.folder.clone_from(&folder);
             self.call(host, Call::Look { folder, key: new });
         }
@@ -890,6 +894,9 @@ impl Desk {
         let Some(s) = self.sessions.at(key) else {
             return;
         };
+        if self.session_shut(s) {
+            return;
+        }
         let point = s.fork_point(item);
         let first = s.items.iter().position(|i| matches!(i, Item::You(_))) == Some(item);
         if point.is_none() && !first {
@@ -1065,6 +1072,9 @@ impl Desk {
         let Some(s) = self.sessions.at(key) else {
             return;
         };
+        if self.session_shut(s) {
+            return;
+        }
         let out = out_of_planning(s);
         self.focus_session(key, window, cx);
         match out {

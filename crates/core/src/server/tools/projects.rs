@@ -96,16 +96,24 @@ impl Tools {
         if too_wide(&ask.folder, &self.shared.home) {
             return Err(TOO_WIDE.into());
         }
+        if let Some(org) = crate::policy::locked("folders") {
+            return Err(format!("Projects are managed by {org}'s policy."));
+        }
         let shown = ask.folder.display().to_string();
         self.allowed("add_project", format!("Add the project {shown}"), &ask)
             .await?;
+        if let Some(org) = crate::policy::locked("folders") {
+            return Err(format!("Projects are managed by {org}'s policy."));
+        }
         let mut settings = settings(&self.shared.home)?;
         if settings.folders.contains(&ask.folder) {
             return Ok(format!("{shown} is a project already."));
         }
         settings.used(&ask.folder);
-        settings.save(&self.shared.home);
-        (self.shared.send)(Event::Settings(Box::new(settings)));
+        let Some(effective) = settings.save_checked(&self.shared.home) else {
+            return Err("settings.json could not be saved.".into());
+        };
+        (self.shared.send)(Event::Settings(Box::new(effective)));
         Ok(format!("{shown} is a project now."))
     }
 

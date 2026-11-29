@@ -90,10 +90,7 @@ impl Desk {
             other_left: true,
         });
         self.bring(key, window, cx);
-        if !self
-            .session()
-            .is_some_and(|s| self.is_read_only_host(s.host))
-        {
+        if self.session().is_some_and(|s| !self.session_shut(s)) {
             window.focus(
                 &gpui::Focusable::focus_handle(self.composer.input.read(cx), cx),
                 cx,
@@ -109,10 +106,7 @@ impl Desk {
         self.split = None;
         self.bring(sp.other, window, cx);
         self.split = Some(sp.swapped(cur));
-        if !self
-            .session()
-            .is_some_and(|s| self.is_read_only_host(s.host))
-        {
+        if self.session().is_some_and(|s| !self.session_shut(s)) {
             window.focus(
                 &gpui::Focusable::focus_handle(self.composer.input.read(cx), cx),
                 cx,
@@ -382,8 +376,24 @@ impl Desk {
             }
         }
         let agent_name = self.short_name_of(&s.meta.agent);
+        let shut = self.session_shut(s);
         let draft = if is_guest {
             crate::tr("Read-only · suggesting a message is coming later").to_string()
+        } else if self.worktree_removed(s) {
+            crate::tr("Read only · its worktree was removed").to_string()
+        } else if s.meta.flags.archived {
+            crate::tr("Archived. Restore it to write in it again.").to_string()
+        } else if let Some(up) = s.parent {
+            let parent = self
+                .sessions
+                .at(up)
+                .map(|p| ui::fit(&p.meta.title, 40))
+                .unwrap_or_default();
+            crate::tr_with(
+                "A subagent of “%{parent}”: it answers to it.",
+                &[("parent", &parent)],
+            )
+            .to_string()
         } else if s.meta.unsent.trim().is_empty() {
             crate::tr_with("Reply to %{name}…", &[("name", &agent_name)]).to_string()
         } else {
@@ -426,8 +436,8 @@ impl Desk {
                         .bg(theme::role(ColorRole::Field01))
                         .border_1()
                         .border_color(theme::role(ColorRole::BorderSubtle01))
-                        .when(!is_guest, gpui::Styled::cursor_text)
-                        .when(is_guest, gpui::Styled::cursor_pointer)
+                        .when(!shut, gpui::Styled::cursor_text)
+                        .when(shut, gpui::Styled::cursor_pointer)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.focus_split_other(window, cx);
                         }))
@@ -438,7 +448,7 @@ impl Desk {
                                 .min_w(px(0.))
                                 .truncate()
                                 .type_style(TypeStyle::BodyCompact01)
-                                .text_color(if is_guest {
+                                .text_color(if shut {
                                     theme::role(ColorRole::TextDisabled)
                                 } else if s.meta.unsent.trim().is_empty() {
                                     theme::role(ColorRole::TextPlaceholder)

@@ -1268,15 +1268,18 @@ impl Desk {
                     CarbonButton::new("ed-hook-renew", crate::tr("New address"))
                         .variant(ButtonVariant::Tertiary)
                         .size(ButtonSize::Sm)
+                        .disabled(self.edited_offline())
                         .on_click(move |_, _, cx| {
                             desk_renew.update(cx, |this, cx| {
+                                if this.edited_offline() {
+                                    return;
+                                }
                                 if task_id != 0 {
                                     this.call(
                                         this.pages.on,
                                         crate::proto::Call::RotateHook(task_id),
                                     );
-                                }
-                                if let Some(Schedule::Hook(h)) =
+                                } else if let Some(Schedule::Hook(h)) =
                                     this.tasks.draft.as_mut().map(|d| &mut d.task.schedule)
                                 {
                                     h.token = crate::tasks::Hook::new().token;

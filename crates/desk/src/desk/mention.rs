@@ -273,6 +273,9 @@ impl Composer {
 impl Desk {
     /// What is typed in the composer, without the space around it.
     pub(crate) fn typed(&self, cx: &gpui::App) -> String {
+        if let Some(pending) = &self.composer.pending_line {
+            return pending.trim().to_owned();
+        }
         self.composer.input.read(cx).value().trim().to_owned()
     }
 
@@ -974,6 +977,10 @@ impl Desk {
 
     /// Put `chip` beside what you are writing, and go to the line.
     fn add_chip(&mut self, chip: Chip, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        if !self.has_writable_composer() {
+            return;
+        }
+        self.begin_unbegun(window, cx);
         self.add_attached(Attached::Text(chip), cx);
         window.focus(
             &gpui::Focusable::focus_handle(self.composer.input.read(cx), cx),
@@ -1156,6 +1163,9 @@ impl Desk {
     /// to go with what you write.
     pub fn capture(&mut self, id: Option<u32>, cx: &mut Context<Self>) {
         self.popup = crate::desk::Popup::Closed;
+        if !self.has_writable_composer() {
+            return;
+        }
         let snap = self.settings.snapshots.clone();
         let mut meta_text: Option<String> = None;
         if let Some(wid) = id

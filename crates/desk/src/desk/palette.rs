@@ -731,19 +731,20 @@ impl Desk {
                 rows.push(key("copy_pr", "Copy the pull request's address"));
             }
             if !s_ro {
+                let shut = self.session_shut(s);
                 rows.push(Row::new(
                     "retry",
                     crate::tr("Restart the thread"),
                     Act::Restart,
                 ));
-                if s.meta.id.is_some() {
+                if s.meta.id.is_some() && !shut {
                     rows.push(Row::new(
                         "retry",
                         crate::tr("Regenerate title"),
                         Act::Retitle,
                     ));
                 }
-                if s.meta.worktree.is_some() {
+                if s.meta.worktree.is_some() && !shut {
                     let branch = s
                         .branch
                         .clone()
@@ -764,16 +765,20 @@ impl Desk {
                 if !s.meta.flags.unread {
                     rows.push(Row::new("bell", crate::tr("Mark unread"), Act::Unread));
                 }
-                rows.push(Row::new(
-                    "bulb",
-                    crate::tr("Ask a side question"),
-                    Act::Beside,
-                ));
-                rows.push(Row::new(
-                    "sliders",
-                    crate::tr("Switch agent"),
-                    Act::Sub(Sub::Agent),
-                ));
+                if self.can_fork(s) && s.beside.is_none() {
+                    rows.push(Row::new(
+                        "bulb",
+                        crate::tr("Ask a side question"),
+                        Act::Beside,
+                    ));
+                }
+                if !s.meta.flags.archived && s.parent.is_none() {
+                    rows.push(Row::new(
+                        "sliders",
+                        crate::tr("Switch agent"),
+                        Act::Sub(Sub::Agent),
+                    ));
+                }
                 rows.push(Row::new(
                     "list",
                     crate::tr("Tag the thread"),
@@ -899,11 +904,24 @@ impl Desk {
             "settings",
         ];
         let remote = s.is_some_and(|s| s.host != crate::hub::Host::HERE);
+        let look_locked = self.setting_locked_on(crate::hub::Host::HERE, &["look"]);
+        let sb_locked = self.setting_locked_on(crate::hub::Host::HERE, &["sidebar_hidden"]);
+        let view_locked = self.setting_locked_on(crate::hub::Host::HERE, &["view"]);
+        let scale_locked = self.setting_locked_on(crate::hub::Host::HERE, &["scale"]);
+        let can_snap = self.has_writable_composer();
         for (name, does, _) in crate::keys::ACTIONS {
             if listed.contains(&name) || (s.is_none() && needs_session(name)) {
                 continue;
             }
             if remote && name == "open_folder" {
+                continue;
+            }
+            if (look_locked && name == "light_or_dark")
+                || (sb_locked && name == "toggle_sidebar")
+                || (view_locked && name == "transcript_view")
+                || (scale_locked && matches!(name, "zoom_in" | "zoom_out" | "actual_size"))
+                || (!can_snap && name == "snapshot_window")
+            {
                 continue;
             }
             if s_ro

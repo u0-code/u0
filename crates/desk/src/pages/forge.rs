@@ -429,6 +429,11 @@ impl Desk {
             .folder
             .as_ref()
             .is_some_and(|p| self.is_read_only_host(p.host));
+        let can_bind_linear = !readonly
+            && f.every.is_none()
+            && f.folder
+                .as_ref()
+                .is_some_and(|p| !self.setting_locked_on(p.host, &["prefs"]));
         let toolbar = match f.kind {
             Kind::Pr => toolbar
                 .filter(self.forge_repository_filter(cx))
@@ -436,10 +441,10 @@ impl Desk {
                 .filter(self.forge_label_filter(cx)),
             Kind::Issue => toolbar
                 .filter(yours)
-                .when(!readonly, |t| t.filter(self.forge_tracker_filter(cx))),
+                .when(can_bind_linear, |t| t.filter(self.forge_tracker_filter(cx))),
         };
         self.forge_views_of(toolbar, cx).when(
-            f.kind == Kind::Issue && f.binding && !readonly,
+            f.kind == Kind::Issue && f.binding && can_bind_linear,
             |t| {
                 t.action(
                     div().w(px(200.)).child(
@@ -552,19 +557,28 @@ impl Desk {
     /// show it, the one shown saved, or a saved one removed.
     fn forge_views_of(&self, toolbar: ListToolbar, cx: &mut Context<Self>) -> ListToolbar {
         let f = &self.forge;
+        let views_locked = self.setting_locked_on(crate::hub::Host::HERE, &["views"]);
         let sorts = Sort::of(f.kind);
         let views: Vec<_> = (self.settings.views.iter())
             .filter(|v| v.kind == f.kind)
             .cloned()
             .collect();
-        let removes: Vec<String> = (views.iter())
-            .map(|v| crate::tr_with("Remove %{name}", &[("name", &v.name)]).to_string())
-            .collect();
+        let removes: Vec<String> = if views_locked {
+            Vec::new()
+        } else {
+            (views.iter())
+                .map(|v| crate::tr_with("Remove %{name}", &[("name", &v.name)]).to_string())
+                .collect()
+        };
         let names: Vec<SharedString> = (sorts.iter().map(|s| crate::tr(s.word())))
             .chain(views.iter().map(|v| v.name.clone().into()))
             .chain(removes.iter().cloned().map(SharedString::from))
             .collect();
-        let save = crate::tr("Save this view");
+        let save = if views_locked {
+            SharedString::default()
+        } else {
+            crate::tr("Save this view")
+        };
         let desk = cx.entity();
         toolbar
             .views(names)

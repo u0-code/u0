@@ -73,6 +73,11 @@ impl Desk {
             .folder
             .as_ref()
             .is_some_and(|p| self.is_read_only_host(p.host));
+        let guides_on = self
+            .forge
+            .folder
+            .as_ref()
+            .is_none_or(|p| self.settings_in(Some(p)).review_guides);
         div()
             .w(px(320.))
             .flex_none()
@@ -83,7 +88,7 @@ impl Desk {
             .children((!d.checks.is_empty()).then(|| self.pr_checks(faces, d, cx)))
             .child(self.pr_about(d, cx))
             .children(self.pr_stack(d, cx))
-            .child(self.pr_rail(d, cx))
+            .children(guides_on.then(|| self.pr_rail(d, cx)))
     }
 
     /// Why it cannot be merged yet, in a few words; none when it can.

@@ -482,6 +482,8 @@ impl Desk {
                     sort_trigger,
                     |d, mut menu, desk, _| {
                         menu = menu.check_side(gpui::component::Side::Right);
+                        let sort_locked = d.setting_locked_on(Host::HERE, &["sort"]);
+                        let group_locked = d.setting_locked_on(Host::HERE, &["project_grouping"]);
                         for (label, sort) in [
                             ("Your message", Sort::Used),
                             ("Activity", Sort::Updated),
@@ -491,10 +493,14 @@ impl Desk {
                             let on = d.settings.sort == sort;
                             menu = menu.item(
                                 Self::menu_item(desk, crate::tr(label), move |this, _, cx| {
+                                    if this.setting_locked_on(Host::HERE, &["sort"]) {
+                                        return;
+                                    }
                                     this.settings.sort = sort;
                                     this.save_settings();
                                     cx.notify();
                                 })
+                                .disabled(sort_locked)
                                 .checked(on),
                             );
                         }
@@ -507,10 +513,14 @@ impl Desk {
                             let on = d.settings.project_grouping == grouping;
                             menu = menu.item(
                                 Self::menu_item(desk, crate::tr(label), move |this, _, cx| {
+                                    if this.setting_locked_on(Host::HERE, &["project_grouping"]) {
+                                        return;
+                                    }
                                     this.settings.project_grouping = grouping;
                                     this.save_settings();
                                     cx.notify();
                                 })
+                                .disabled(group_locked)
                                 .checked(on),
                             );
                         }

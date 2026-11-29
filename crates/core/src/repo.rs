@@ -550,8 +550,14 @@ pub enum Body {
     Archive { bytes: u64, entries: Vec<ZipEntry> },
     /// A PDF's first pages, each a PNG, and how many it has.
     Pdf { pages: Vec<Vec<u8>>, of: usize },
-    /// A picture the window draws from the file itself, with its dimensions and size.
-    Image { width: u32, height: u32, bytes: u64 },
+    /// A picture the window draws from its bytes, with its MIME type, dimensions and size.
+    Image {
+        width: u32,
+        height: u32,
+        bytes: u64,
+        mime: String,
+        data: Vec<u8>,
+    },
     /// Video or audio opened with the system player rather than played inside u0.
     Media { audio: bool, bytes: u64 },
     /// Anything else, by its size.
@@ -562,6 +568,7 @@ pub enum Body {
 const TEXT_MOST: usize = 2 << 20;
 const MINIFIED_MOST: usize = 100 << 10;
 const ARCHIVE_MOST: u64 = 64 << 20;
+const IMAGE_MOST: u64 = 32 << 20;
 const TABLE_ROWS_MOST: usize = 500;
 /// The pages of a PDF drawn, and how large (points to pixels).
 const PDF_PAGES: usize = 24;
@@ -612,16 +619,22 @@ fn read_body(path: &Path, full: bool) -> Result<Body, String> {
         });
     }
 
-    if kind
+    if let Some(m) = kind
         .as_ref()
-        .is_some_and(|m| Format::of(m.essence_str()).is_some())
+        .filter(|m| Format::of(m.essence_str()).is_some())
     {
+        if total_bytes > IMAGE_MOST {
+            return Ok(Body::Binary(total_bytes));
+        }
+        let data = std::fs::read(path).map_err(|e| e.to_string())?;
         let (width, height) =
-            imagesize::size(path).map_or((0, 0), |s| (s.width as u32, s.height as u32));
+            imagesize::blob_size(&data).map_or((0, 0), |s| (s.width as u32, s.height as u32));
         return Ok(Body::Image {
             width,
             height,
             bytes: total_bytes,
+            mime: m.essence_str().to_owned(),
+            data,
         });
     }
 
@@ -656,16 +669,21 @@ fn body_of(path: &Path, mut bytes: Vec<u8>, total_bytes: u64, full: bool) -> Res
         .map(str::to_ascii_lowercase)
         .unwrap_or_default();
     let kind = mime_guess::from_path(path).first();
-    if kind
+    if let Some(m) = kind
         .as_ref()
-        .is_some_and(|m| Format::of(m.essence_str()).is_some())
+        .filter(|m| Format::of(m.essence_str()).is_some())
     {
+        if total_bytes > bytes.len() as u64 {
+            return Ok(Body::Binary(total_bytes));
+        }
         let (width, height) =
             imagesize::blob_size(&bytes).map_or((0, 0), |s| (s.width as u32, s.height as u32));
         return Ok(Body::Image {
             width,
             height,
             bytes: total_bytes,
+            mime: m.essence_str().to_owned(),
+            data: bytes,
         });
     }
     if kind.is_some_and(|m| m == mime_guess::mime::APPLICATION_PDF) || bytes.starts_with(b"%PDF-") {
@@ -1069,6 +1087,8 @@ mod tests {
                 width: 0,
                 height: 0,
                 bytes: 1,
+                mime: "image/png".into(),
+                data: vec![0u8],
             })
         );
         std::fs::write(dir.path().join("clip.mp4"), [0u8, 1, 2, 3]).unwrap();

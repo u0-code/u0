@@ -20,6 +20,9 @@ impl Desk {
     /// Start the agent `id` on `host` with the command typed on its page,
     /// or, with none, the registry's way; it starts again with it at once.
     pub fn save_command(&mut self, host: Host, id: &str, cx: &mut Context<Self>) {
+        if self.setting_locked_on(host, &["commands"]) {
+            return;
+        }
         let line = self.pages.command.read(cx).value().trim().to_owned();
         let commands = &mut self.settings_on_mut(host).commands;
         if line.is_empty() {
@@ -70,6 +73,9 @@ impl Desk {
     /// that server's Keychain where it is marked secret; it starts again
     /// with it.
     pub fn add_var(&mut self, host: Host, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.setting_locked_on(host, &["env"]) {
+            return;
+        }
         let name = self.pages.var_name.read(cx).value().trim().to_owned();
         let value = self.pages.var_value.read(cx).value().to_string();
         if name.is_empty() {
@@ -98,6 +104,9 @@ impl Desk {
     /// Take the variable `name` from the agent `id` on `host`, and out of
     /// that server's Keychain where it was kept there.
     pub fn drop_var(&mut self, host: Host, id: &str, name: &str, cx: &mut Context<Self>) {
+        if self.setting_locked_on(host, &["env"]) {
+            return;
+        }
         let env = &mut self.settings_on_mut(host).env;
         let Some(vars) = env.get_mut(id) else {
             return;
@@ -120,6 +129,9 @@ impl Desk {
 
     /// A model id of yours for the agent `id` on `host`, typed on its page.
     pub fn add_model(&mut self, host: Host, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.setting_locked_on(host, &["models"]) {
+            return;
+        }
         let model = self.pages.model.read(cx).value().trim().to_owned();
         if model.is_empty() {
             return;
@@ -138,6 +150,9 @@ impl Desk {
     }
 
     pub fn drop_model(&mut self, host: Host, id: &str, model: &str, cx: &mut Context<Self>) {
+        if self.setting_locked_on(host, &["models"]) {
+            return;
+        }
         let models = &mut self.settings_on_mut(host).models;
         if let Some(list) = models.get_mut(id) {
             list.retain(|m| m != model);
@@ -637,6 +652,9 @@ impl Desk {
 
     /// Switch the agent `id` on `host` on or off.
     pub fn toggle_agent(&mut self, host: Host, id: &str, cx: &mut Context<Self>) {
+        if self.setting_locked_on(host, &["enabled"]) {
+            return;
+        }
         self.settings_on_mut(host).toggle(id);
         self.save_settings_on(host);
         self.fill_slots(host);
@@ -655,6 +673,9 @@ impl Desk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.setting_locked_on(host, &["enabled", "env", "commands"]) {
+            return;
+        }
         let typed = self.pages.account.read(cx).value().to_string();
         let Some(id) = crate::registry::account_id(agent, &typed) else {
             return;
@@ -700,6 +721,9 @@ impl Desk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.setting_locked_on(host, &["enabled", "env", "commands"]) {
+            return;
+        }
         let agent = crate::registry::instance(id).0.to_owned();
         let settings = self.settings_on_mut(host);
         settings.enabled.retain(|e| e != id);

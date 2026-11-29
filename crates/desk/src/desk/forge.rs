@@ -488,6 +488,9 @@ impl Desk {
     /// Save the view shown, named by what it shows: its state, your part,
     /// and the words searched.
     pub(crate) fn save_view(&mut self, cx: &mut Context<Self>) {
+        if self.setting_locked_on(crate::hub::Host::HERE, &["views"]) {
+            return;
+        }
         let f = &self.forge;
         let search = f.search.read(cx).value().trim().to_owned();
         let (part_name, part) = PARTS[f.part];
@@ -513,6 +516,9 @@ impl Desk {
     }
 
     pub(crate) fn remove_view(&mut self, name: &str, cx: &mut Context<Self>) {
+        if self.setting_locked_on(crate::hub::Host::HERE, &["views"]) {
+            return;
+        }
         let kind = self.forge.kind;
         (self.settings.views).retain(|v| !(v.kind == kind && v.name == name));
         self.save_settings_on(crate::hub::Host::HERE);
@@ -525,7 +531,7 @@ impl Desk {
         let Some(p) = self.forge.folder.clone() else {
             return;
         };
-        if self.is_read_only_host(p.host) {
+        if self.is_read_only_host(p.host) || self.setting_locked_on(p.host, &["prefs"]) {
             return;
         }
         let team = self.forge.team.read(cx).value().trim().to_uppercase();

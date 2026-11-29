@@ -146,8 +146,13 @@ impl Desk {
                     ),
             );
         }
+        let guides_on = self
+            .forge
+            .folder
+            .as_ref()
+            .is_none_or(|p| self.settings_in(Some(p)).review_guides);
         let main = match f.tab {
-            Tab::Guide => self.pr_guide(faces, d, cx),
+            Tab::Guide if guides_on => self.pr_guide(faces, d, cx),
             _ => self.pr_summary(faces, d, cx),
         };
         let left_col = div()
@@ -249,6 +254,10 @@ impl Desk {
             );
             SharedString::from(format!("{} · {sub}", crate::tr("Code")))
         };
+        let guides_on = f
+            .folder
+            .as_ref()
+            .is_none_or(|p| self.settings_in(Some(p)).review_guides);
         let stops = self.pr_stops(d).len();
         let guide_lbl = if stops == 0 {
             crate::tr("Guide")
@@ -257,30 +266,32 @@ impl Desk {
             SharedString::from(format!("{} · {sub}", crate::tr("Guide")))
         };
         let val = match f.tab {
-            Tab::Summary => "summary",
             Tab::Code => "code",
-            Tab::Guide => "guide",
+            Tab::Guide if guides_on => "guide",
+            _ => "summary",
         };
         let desk = cx.entity();
-        div().w_full().child(
-            Tabs::new("pr-detail-tabs")
-                .variant(TabsVariant::Line)
-                .flush(true)
-                .value(val)
-                .trigger(TabsTrigger::new("summary", crate::tr("Summary")))
-                .trigger(TabsTrigger::new("code", code_lbl))
-                .trigger(TabsTrigger::new("guide", guide_lbl))
-                .on_value_change(move |next, _, cx| {
-                    desk.update(cx, |this, cx| {
-                        this.forge.tab = match next.as_ref() {
-                            "code" => Tab::Code,
-                            "guide" => Tab::Guide,
-                            _ => Tab::Summary,
-                        };
-                        cx.notify();
-                    });
-                }),
-        )
+        let mut tabs = Tabs::new("pr-detail-tabs")
+            .variant(TabsVariant::Line)
+            .flush(true)
+            .value(val)
+            .trigger(TabsTrigger::new("summary", crate::tr("Summary")))
+            .trigger(TabsTrigger::new("code", code_lbl));
+        if guides_on {
+            tabs = tabs.trigger(TabsTrigger::new("guide", guide_lbl));
+        }
+        div()
+            .w_full()
+            .child(tabs.on_value_change(move |next, _, cx| {
+                desk.update(cx, |this, cx| {
+                    this.forge.tab = match next.as_ref() {
+                        "code" => Tab::Code,
+                        "guide" => Tab::Guide,
+                        _ => Tab::Summary,
+                    };
+                    cx.notify();
+                });
+            }))
     }
 
     /// The summary: the guide when it is behind, its words ("What"), what
@@ -1048,6 +1059,14 @@ impl Desk {
     /// with the writer mark, the stop you were at, and the guide written
     /// again.
     fn pr_guide_behind(&self, faces: &Faces, d: &Detail, cx: &mut Context<Self>) -> Option<Div> {
+        if self
+            .forge
+            .folder
+            .as_ref()
+            .is_some_and(|p| !self.settings_in(Some(p)).review_guides)
+        {
+            return None;
+        }
         let (n, head, _) = self.forge.pr.guide.as_ref()?;
         let stops = self.pr_stops(d);
         if *n != d.item.number || *head == d.head || stops.is_empty() {

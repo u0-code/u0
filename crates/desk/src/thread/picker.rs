@@ -579,6 +579,7 @@ impl Desk {
                     .id(SharedString::from(format!("also-badge-{n}")))
                     .size(BadgeSize::Md)
                     .variant(BadgeVariant::Blue)
+                    .dismiss_label(crate::tr("Remove"))
                     .on_dismiss(move |_, _, cx| {
                         desk_rm.update(cx, |this, cx| this.toggle_also_run(&a, m.clone(), cx));
                     }),
@@ -724,6 +725,9 @@ impl Desk {
 
     /// Star `f`, or take its star away.
     fn toggle_favourite(&mut self, f: &Favourite, cx: &mut Context<Self>) {
+        if self.setting_locked_on(crate::hub::Host::HERE, &["favourites"]) {
+            return;
+        }
         let list = &mut self.settings.favourites;
         match list.iter().position(|x| x == f) {
             Some(at) => {

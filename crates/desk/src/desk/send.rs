@@ -177,6 +177,9 @@ impl Desk {
             return;
         }
         let with_composer = from_composer && self.current == Some(key);
+        if self.sessions.at(key).is_none_or(|s| self.session_shut(s)) {
+            return;
+        }
         let Some(session) = self.sessions.at_mut(key) else {
             return;
         };
@@ -251,8 +254,10 @@ impl Desk {
             session.state = State::Opening;
             session.pending = Some(text.clone());
             let worktree = session.needs_worktree();
-            self.settings_on_mut(host).used(&folder);
-            self.save_settings_on(host);
+            if !self.setting_locked_on(host, &["folders"]) {
+                self.settings_on_mut(host).used(&folder);
+                self.save_settings_on(host);
+            }
             if worktree {
                 let from = self.sessions.at(key).and_then(|s| s.begin.clone());
                 // In a folder of repositories, a worktree of each.
@@ -794,6 +799,9 @@ impl Desk {
     fn remember(&mut self, chose: impl FnOnce(&mut crate::settings::Chosen)) {
         let Some(s) = self.session() else { return };
         let (host, project, agent) = (s.host, s.meta.project.clone(), s.meta.agent.clone());
+        if self.setting_locked_on(host, &["prefs"]) {
+            return;
+        }
         let prefs = self.settings_on_mut(host).prefs.entry(project).or_default();
         chose(prefs.last.entry(agent).or_default());
         self.save_settings_on(host);

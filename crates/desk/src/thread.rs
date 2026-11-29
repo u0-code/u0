@@ -1208,8 +1208,9 @@ impl Desk {
                     crate::session::State::Idle | crate::session::State::Closed
                 );
                 let first = s.items.iter().position(|x| matches!(x, Item::You(_))) == Some(i);
-                let branch = !is_guest && idle && s.fork_point(i).is_some() && self.can_fork(s);
-                let back = !is_guest && idle && s.meta.id.is_some() && (branch || first);
+                let shut = self.session_shut(s);
+                let branch = !shut && idle && s.fork_point(i).is_some() && self.can_fork(s);
+                let back = !shut && idle && s.meta.id.is_some() && (branch || first);
                 let at = s.key;
                 let copy = text.clone();
                 let mut contexts = Vec::new();
@@ -1297,11 +1298,7 @@ impl Desk {
                         .is_some_and(|&hit_ix| hit_ix == i);
                 let at = s.key;
                 let can_side = self.can_fork(s) && s.beside.is_none();
-                let cite = (!is_guest
-                    && !self.worktree_removed(s)
-                    && !s.meta.flags.archived
-                    && s.parent.is_none())
-                .then_some((at, i, can_side));
+                let cite = (!self.session_shut(s)).then_some((at, i, can_side));
                 markdown::render_highlighted(
                     faces,
                     Some(s.key),

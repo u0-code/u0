@@ -460,12 +460,17 @@ impl Desk {
             Err(why) => {
                 tracing::warn!("{why}");
                 self.put_away(id);
+                if self.session_terminals().is_empty() {
+                    self.drawer.open = false;
+                }
                 self.setup_ended(id);
+                self.trouble(crate::tr("Couldn't open a terminal"), Some(why), None);
             }
         }
     }
 
-    /// Open a terminal beside the session on screen, in its folder; `first`
+    /// Open a terminal beside the session on screen, in its folder (falling
+    /// back to its project folder when its worktree was removed); `first`
     /// is typed into it.
     pub fn open_terminal(
         &mut self,
@@ -473,10 +478,14 @@ impl Desk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((key, dir, host)) = self
-            .session()
-            .map(|s| (s.key, s.meta.folder.clone(), s.host))
-        else {
+        let Some((key, dir, host)) = self.session().map(|s| {
+            let dir = if self.worktree_removed(s) {
+                s.meta.project.clone()
+            } else {
+                s.meta.folder.clone()
+            };
+            (s.key, dir, s.host)
+        }) else {
             return;
         };
         if self.is_read_only_host(host) {

@@ -711,7 +711,7 @@ impl Desk {
                 self.start_ready(host);
             }
             Event::Started { agent, result } => {
-                self.started(host, &agent, result);
+                self.started(host, &agent, result, window, cx);
                 if !self.is_read_only_host(host) {
                     self.install_due(host, cx);
                     self.offer_bringing(window, cx);
@@ -834,6 +834,18 @@ impl Desk {
                 self.turn_over(key, ok, cx);
             }
             Event::Tasks(list) => {
+                if self.pages.on == host
+                    && let Some(draft) = &mut self.tasks.draft
+                    && draft.task.id != 0
+                    && let Ok(tasks) = &list
+                    && let Some(crate::tasks::Schedule::Hook(srv)) = tasks
+                        .iter()
+                        .find(|t| t.id == draft.task.id)
+                        .map(|t| &t.schedule)
+                    && let crate::tasks::Schedule::Hook(dh) = &mut draft.task.schedule
+                {
+                    dh.token.clone_from(&srv.token);
+                }
                 if let Some(m) = self.machine_mut(host) {
                     m.tasks = Some(list);
                 }
@@ -1035,6 +1047,8 @@ impl Desk {
             ),
             crate::acp::Error,
         >,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) {
         match result {
             Ok((pid, init)) => {
@@ -1074,6 +1088,47 @@ impl Desk {
             Err(f) => {
                 if let Some(slot) = self.slot_mut(host, agent) {
                     slot.stage = Stage::Failed(f.message.clone());
+                }
+                let (failed_wait, keep_wait): (Vec<_>, Vec<_>) = std::mem::take(&mut self.waiting)
+                    .into_iter()
+                    .partition(|(h, a, _)| *h == host && a == agent);
+                self.waiting = keep_wait;
+                for (.., w) in failed_wait {
+                    match w {
+                        super::lists::Waiting::Write(key, ask) => {
+                            self.written(key, ask, Err(f.message.clone()), window, cx);
+                        }
+                        super::lists::Waiting::Delete(key) => {
+                            if let Some(id) = self
+                                .sessions
+                                .at(key)
+                                .and_then(|s| s.meta.id.as_ref())
+                                .map(|i| i.0.to_string())
+                                && let Some(m) = self.machine_mut(host)
+                            {
+                                m.gone.push((agent.to_owned(), id));
+                            }
+                            self.forget_session(key, true, cx);
+                        }
+                        super::lists::Waiting::Branch(key, _) => {
+                            if self.rewinding == Some(key) {
+                                self.rewinding = None;
+                            }
+                            let title = self
+                                .sessions
+                                .at(key)
+                                .map(|s| crate::ui::fit(&s.meta.title, 40))
+                                .unwrap_or_default();
+                            self.trouble(
+                                crate::tr_with(
+                                    "Couldn't branch off “%{title}”",
+                                    &[("title", &title)],
+                                ),
+                                Some(f.message.clone()),
+                                None,
+                            );
+                        }
+                    }
                 }
                 self.answered(host, agent, Some(f.message.clone()));
                 self.sessions.started(host, agent, Some(&f.message));

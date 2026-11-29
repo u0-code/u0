@@ -242,6 +242,27 @@ impl Desk {
                 .is_some_and(|h| h.missing))
     }
 
+    /// Whether `s` is shut for new turns and in-place mutations (read-only
+    /// server, removed worktree, archived thread, or subagent child).
+    pub(crate) fn session_shut(&self, s: &Session) -> bool {
+        self.is_read_only_host(s.host)
+            || self.worktree_removed(s)
+            || s.meta.flags.archived
+            || s.parent.is_some()
+    }
+
+    /// Whether the window currently mounts an editable composer (`Page::Thread`,
+    /// not `whole`, with a non-shut session or unbegun start screen).
+    pub(crate) fn has_writable_composer(&self) -> bool {
+        self.page == crate::desk::Page::Thread
+            && !(self.panes.whole && self.session().is_some())
+            && self
+                .session()
+                .cloned()
+                .or_else(|| self.unbegun())
+                .is_some_and(|s| !self.session_shut(&s))
+    }
+
     pub(super) fn ended(
         &self,
         s: &Session,
@@ -277,28 +298,33 @@ impl Desk {
                 } else {
                     "Stopped at the turn's limit of requests."
                 });
+                let shut = self.session_shut(s);
+                let can_handoff = !is_guest && !s.meta.flags.archived && s.parent.is_none();
                 let mut line = NoteLine::new(NoteKind::Limit, words);
-                if !is_guest {
+                if !shut || can_handoff {
                     let key = s.key;
-                    let go =
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(2.))
-                            .child(
-                                CarbonButton::new(
-                                    SharedString::from(format!("continue-{key}-{i}")),
-                                    crate::tr("Continue"),
-                                )
-                                .variant(ButtonVariant::Ghost)
-                                .size(ButtonSize::Sm)
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| this.send_in(key, "Continue", cx),
-                                )),
+                    let mut go = div().flex().flex_wrap().items_center().gap(px(2.));
+                    if !shut {
+                        go = go.child(
+                            CarbonButton::new(
+                                SharedString::from(format!("continue-{key}-{i}")),
+                                crate::tr("Continue"),
                             )
-                            .children(self.handoff_menu(s, &format!("continue-{key}-{i}"), cx));
-                    line = line.action(go);
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Sm)
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.send_in(key, "Continue", cx);
+                                },
+                            )),
+                        );
+                    }
+                    let handoff = can_handoff
+                        .then(|| self.handoff_menu(s, &format!("continue-{key}-{i}"), cx))
+                        .flatten();
+                    if !shut || handoff.is_some() {
+                        line = line.action(go.children(handoff));
+                    }
                 }
                 line.into_any_element()
             }
@@ -332,7 +358,7 @@ impl Desk {
                 if let Some(t) = s.time_of(i) {
                     marker = marker.time(when::clock(t, self.settings.twelve));
                 }
-                if idle && !is_guest {
+                if idle && !self.session_shut(s) {
                     let key = s.key;
                     let desk = cx.entity();
                     marker = marker.on_restore(move |window, cx| {
@@ -374,7 +400,7 @@ impl Desk {
                 if let Some(t) = s.time_of(i) {
                     foot = foot.time(when::clock(t, self.settings.twelve));
                 }
-                if idle && !is_guest {
+                if idle && !self.session_shut(s) {
                     if s.through(at).is_some() && self.can_fork(s) {
                         let desk_fork = cx.entity();
                         foot = foot.on_fork(move |_, cx| {
@@ -501,7 +527,7 @@ impl Desk {
                     )
                 )
             });
-        if is_guest {
+        if self.session_shut(s) {
             return div().child(alert);
         }
         let desk_retry = cx.entity();

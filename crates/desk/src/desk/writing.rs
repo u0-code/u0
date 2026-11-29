@@ -23,12 +23,19 @@ impl Desk {
         let (host, own) = match (&ask, self.sessions.at(key)) {
             (Ask::Guide { .. }, _) => {
                 let Some(p) = self.forge.folder.clone() else {
+                    self.abort_writer(key, ask, None);
                     return;
                 };
                 if !self.settings_on(p.host).of(&p.folder).review_guides {
+                    self.abort_writer(key, ask, None);
                     return;
                 }
                 let Some(agent) = self.agent_for(&p) else {
+                    self.abort_writer(
+                        key,
+                        ask,
+                        Some(crate::tr("No agent is on to write it").into()),
+                    );
                     return;
                 };
                 (p.host, agent)
@@ -36,14 +43,23 @@ impl Desk {
             // A theme is the window's own, written by the writer here.
             (Ask::Theme { .. }, _) => {
                 let Some(agent) = self.settings.enabled.first().cloned() else {
+                    self.abort_writer(
+                        key,
+                        ask,
+                        Some(crate::tr("No agent is on to write it").into()),
+                    );
                     return;
                 };
                 (crate::hub::Host::HERE, agent)
             }
             (_, Some(s)) => (s.host, s.meta.agent.clone()),
-            (_, None) => return,
+            (_, None) => {
+                self.abort_writer(key, ask, None);
+                return;
+            }
         };
         if self.is_read_only_host(host) {
+            self.abort_writer(key, ask, None);
             return;
         }
         let agent = self.writer_on(host, own);
@@ -127,6 +143,30 @@ impl Desk {
         };
         if let (Some(said), Some(answer)) = (last(true), last(false)) {
             self.ask_writer(key, Ask::Next { said, answer });
+        }
+    }
+
+    fn abort_writer(&mut self, key: u64, ask: Ask, why: Option<String>) {
+        if let Some(s) = self.sessions.at_mut(key) {
+            s.git.writing_message &= !matches!(ask, Ask::Commit { .. });
+            if matches!(ask, Ask::Pr { .. }) {
+                s.git.step = None;
+            }
+        }
+        if matches!(ask, Ask::Theme { .. }) {
+            self.pages.theme_asked = false;
+        }
+        match ask {
+            Ask::Guide { n, head, .. } => {
+                self.forge.pr.guide = why.map(|e| (n, head, Some(Err(e))));
+            }
+            Ask::Transcript { heard } => {
+                self.composer.pending_line = Some(heard);
+            }
+            Ask::Theme { .. } if why.is_some() => {
+                self.trouble(crate::tr("The writer couldn't write the theme"), why, None);
+            }
+            _ => {}
         }
     }
 

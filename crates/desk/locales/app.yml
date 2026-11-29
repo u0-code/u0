@@ -6322,6 +6322,16 @@ _version: 2
   pt-BR: "Não foi possível abrir %{shown}"
   ru: "Не удалось открыть %{shown}"
   sv: "Kunde inte öppna %{shown}"
+"Couldn't open a terminal":
+  zh-CN: "无法打开终端"
+  de: "Kein Terminal konnte geöffnet werden"
+  es: "No se pudo abrir un terminal"
+  fr: "Impossible d’ouvrir un terminal"
+  ja: "ターミナルを開けませんでした"
+  ko: "터미널을 열 수 없음"
+  pt-BR: "Não foi possível abrir um terminal"
+  ru: "Не удалось открыть терминал"
+  sv: "Kunde inte öppna en terminal"
 "Couldn't open a terminal to sign in to %{name}":
   zh-CN: "无法打开终端以登录 %{name}"
   de: "Kein Terminal zum Anmelden bei %{name} konnte geöffnet werden"

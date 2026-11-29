@@ -101,6 +101,7 @@ pub enum Shown {
         width: u32,
         height: u32,
         bytes: u64,
+        image: Arc<gpui::Image>,
     },
     /// Video or audio file opened with the system player.
     Media {
@@ -718,11 +719,17 @@ impl Desk {
                 width,
                 height,
                 bytes,
-            }) => Shown::Image {
-                width,
-                height,
-                bytes,
-            },
+                mime,
+                data,
+            }) => {
+                let fmt = ImageFormat::from_mime_type(&mime).unwrap_or(ImageFormat::Png);
+                Shown::Image {
+                    width,
+                    height,
+                    bytes,
+                    image: Arc::new(gpui::Image::from_bytes(fmt, data)),
+                }
+            }
             Ok(Body::Media { audio, bytes }) => Shown::Media { audio, bytes },
             Ok(Body::Pdf { pages, of }) => Shown::Pages(
                 pages
@@ -1075,8 +1082,10 @@ impl Desk {
                         if this.viewer.beside_device
                             && !this.panes.whole
                             && this.settings.right < 720
+                            && !this.setting_locked_on(crate::hub::Host::HERE, &["right"])
                         {
                             this.settings.right = 740;
+                            this.save_settings();
                         }
                         this.watch_device();
                         cx.notify();
@@ -1710,6 +1719,7 @@ impl Desk {
                 width,
                 height,
                 bytes,
+                image,
             }) => {
                 let size_str = format_bytes(*bytes);
                 let meta = if *width > 0 && *height > 0 {
@@ -1727,7 +1737,7 @@ impl Desk {
                     dimensions: std::rc::Rc::new(|w, h| format!("{w}×{h}").into()),
                 };
                 let viewer = ImageViewer::new("file-image-viewer", file_name.clone())
-                    .src(full)
+                    .src(gpui::ImageSource::Image(image.clone()))
                     .dimensions(*width, *height)
                     .meta(meta)
                     .fill(true)
