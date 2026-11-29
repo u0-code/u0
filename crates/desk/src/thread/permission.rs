@@ -345,8 +345,9 @@ impl Desk {
             return card.answered(allowed, spoken, tail.join(" · "));
         }
         if let Some(plan) = &plan {
-            card = card.plan(crate::markdown::render(
+            card = card.plan(crate::markdown::render_in(
                 faces,
+                Some(s.key),
                 &format!("{key}-plan"),
                 plan,
                 cx,

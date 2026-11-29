@@ -676,7 +676,11 @@ impl Desk {
             );
 
         // `.nt-where`: Project Select + BranchToolbar + helper/checkbox row.
-        let projects = self.projects();
+        let projects: Vec<Place> = self
+            .projects()
+            .into_iter()
+            .filter(|p| !self.is_read_only_host(p.host))
+            .collect();
         let mut select_items: Vec<ListItem> = projects
             .iter()
             .enumerate()
@@ -766,6 +770,7 @@ impl Desk {
         let envs: Vec<SharedString> = self
             .machines
             .iter()
+            .filter(|m| !self.is_read_only_host(m.host))
             .map(|m| machine_label(m.host, &m.name))
             .collect();
         let cur_env = self
@@ -837,7 +842,7 @@ impl Desk {
                     let Some(host) = target.map(|m| m.host) else {
                         return;
                     };
-                    if host == cur_host {
+                    if host == cur_host || this.is_read_only_host(host) {
                         return;
                     }
                     if let Some(p) = this
@@ -1268,6 +1273,7 @@ impl Desk {
                 let cite = (!is_guest).then_some((at, i, can_side));
                 markdown::render_highlighted(
                     faces,
+                    Some(s.key),
                     &key,
                     &streamed(text),
                     find_query.as_deref(),
@@ -1297,7 +1303,7 @@ impl Desk {
                             .child(format!("{} · {said}", e.message)),
                     )
                     .into_any_element(),
-                None => self.inline_elicit_card(faces, s, e, window, cx),
+                None => self.inline_elicit_card(faces, s, &key, e, window, cx),
             },
             Item::Plan(plan) => self.plan_card(s, i, plan, cx).into_any_element(),
             Item::Image { image, yours } => {
@@ -2138,8 +2144,9 @@ impl Desk {
                                 .flex()
                                 .flex_col()
                                 .gap(px(6.))
-                                .child(crate::markdown::render(
+                                .child(crate::markdown::render_in(
                                     faces,
+                                    Some(s.key),
                                     &format!("{key}-{j}"),
                                     &shown.join("\n"),
                                     cx,

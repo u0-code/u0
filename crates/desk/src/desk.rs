@@ -1149,7 +1149,7 @@ impl Desk {
                 .filter(|s| s.host == m.host)
                 .filter_map(|s| Some((s.key, s.meta.agent.clone(), s.meta.id.clone()?)))
                 .collect();
-            m.send(Call::Used { records });
+            self.call(m.host, Call::Used { records });
         }
     }
 
@@ -1530,6 +1530,9 @@ impl Desk {
     /// there; its agent is the same there, where it is switched on, else
     /// the first there that can run.
     pub fn work_in(&mut self, key: u64, p: &Place, cx: &mut Context<Self>) {
+        if self.is_read_only_host(p.host) {
+            return;
+        }
         let Some(agent) = self.sessions.at(key).map(|s| s.meta.agent.clone()) else {
             return;
         };
@@ -2151,13 +2154,8 @@ impl Desk {
             // Its fields hold what the machine shown has.
             crate::pages::Tab::Worktrees => {
                 let s = self.settings_on(on);
-                let (prefix, copy, tpl) = (
-                    s.branch_prefix.clone(),
-                    s.copy_untracked.clone(),
-                    s.branch_template.clone(),
-                );
+                let (copy, tpl) = (s.copy_untracked.clone(), s.branch_template.clone());
                 let wt_loc = self.worktree_folders(on)[0].display().to_string();
-                (self.pages.prefix).update(cx, |i, cx| i.set_value(prefix, window, cx));
                 (self.pages.copy_untracked).update(cx, |i, cx| i.set_value(copy, window, cx));
                 (self.pages.branch_template_input).update(cx, |i, cx| i.set_value(tpl, window, cx));
                 (self.pages.worktree_dir_input).update(cx, |i, cx| i.set_value(wt_loc, window, cx));
@@ -2886,7 +2884,16 @@ impl Desk {
     /// Open a file the agent named (`src/a.rs`, `/x/y.rs:12`), from the
     /// folder of the session on screen, in your editor.
     pub fn open_named(&self, named: &str) {
-        let (path, line) = (self.full_path(named), line_of(named).map(str::to_owned));
+        self.open_named_in(self.current, named);
+    }
+
+    /// Open a file named inside `session` (or the active session when `None`)
+    /// in your editor.
+    pub fn open_named_in(&self, session: Option<u64>, named: &str) {
+        let (path, line) = (
+            self.full_path_in(session, named),
+            line_of(named).map(str::to_owned),
+        );
         hub::edit(
             path,
             line,
@@ -2899,9 +2906,18 @@ impl Desk {
     /// Where the file `named` (`src/a.rs`, `a.rs:12`) is: from the folder
     /// of the session on screen, where it is not whole.
     pub fn full_path(&self, named: &str) -> PathBuf {
+        self.full_path_in(self.current, named)
+    }
+
+    /// Where the file `named` is relative to `session` (or the active session
+    /// when `None`).
+    pub fn full_path_in(&self, session: Option<u64>, named: &str) -> PathBuf {
         let name = named.split(':').next().unwrap_or(named);
         let path = Path::new(name);
-        match self.session() {
+        let s = session
+            .and_then(|k| self.sessions.at(k))
+            .or_else(|| self.session());
+        match s {
             Some(s) if path.is_relative() => s.meta.folder.join(path),
             _ => path.to_path_buf(),
         }

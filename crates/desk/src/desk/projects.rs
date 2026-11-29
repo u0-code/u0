@@ -449,12 +449,18 @@ impl Desk {
             return;
         }
         self.fetched = Some(std::time::Instant::now());
-        for m in &self.machines {
-            let auto_pull = self.settings_on(m.host).auto_pull;
+        let hosts: Vec<Host> = self
+            .machines
+            .iter()
+            .map(|m| m.host)
+            .filter(|&h| !self.is_read_only_host(h))
+            .collect();
+        for host in hosts {
+            let auto_pull = self.settings_on(host).auto_pull;
             let projects: Vec<(PathBuf, bool)> = self
                 .projects()
                 .into_iter()
-                .filter(|p| p.host == m.host && !self.is_scratch(p))
+                .filter(|p| p.host == host && !self.is_scratch(p))
                 .map(|p| {
                     let pull = self.prefs(&p).pull || auto_pull;
                     (p.folder, pull)
@@ -462,7 +468,7 @@ impl Desk {
                 .filter(|(_, pull)| due || *pull)
                 .collect();
             if !projects.is_empty() {
-                m.send(crate::proto::Call::Refresh { projects });
+                self.call(host, crate::proto::Call::Refresh { projects });
             }
         }
     }
@@ -495,13 +501,19 @@ impl Desk {
     /// under Scratch until you name it, which makes it a project where it
     /// is, as t3code does.
     pub fn new_scratch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let host = self.session().map_or(Host::HERE, |s| s.host);
+        let host = self
+            .session()
+            .filter(|s| !self.is_read_only_host(s.host))
+            .map_or(Host::HERE, |s| s.host);
         self.new_scratch_on(host, window, cx);
     }
 
     /// Begin a session on `host` in a scratch folder of its own there:
     /// Scratch's draft, where it keeps one, is brought back instead.
     pub fn new_scratch_on(&mut self, host: Host, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_read_only_host(host) {
+            return;
+        }
         if let Some(key) = self.draft_in(&Place::new(host, self.scratch_dir(host))) {
             self.show(key, window, cx);
         } else if let Some(p) = self.scratch(host) {
@@ -512,7 +524,7 @@ impl Desk {
     /// Make a scratch folder on `host`, there, listed as Scratch: none
     /// before u0's home there is known.
     pub(crate) fn scratch(&mut self, host: Host) -> Option<Place> {
-        if self.home_on(host).as_os_str().is_empty() {
+        if self.is_read_only_host(host) || self.home_on(host).as_os_str().is_empty() {
             return None;
         }
         let at = crate::when::stamp(std::time::SystemTime::now());

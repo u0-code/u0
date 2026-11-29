@@ -191,10 +191,10 @@ impl Desk {
         &self,
         faces: &Faces,
         s: &Session,
+        scope: &str,
         e: &Elicit,
         host_name: &str,
     ) -> gpui::AnyElement {
-        let id = e.id;
         let agent = &s.meta.agent;
         let short_name = self.short_name_of(agent);
         let note = div()
@@ -298,7 +298,7 @@ impl Desk {
                         .gap(px(8.))
                         .child(
                             CarbonButton::new(
-                                SharedString::from(format!("elicit-guest-url-yes-{id}")),
+                                SharedString::from(format!("elicit-guest-url-yes-{scope}")),
                                 crate::tr("Open in browser"),
                             )
                             .variant(ButtonVariant::Primary)
@@ -307,7 +307,7 @@ impl Desk {
                         )
                         .child(
                             CarbonButton::new(
-                                SharedString::from(format!("elicit-guest-url-no-{id}")),
+                                SharedString::from(format!("elicit-guest-url-no-{scope}")),
                                 crate::tr("Go on without it"),
                             )
                             .variant(ButtonVariant::Ghost)
@@ -454,7 +454,7 @@ impl Desk {
                     .gap(px(8.))
                     .child(
                         CarbonButton::new(
-                            SharedString::from(format!("elicit-guest-sub-{id}")),
+                            SharedString::from(format!("elicit-guest-sub-{scope}")),
                             primary_label,
                         )
                         .variant(ButtonVariant::Primary)
@@ -463,7 +463,7 @@ impl Desk {
                     )
                     .child(
                         CarbonButton::new(
-                            SharedString::from(format!("elicit-guest-dec-{id}")),
+                            SharedString::from(format!("elicit-guest-dec-{scope}")),
                             crate::tr("Decline"),
                         )
                         .variant(ButtonVariant::Ghost)
@@ -484,6 +484,7 @@ impl Desk {
         &self,
         faces: &Faces,
         s: &Session,
+        item_key: &str,
         e: &Elicit,
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
@@ -491,12 +492,15 @@ impl Desk {
         use u0ui::t3::timeline::{
             InputOption, InputQuestion, RequestCard, UserInputCard, UserInputTexts, option_colors,
         };
+        let pane = if window.is_some() { "m" } else { "s" };
+        let state_scope = format!("{item_key}-{}", e.id);
+        let scope = format!("{pane}-{state_scope}");
         if let Some(guest_host) = self
             .machine(s.host)
             .filter(|_| self.is_read_only_host(s.host))
             .map(|m| m.name.clone())
         {
-            return self.guest_elicit_card(faces, s, e, &guest_host);
+            return self.guest_elicit_card(faces, s, &scope, e, &guest_host);
         }
         let (agent, key, id) = (s.meta.agent.clone(), s.key, e.id);
         let short_name = self.short_name_of(&agent);
@@ -550,7 +554,7 @@ impl Desk {
                     .text_color(theme::text2()),
                 );
             return RequestCard::new(
-                gpui::SharedString::from(format!("elicit-url-{id}")),
+                gpui::SharedString::from(format!("elicit-url-{scope}")),
                 crate::tr_with("%{name} needs you to sign in", &[("name", &name)]),
                 crate::tr("Open in browser"),
                 crate::tr("Go on without it"),
@@ -632,41 +636,44 @@ impl Desk {
                 submit_one: crate::tr("Submit answer"),
                 submit_all: crate::tr("Submit answers"),
             };
-            return UserInputCard::new(gpui::SharedString::from(format!("elicit-card-{id}")), qs)
-                .title(title)
-                .texts(texts)
-                .on_submit(move |answers, _, cx| {
-                    let mut out = BTreeMap::new();
-                    for (idx, chosen_label) in answers {
-                        let Some((name, p, opts)) = prop_meta.get(idx) else {
-                            continue;
-                        };
-                        if let Some(val) = parse_choice_answer(p, opts, chosen_label.as_ref()) {
-                            out.insert(name.clone(), val);
-                        }
+            return UserInputCard::new(
+                gpui::SharedString::from(format!("elicit-card-{scope}")),
+                qs,
+            )
+            .title(title)
+            .texts(texts)
+            .on_submit(move |answers, _, cx| {
+                let mut out = BTreeMap::new();
+                for (idx, chosen_label) in answers {
+                    let Some((name, p, opts)) = prop_meta.get(idx) else {
+                        continue;
+                    };
+                    if let Some(val) = parse_choice_answer(p, opts, chosen_label.as_ref()) {
+                        out.insert(name.clone(), val);
                     }
-                    let words = said(&out);
-                    let resp = CreateElicitationResponse::new(ElicitationAction::Accept(
-                        ElicitationAcceptAction::new().content(out),
-                    ));
-                    desk_sub.update(cx, |this, cx| {
-                        this.answer_form(&agent_sub, key, id, Answer::Form(resp), &words, cx);
-                    });
-                })
-                .on_skip(move |_, cx| {
-                    desk_skip.update(cx, |this, cx| {
-                        let no = CreateElicitationResponse::new(ElicitationAction::Decline);
-                        this.answer_form(
-                            &agent_skip,
-                            key,
-                            id,
-                            Answer::Form(no),
-                            &crate::tr("Declined"),
-                            cx,
-                        );
-                    });
-                })
-                .into_any_element();
+                }
+                let words = said(&out);
+                let resp = CreateElicitationResponse::new(ElicitationAction::Accept(
+                    ElicitationAcceptAction::new().content(out),
+                ));
+                desk_sub.update(cx, |this, cx| {
+                    this.answer_form(&agent_sub, key, id, Answer::Form(resp), &words, cx);
+                });
+            })
+            .on_skip(move |_, cx| {
+                desk_skip.update(cx, |this, cx| {
+                    let no = CreateElicitationResponse::new(ElicitationAction::Decline);
+                    this.answer_form(
+                        &agent_skip,
+                        key,
+                        id,
+                        Answer::Form(no),
+                        &crate::tr("Declined"),
+                        cx,
+                    );
+                });
+            })
+            .into_any_element();
         }
         // Freeform `ask_user` (or single-field text/numeric schema): clean
         // Carbon `Layer01` card matching `#h-ask` on `PermissionCards.dc.html`.
@@ -692,7 +699,7 @@ impl Desk {
                     })
                     .unwrap_or_default();
                 let input_state = win.use_keyed_state(
-                    SharedString::from(format!("ask-user-input-{id}")),
+                    SharedString::from(format!("ask-user-input-{state_scope}")),
                     cx,
                     |win, cx| {
                         let st = InputState::new(win, cx);
@@ -704,7 +711,7 @@ impl Desk {
                     },
                 );
                 let field_err = win.use_keyed_state(
-                    SharedString::from(format!("ask-user-err-{id}")),
+                    SharedString::from(format!("ask-user-err-{state_scope}")),
                     cx,
                     |_, _| None::<SharedString>,
                 );
@@ -758,7 +765,7 @@ impl Desk {
                     }
                 };
                 let hooked = win.use_keyed_state(
-                    SharedString::from(format!("ask-user-hook-{id}")),
+                    SharedString::from(format!("ask-user-hook-{state_scope}")),
                     cx,
                     |_, _| false,
                 );
@@ -842,7 +849,7 @@ impl Desk {
                             .gap(px(8.))
                             .child(
                                 CarbonButton::new(
-                                    SharedString::from(format!("ask-answer-{id}")),
+                                    SharedString::from(format!("ask-answer-{scope}")),
                                     crate::tr("Answer"),
                                 )
                                 .variant(ButtonVariant::Primary)
@@ -851,7 +858,7 @@ impl Desk {
                             )
                             .child(
                                 CarbonButton::new(
-                                    SharedString::from(format!("ask-decline-{id}")),
+                                    SharedString::from(format!("ask-decline-{scope}")),
                                     crate::tr("Decline"),
                                 )
                                 .variant(ButtonVariant::Ghost)
@@ -890,8 +897,10 @@ impl Desk {
                     .unwrap_or_default()
                     .into_iter()
                     .collect();
-                let state =
-                    win.use_keyed_state(SharedString::from(format!("mixed-elicit-{id}")), cx, {
+                let state = win.use_keyed_state(
+                    SharedString::from(format!("mixed-elicit-{state_scope}")),
+                    cx,
+                    {
                         let props = props.clone();
                         move |win, cx| {
                             let inputs = props
@@ -926,7 +935,8 @@ impl Desk {
                                 error: None,
                             }
                         }
-                    });
+                    },
+                );
                 let inputs_snapshot = state.read(cx).inputs.clone();
                 let choices_snapshot = state.read(cx).choices.clone();
                 let err_snapshot = state.read(cx).error.clone();
@@ -952,7 +962,7 @@ impl Desk {
                                 let st = state.clone();
                                 col = col.child(
                                     InlineCheck::new(SharedString::from(format!(
-                                        "elicit-{id}-{idx}-chk-{opt_ix}"
+                                        "elicit-{scope}-{idx}-chk-{opt_ix}"
                                     )))
                                     .checked(checked)
                                     .label(label.clone())
@@ -984,7 +994,7 @@ impl Desk {
                                 col = col.child(
                                     div()
                                         .id(SharedString::from(format!(
-                                            "elicit-{id}-{idx}-opt-{opt_ix}"
+                                            "elicit-{scope}-{idx}-opt-{opt_ix}"
                                         )))
                                         .flex()
                                         .items_center()
@@ -1188,7 +1198,7 @@ impl Desk {
                             .gap(px(8.))
                             .child(
                                 CarbonButton::new(
-                                    SharedString::from(format!("form-submit-{id}")),
+                                    SharedString::from(format!("form-submit-{scope}")),
                                     crate::tr("Submit answers"),
                                 )
                                 .variant(ButtonVariant::Primary)
@@ -1197,7 +1207,7 @@ impl Desk {
                             )
                             .child(
                                 CarbonButton::new(
-                                    SharedString::from(format!("form-decline-{id}")),
+                                    SharedString::from(format!("form-decline-{scope}")),
                                     crate::tr("Decline"),
                                 )
                                 .variant(ButtonVariant::Ghost)
@@ -1224,7 +1234,7 @@ impl Desk {
         }
 
         let decline = CarbonButton::new(
-            SharedString::from(format!("form-decline-{key}-{id}")),
+            SharedString::from(format!("form-decline-fallback-{scope}")),
             crate::tr("Decline"),
         )
         .variant(ButtonVariant::Ghost)

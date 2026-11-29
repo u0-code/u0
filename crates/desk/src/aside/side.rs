@@ -80,8 +80,9 @@ impl Desk {
                             .model(who.clone())
                             .when_some(secs, AssistantMessage::elapsed)
                             .when_some(clock(n), AssistantMessage::time)
-                            .child(markdown::render(
+                            .child(markdown::render_in(
                                 faces,
+                                Some(key),
                                 &format!("side-{key}-{n}"),
                                 text,
                                 cx,

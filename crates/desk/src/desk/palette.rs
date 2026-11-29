@@ -563,6 +563,28 @@ impl Desk {
         }
     }
 
+    /// Open `name` in the file viewer of `session` (focusing an unfocused
+    /// split pane first if needed), or in the local editor when no session holds it.
+    pub(crate) fn open_file_in(
+        &mut self,
+        session: Option<u64>,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(sk) = session
+            && self.current != Some(sk)
+            && self.sessions.at(sk).is_some()
+        {
+            if self.split.is_some_and(|sp| sp.other == sk) {
+                self.focus_split_other(window, cx);
+            } else {
+                self.bring(sk, window, cx);
+            }
+        }
+        self.open_file(name, window, cx);
+    }
+
     /// Move the file viewer's cursor to any pending `:line[:col]` target once
     /// `path` is loaded in the viewer.
     pub(crate) fn apply_pending_jump(

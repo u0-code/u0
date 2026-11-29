@@ -41,20 +41,33 @@ type SelectionAnchor = gpui::Entity<Option<gpui::Point<gpui::Pixels>>>;
 /// A message, drawn as prose: the sans, in prose's size, headings in
 /// theirs. `key` tells this message's view apart from every other's.
 pub fn render(faces: &Faces, key: &str, text: &str, cx: &mut Context<Desk>) -> impl IntoElement {
-    render_highlighted(faces, key, text, None, false, None, None, cx)
+    render_in(faces, None, key, text, cx)
 }
 
-/// Same as [`render`], highlighting case-insensitive occurrences of `query`
+/// Same as [`render`], resolving inline file paths and shell code-block
+/// actions against `session` (rather than the focused pane's session).
+pub fn render_in(
+    faces: &Faces,
+    session: Option<u64>,
+    key: &str,
+    text: &str,
+    cx: &mut Context<Desk>,
+) -> impl IntoElement {
+    render_highlighted(faces, session, key, text, None, false, None, None, cx)
+}
+
+/// Same as [`render_in`], highlighting case-insensitive occurrences of `query`
 /// when `window` is provided (`active_hit` uses the stronger current-match ink)
 /// and showing the inline floating `.sel-bar` citation toolbar
 /// (`ThreadQuestions.dc.html`) when `cite` (`(session_key, item_ix, can_side)`)
 /// is `Some` and words are selected.
 #[allow(
     clippy::too_many_arguments,
-    reason = "find-in-thread highlighting and selection citation share one Markdown view state"
+    reason = "session context, find-in-thread highlighting and selection citation share one Markdown view state"
 )]
 pub fn render_highlighted(
     faces: &Faces,
+    session: Option<u64>,
     key: &str,
     text: &str,
     query: Option<&str>,
@@ -286,7 +299,7 @@ pub fn render_highlighted(
                 .selectable(true)
                 .markdown_extensions(extensions())
                 .when(came.is_some(), |v| v.image_source(fetched))
-                .plugin(Paths(desk))
+                .plugin(Paths(desk, session))
                 .plugin(figures::Figures(figures::math()))
                 .when(figures::math(), |v| v.plugin(figures::Formulas))
                 .on_link_click(move |to, click, window, cx| {
@@ -295,6 +308,7 @@ pub fn render_highlighted(
                 .code_block_actions(move |block, _, cx| {
                     code_actions(
                         &blocks,
+                        session,
                         &block.lang().unwrap_or_default(),
                         &block.code(),
                         cx,
@@ -567,10 +581,28 @@ pub fn path_like(text: &str) -> bool {
         && name.chars().any(char::is_alphabetic)
 }
 
+/// Host of `session` when given, else the active forge page's or focused
+/// session's host.
+fn markdown_host(d: &Desk, session: Option<u64>) -> crate::hub::Host {
+    if let Some(sk) = session
+        && let Some(s) = d.sessions.at(sk)
+    {
+        return s.host;
+    }
+    match d.page {
+        crate::desk::Page::Forge(_) => d
+            .forge
+            .folder
+            .as_ref()
+            .map_or(crate::hub::Host::HERE, |p| p.host),
+        _ => d.session().map_or(crate::hub::Host::HERE, |s| s.host),
+    }
+}
+
 /// Inline code that names a file, which a click opens in your editor. The
 /// kit's inline code is not clickable, so such code is drawn here: in mono
 /// on the shade the kit gives code, one piece that does not break.
-struct Paths(WeakEntity<Desk>);
+struct Paths(WeakEntity<Desk>, Option<u64>);
 
 impl MarkdownPlugin for Paths {
     fn name(&self) -> &'static str {
@@ -587,14 +619,12 @@ impl MarkdownPlugin for Paths {
     }
 
     fn render(&self, node: &MarkdownNode, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (desk, path) = (self.0.clone(), node.as_text().to_owned());
+        let (desk, session, path) = (self.0.clone(), self.1, node.as_text().to_owned());
         let (full, remote) = (desk.upgrade())
             .map(|d| {
                 let d = d.read(cx);
-                let remote = d
-                    .session()
-                    .is_some_and(|s| s.host != crate::hub::Host::HERE);
-                (d.full_path(&path).display().to_string(), remote)
+                let remote = markdown_host(d, session) != crate::hub::Host::HERE;
+                (d.full_path_in(session, &path).display().to_string(), remote)
             })
             .unwrap_or_default();
         let (opens, written) = (desk.clone(), path.clone());
@@ -614,12 +644,10 @@ impl MarkdownPlugin for Paths {
             )
             .on_click(move |_: &ClickEvent, window, cx| {
                 let _ = desk.update(cx, |d, cx| {
-                    if d.session()
-                        .is_some_and(|s| s.host != crate::hub::Host::HERE)
-                    {
-                        d.open_file(&path, window, cx);
+                    if markdown_host(d, session) == crate::hub::Host::HERE {
+                        d.open_named_in(session, &path);
                     } else {
-                        d.open_named(&path);
+                        d.open_file_in(session, &path, window, cx);
                     }
                 });
             })
@@ -638,12 +666,10 @@ impl MarkdownPlugin for Paths {
                 menu.item(
                     PopupMenuItem::new(open_label).on_click(move |_, window, cx| {
                         let _ = desk.update(cx, |d, cx| {
-                            if d.session()
-                                .is_some_and(|s| s.host != crate::hub::Host::HERE)
-                            {
-                                d.open_file(&path, window, cx);
+                            if markdown_host(d, session) == crate::hub::Host::HERE {
+                                d.open_named_in(session, &path);
                             } else {
-                                d.open_named(&path);
+                                d.open_file_in(session, &path, window, cx);
                             }
                         });
                     }),
@@ -656,11 +682,20 @@ impl MarkdownPlugin for Paths {
 
 /// From a code block's corner: run it in a terminal of yours when it is a
 /// shell's, and copy it.
-fn code_actions(desk: &WeakEntity<Desk>, lang: &str, code: &str, cx: &App) -> Div {
+fn code_actions(
+    desk: &WeakEntity<Desk>,
+    session: Option<u64>,
+    lang: &str,
+    code: &str,
+    cx: &App,
+) -> Div {
     let shell = matches!(lang, "bash" | "sh" | "zsh" | "shell" | "console" | "fish")
         && desk.upgrade().is_some_and(|d| {
             let d = d.read(cx);
-            d.session().is_some_and(|s| !d.is_read_only_host(s.host))
+            let target = session
+                .and_then(|sk| d.sessions.at(sk))
+                .or_else(|| d.session());
+            target.is_some_and(|s| !d.is_read_only_host(s.host))
         });
     let command: String = code
         .lines()
@@ -679,8 +714,19 @@ fn code_actions(desk: &WeakEntity<Desk>, lang: &str, code: &str, cx: &App) -> Di
                     .icon(u0ui::icons::CarbonIcon::Play)
                     .icon_only(true)
                     .on_click(move |_, window, cx| {
-                        let _ =
-                            desk.update(cx, |d, cx| d.open_terminal(Some(&command), window, cx));
+                        let _ = desk.update(cx, |d, cx| {
+                            if let Some(sk) = session
+                                && d.current != Some(sk)
+                                && d.sessions.at(sk).is_some()
+                            {
+                                if d.split.is_some_and(|sp| sp.other == sk) {
+                                    d.focus_split_other(window, cx);
+                                } else {
+                                    d.bring(sk, window, cx);
+                                }
+                            }
+                            d.open_terminal(Some(&command), window, cx);
+                        });
                     }),
             )
         })

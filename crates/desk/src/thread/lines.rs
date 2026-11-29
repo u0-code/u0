@@ -101,10 +101,13 @@ impl Desk {
         let Some(s) = self.session() else {
             return (Vec::new(), Vec::new());
         };
+        let place = crate::desk::Place::project_of(s);
+        let streaming = self.settings_in(Some(&place)).streaming;
+        let view = self.settings.view;
         let lines = self.session_lines(s);
         let stamps = lines
             .iter()
-            .map(|l| line_stamp(s, l, &self.expanded))
+            .map(|l| line_stamp(s, l, &self.expanded, view, streaming))
             .collect();
         (lines, stamps)
     }
@@ -794,7 +797,13 @@ fn state_stamp(state: &State, h: &mut impl std::hash::Hasher) {
     }
 }
 
-fn item_stamp(s: &Session, ix: usize, item: &Item, h: &mut impl std::hash::Hasher) {
+fn item_stamp(
+    s: &Session,
+    ix: usize,
+    item: &Item,
+    streaming: bool,
+    h: &mut impl std::hash::Hasher,
+) {
     use std::hash::Hash as _;
     match item {
         Item::You(text) => {
@@ -815,6 +824,8 @@ fn item_stamp(s: &Session, ix: usize, item: &Item, h: &mut impl std::hash::Hashe
         }
         Item::Agent(text) => {
             1u8.hash(h);
+            let hold = !streaming && ix + 1 == s.items.len() && matches!(s.state, State::Working);
+            hold.hash(h);
             text.hash(h);
         }
         Item::Thought { text, secs } => {
@@ -851,11 +862,30 @@ fn item_stamp(s: &Session, ix: usize, item: &Item, h: &mut impl std::hash::Hashe
                 e.content.hash(h);
                 std::mem::discriminant(&e.status).hash(h);
             }
+            let latest = !s
+                .items
+                .get(ix + 1..)
+                .unwrap_or(&[])
+                .iter()
+                .any(|x| matches!(x, Item::Plan(_) | Item::You(_)));
+            let resting = matches!(s.state, State::Idle | State::Closed);
+            latest.hash(h);
+            resting.hash(h);
+            crate::desk::lists::out_of_planning(s).is_some().hash(h);
         }
         Item::Note { text, trouble } => {
             7u8.hash(h);
             text.hash(h);
             trouble.hash(h);
+            if *trouble {
+                let latest = !s
+                    .items
+                    .get(ix..)
+                    .unwrap_or(&[])
+                    .iter()
+                    .any(|x| matches!(x, Item::You(_)));
+                latest.hash(h);
+            }
         }
         Item::Image { image, yours } => {
             8u8.hash(h);
@@ -913,9 +943,16 @@ fn item_stamp(s: &Session, ix: usize, item: &Item, h: &mut impl std::hash::Hashe
 
 /// Deterministic content fingerprint for one projected `Line` of `s` so
 /// in-place item mutations invalidate cached row heights without polling clocks.
-fn line_stamp(s: &Session, line: &Line, expanded: &HashSet<String>) -> u64 {
+fn line_stamp(
+    s: &Session,
+    line: &Line,
+    expanded: &HashSet<String>,
+    view: View,
+    streaming: bool,
+) -> u64 {
     use std::hash::{DefaultHasher, Hash as _, Hasher as _};
     let mut h = DefaultHasher::new();
+    std::mem::discriminant(&view).hash(&mut h);
     match line {
         Line::Head => {
             0u8.hash(&mut h);
@@ -954,9 +991,11 @@ fn line_stamp(s: &Session, line: &Line, expanded: &HashSet<String>) -> u64 {
                 .hash(&mut h);
             for &idx in &w.steps {
                 if let Some(it) = s.items.get(idx) {
-                    item_stamp(s, idx, it, &mut h);
+                    item_stamp(s, idx, it, streaming, &mut h);
                     if let Item::Tool(t) = it {
-                        expanded.contains(&super::tool_key(s.key, t)).hash(&mut h);
+                        let tk = super::tool_key(s.key, t);
+                        expanded.contains(&tk).hash(&mut h);
+                        expanded.contains(&format!("{tk}-all")).hash(&mut h);
                     } else if matches!(it, Item::Thought { .. }) {
                         expanded.contains(&format!("{}-{idx}", s.key)).hash(&mut h);
                     }
@@ -964,7 +1003,7 @@ fn line_stamp(s: &Session, line: &Line, expanded: &HashSet<String>) -> u64 {
             }
             for &idx in &w.children {
                 if let Some(it) = s.items.get(idx) {
-                    item_stamp(s, idx, it, &mut h);
+                    item_stamp(s, idx, it, streaming, &mut h);
                 }
             }
             if let Some(&first_child) = w.children.first() {
@@ -976,8 +1015,14 @@ fn line_stamp(s: &Session, line: &Line, expanded: &HashSet<String>) -> u64 {
         Line::Item(i) => {
             3u8.hash(&mut h);
             i.hash(&mut h);
+            expanded.contains(&format!("{}-{i}", s.key)).hash(&mut h);
             if let Some(it) = s.items.get(*i) {
-                item_stamp(s, *i, it, &mut h);
+                item_stamp(s, *i, it, streaming, &mut h);
+                if let Item::Tool(t) = it {
+                    let tk = super::tool_key(s.key, t);
+                    expanded.contains(&tk).hash(&mut h);
+                    expanded.contains(&format!("{tk}-all")).hash(&mut h);
+                }
             }
         }
         Line::Since => {
@@ -1008,16 +1053,34 @@ mod tests {
     }
 
     #[test]
-    fn line_stamp_changes_when_streamed_agent_text_grows_in_place() {
+    fn line_stamp_changes_when_streamed_agent_text_or_view_or_fold_mutates() {
         let mut s = Session::new(1, "claude-code", "/tmp".into());
         s.items.push(Item::You("hi".into()));
         s.items.push(Item::Agent("first line".into()));
-        let expanded = HashSet::new();
+        s.items.push(Item::Compacted {
+            before: Some(1200),
+            after: Some(400),
+            summary: Some("short summary".into()),
+        });
+        let mut expanded = HashSet::new();
         let line = Line::Item(1);
-        let before = line_stamp(&s, &line, &expanded);
+        let before = line_stamp(&s, &line, &expanded, View::Thinking, true);
         s.items[1] = Item::Agent("first line\nsecond line\nthird line".into());
-        let after = line_stamp(&s, &line, &expanded);
+        let after = line_stamp(&s, &line, &expanded, View::Thinking, true);
         assert_ne!(before, after);
-        assert_eq!(after, line_stamp(&s, &line, &expanded));
+        assert_eq!(
+            after,
+            line_stamp(&s, &line, &expanded, View::Thinking, true)
+        );
+        // View::Thinking -> View::Verbose must invalidate surviving rows.
+        assert_ne!(after, line_stamp(&s, &line, &expanded, View::Verbose, true));
+        // Expanding a Compacted divider summary must invalidate Line::Item(2).
+        let compact = Line::Item(2);
+        let c_closed = line_stamp(&s, &compact, &expanded, View::Normal, true);
+        expanded.insert("1-2".into());
+        assert_ne!(
+            c_closed,
+            line_stamp(&s, &compact, &expanded, View::Normal, true)
+        );
     }
 }
