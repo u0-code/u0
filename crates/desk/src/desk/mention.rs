@@ -607,6 +607,21 @@ pub const LONG_PASTE: usize = 32 * 1024;
 /// issue, and model visible in the scrollable popup.
 const MAX_FILE_OFFERS: usize = 64;
 
+/// Byte offset where the trailing whitespace-delimited token of `text` begins.
+fn word_start(text: &str) -> usize {
+    text.rfind(char::is_whitespace).map_or(0, |i| {
+        i + text[i..].chars().next().map_or(1, char::len_utf8)
+    })
+}
+
+/// Replace the trailing `@` word of `raw` (trimming only trailing whitespace)
+/// with `token` followed by a space, preserving leading indentation and lines.
+fn replace_offered_word(raw: &str, token: &str) -> String {
+    let text = raw.trim_end();
+    let start = word_start(text);
+    format!("{}{token} ", &text[..start])
+}
+
 impl Desk {
     /// What to offer for what is typed: where the word being completed
     /// starts, and the offers for it.
@@ -641,9 +656,7 @@ impl Desk {
             );
             return (!offers.is_empty()).then_some((0, offers));
         }
-        let start = text.rfind(char::is_whitespace).map_or(0, |i| {
-            i + text[i..].chars().next().map_or(1, char::len_utf8)
-        });
+        let start = word_start(text);
         let word = &text[start..];
         let query = word.strip_prefix('@')?.to_lowercase();
         let typed = super::rank::Query::new(&query);
@@ -753,7 +766,7 @@ impl Desk {
 
     /// Take the offer `n` for what is typed: it replaces the word.
     pub fn take_offer(&mut self, n: usize, window: &mut gpui::Window, cx: &mut Context<Self>) {
-        let text = self.typed(cx);
+        let text = self.composer.input.read(cx).value().trim_end().to_owned();
         let Some((start, offers)) = self.offers(&text) else {
             return;
         };
@@ -800,7 +813,7 @@ impl Desk {
                 None => format!("@issue#{number}"),
             },
         };
-        let line = format!("{}{token} ", &text[..start]);
+        let line = replace_offered_word(&text, &token);
         self.put_line(&line, window, cx);
         if !matches!(offer, Offer::Command { .. }) {
             if let Offer::Pr { number, .. } = &offer
@@ -1439,5 +1452,17 @@ mod tests {
         swap_draft(&mut on, &mut drafts, Some(2), 1);
         assert_eq!(on.also_run.len(), 2);
         assert!(on.in_background);
+    }
+
+    #[test]
+    fn completing_an_indented_mention_keeps_leading_whitespace() {
+        assert_eq!(
+            replace_offered_word("    @par", "@src/parser.rs"),
+            "    @src/parser.rs "
+        );
+        assert_eq!(
+            replace_offered_word("check:\n  @par\n", "@src/parser.rs"),
+            "check:\n  @src/parser.rs "
+        );
     }
 }

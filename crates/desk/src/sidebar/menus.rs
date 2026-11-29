@@ -25,7 +25,11 @@ use crate::{
 
 enum Plan {
     Session(Facts),
-    Chosen(Vec<u64>),
+    Chosen {
+        keys: Vec<u64>,
+        all_pinned: bool,
+        all_busy: bool,
+    },
     /// A project: its display name, whether it is pinned, and how many
     /// threads were found in it since.
     Project(Place, String, bool, usize),
@@ -61,7 +65,22 @@ impl Desk {
             let d = desk.read(cx);
             match Row::of(id) {
                 Some(Row::Session(key)) if d.chosen.len() > 1 && d.chosen.contains(&key) => {
-                    Plan::Chosen(d.chosen.iter().copied().collect())
+                    let keys: Vec<u64> = d.chosen.iter().copied().collect();
+                    let all_pinned = keys.iter().all(|&k| {
+                        d.sessions
+                            .at(k)
+                            .is_some_and(|s| s.meta.flags.pinned.is_some())
+                    });
+                    let all_busy = keys.iter().all(|&k| {
+                        d.sessions
+                            .at(k)
+                            .is_none_or(|s| matches!(s.state, State::Working | State::Opening))
+                    });
+                    Plan::Chosen {
+                        keys,
+                        all_pinned,
+                        all_busy,
+                    }
                 }
                 Some(Row::Session(key)) => match d.sessions.at(key) {
                     Some(s) => Plan::Session(d.facts(s)),
@@ -79,7 +98,11 @@ impl Desk {
         };
         match plan {
             Plan::Session(f) => thread_menu(menu, &f, false, desk, cx),
-            Plan::Chosen(keys) => chosen_menu(menu, &keys, desk, window, cx),
+            Plan::Chosen {
+                keys,
+                all_pinned,
+                all_busy,
+            } => chosen_menu(menu, &keys, all_pinned, all_busy, desk, window, cx),
             Plan::Project(folder, name, pinned, new) => {
                 project_menu(menu, &folder, &name, pinned, new, desk)
             }
@@ -350,6 +373,8 @@ fn thread_menu(menu: PopupMenu, f: &Facts, here: bool, desk: &Entity<Desk>, cx: 
 fn chosen_menu(
     menu: PopupMenu,
     keys: &[u64],
+    all_pinned: bool,
+    all_busy: bool,
     desk: &Entity<Desk>,
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
@@ -361,8 +386,25 @@ fn chosen_menu(
             desk.update(cx, |d, cx| f(d, keys.clone(), cx));
         })
     };
-    let (snooze, gone, keys) = (desk.clone(), desk.clone(), keys.to_vec());
-    menu.item(each("Unpin (%{n})", "pin", Desk::unpin))
+    let pin_item = if all_pinned {
+        each("Unpin (%{n})", "pin", Desk::unpin)
+    } else {
+        each("Pin (%{n})", "pin", |d, keys, cx| {
+            for key in keys {
+                if d.sessions
+                    .at(key)
+                    .is_some_and(|s| s.meta.flags.pinned.is_none())
+                {
+                    d.toggle_pin(key, cx);
+                }
+            }
+            d.chosen.clear();
+        })
+    };
+    let (snooze, archive_desk, gone, keys) =
+        (desk.clone(), desk.clone(), desk.clone(), keys.to_vec());
+    let archive_keys = keys.clone();
+    menu.item(pin_item)
         .item(each("Settle (%{n})", "check", |d, keys, cx| {
             d.undoable(lists::Undone::Settle, &keys, cx);
         }))
@@ -380,19 +422,47 @@ fn chosen_menu(
             move |menu, _, cx| snooze_items(menu, &snooze, &keys, cx),
         )
         .separator()
-        .item(each("Archive (%{n})", "archive", |d, keys, cx| {
-            d.undoable(lists::Undone::Archive, &keys, cx);
-        }))
+        .item(shortcut_item(
+            crate::tr_with("Archive (%{n})", &[("n", &n)]),
+            CarbonIcon::Archive,
+            String::new(),
+            all_busy,
+            move |_, cx| {
+                archive_desk.update(cx, |d, cx| {
+                    let idle: Vec<u64> = archive_keys
+                        .iter()
+                        .copied()
+                        .filter(|&k| {
+                            d.sessions.at(k).is_some_and(|s| {
+                                !matches!(s.state, State::Working | State::Opening)
+                            })
+                        })
+                        .collect();
+                    if !idle.is_empty() {
+                        d.undoable(lists::Undone::Archive, &idle, cx);
+                    }
+                });
+            },
+        ))
         .item(
             ui::danger_item(
                 crate::tr_with("Delete (%{n})", &[("n", &n)]),
                 "trash",
-                false,
+                all_busy,
             )
             .on_click(move |_, window, cx| {
                 gone.update(cx, |d, cx| {
-                    let keys = std::mem::take(&mut d.chosen).into_iter().collect();
-                    d.ask_delete(keys, window, cx);
+                    let keys: Vec<u64> = std::mem::take(&mut d.chosen)
+                        .into_iter()
+                        .filter(|&k| {
+                            d.sessions.at(k).is_some_and(|s| {
+                                !matches!(s.state, State::Working | State::Opening)
+                            })
+                        })
+                        .collect();
+                    if !keys.is_empty() {
+                        d.ask_delete(keys, window, cx);
+                    }
                 });
             }),
         )

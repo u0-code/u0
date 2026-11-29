@@ -82,7 +82,9 @@ pub fn open_bringing(window: &mut Window, cx: &mut Context<Desk>) {
             .centered()
             .p_0()
             .rounded_none()
-            .border_0()
+            .border_1()
+            .border_color(theme::role(ColorRole::BorderSubtle01))
+            .shadow_lg()
             .bg(theme::role(ColorRole::Layer01))
             .close_button(false)
             .overlay_closable(true)
@@ -183,12 +185,35 @@ impl Desk {
             let unfold = searching || self.bringing.older.contains(&agent);
             let (old, recent): (Vec<_>, Vec<_>) =
                 (mine.iter().copied()).partition(|s| !unfold && older_than(s, OLDER, now));
-            lines.extend(recent.into_iter().map(|s| Line::Row {
-                key: s.key,
-                title: s.shown_title().to_owned(),
-                meta: when::ago(s.meta.updated, now),
-                ticked: self.ticked(s),
-                running: s.elsewhere,
+            lines.extend(recent.into_iter().map(|s| {
+                let ago = when::ago(s.meta.updated, now);
+                let msgs = if s.items.is_empty() {
+                    0
+                } else {
+                    let turns = s
+                        .items
+                        .iter()
+                        .filter(|it| {
+                            matches!(
+                                it,
+                                crate::session::Item::You(_) | crate::session::Item::Agent(_)
+                            )
+                        })
+                        .count();
+                    if turns > 0 { turns } else { s.items.len() }
+                };
+                let meta = match msgs {
+                    0 => ago,
+                    1 => format!("{ago} · {}", crate::tr("1 message")),
+                    n => format!("{ago} · {}", crate::tr_with("%{n} messages", &[("n", &n)])),
+                };
+                Line::Row {
+                    key: s.key,
+                    title: s.shown_title().to_owned(),
+                    meta,
+                    ticked: self.ticked(s),
+                    running: s.elsewhere,
+                }
             }));
             if !old.is_empty() {
                 lines.push(Line::Older {
@@ -536,9 +561,12 @@ fn bring_line(
             ticked,
             ..
         } => {
-            let (d, keys) = (desk.clone(), keys.clone());
+            let (d, d_chk, keys, keys_chk) =
+                (desk.clone(), desk.clone(), keys.clone(), keys.clone());
             let (none, every) = (keys.is_empty(), !keys.is_empty() && *ticked == keys.len());
+            let a11y = SharedString::from(name.clone());
             base()
+                .aria_label(a11y.clone())
                 .bg(theme::role(ColorRole::LayerAccent01))
                 .when(!none, |row| {
                     row.cursor_pointer().on_click(move |_, _, cx| {
@@ -546,10 +574,22 @@ fn bring_line(
                     })
                 })
                 .child(
-                    Checkbox::new(("bring-every", ix))
-                        .checked(every)
-                        .indeterminate(*ticked > 0 && !every)
-                        .disabled(none),
+                    div()
+                        .id(("bring-every-wrap", ix))
+                        .aria_label(a11y)
+                        .mr(px(-14.))
+                        .flex_none()
+                        .child(
+                            Checkbox::new(("bring-every", ix))
+                                .inline(true)
+                                .checked(every)
+                                .indeterminate(*ticked > 0 && !every)
+                                .disabled(none)
+                                .on_checked_change(move |on, _, cx| {
+                                    cx.stop_propagation();
+                                    d_chk.update(cx, |d, cx| d.tick(&keys_chk, on, cx));
+                                }),
+                        ),
                 )
                 .children(mark.map(|m| crate::ui::mark(faces, m, 16.)))
                 .child(
@@ -607,12 +647,29 @@ fn bring_line(
             ticked,
             running,
         } => {
-            let (d, key, on) = (desk.clone(), *key, !*ticked);
+            let (d, d_chk, key, on) = (desk.clone(), desk.clone(), *key, !*ticked);
+            let a11y = SharedString::from(title.clone());
             base()
+                .aria_label(a11y.clone())
                 .cursor_pointer()
                 .hover(|s| s.bg(theme::role(ColorRole::LayerHover01)))
                 .on_click(move |_, _, cx| d.update(cx, |d, cx| d.tick(&[key], on, cx)))
-                .child(Checkbox::new(("bring-row", key)).checked(*ticked))
+                .child(
+                    div()
+                        .id(("bring-row-wrap", key))
+                        .aria_label(a11y)
+                        .mr(px(-14.))
+                        .flex_none()
+                        .child(
+                            Checkbox::new(("bring-row", key))
+                                .inline(true)
+                                .checked(*ticked)
+                                .on_checked_change(move |next, _, cx| {
+                                    cx.stop_propagation();
+                                    d_chk.update(cx, |d, cx| d.tick(&[key], next, cx));
+                                }),
+                        ),
+                )
                 .child(
                     div()
                         .flex_1()

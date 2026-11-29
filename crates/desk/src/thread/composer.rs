@@ -12,12 +12,12 @@ use gpui::component::{
     menu::{PopupMenu, PopupMenuItem},
     popover::Popover,
     progress::ProgressCircle,
-    speech::{SpeechError, SpeechEvent, SpeechStatus},
+    speech::SpeechStatus,
 };
 use gpui::{
     AnyElement, AppContext as _, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
     MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, prelude::FluentBuilder as _, px,
+    Window, div, prelude::FluentBuilder as _, px,
 };
 use u0ui::{
     components::{
@@ -152,7 +152,6 @@ impl Desk {
             focused,
             has_offers,
             suggested,
-            window,
             cx,
         ))
     }
@@ -170,7 +169,6 @@ impl Desk {
         focused: bool,
         has_offers: bool,
         suggested: Option<SharedString>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let ctx_strip = self.attached_row(cx);
@@ -337,51 +335,18 @@ impl Desk {
             .gap(px(8.))
             .children(working_indicator)
             .children(self.queued_list(s, agent_name, cx))
-            .children(self.dictation_row(window, cx))
+            .children(self.dictation_row(cx))
             .children(self.mention_chips(faces, s, cx))
             .child(box_el)
     }
 
     /// `.tc-dict` (`VoiceInputPill`): Apple's on-device speech bar, the Writer
     /// tidying punctuation and names, or `.tc-dict--failed` when recognition fails.
-    fn dictation_row(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<VoiceInputPill> {
-        let speech = &self.speech.as_ref()?.state;
-        let err_state = window.use_keyed_state("dictation-error", cx, |_, _| None::<SharedString>);
-        let sub_state =
-            window.use_keyed_state("dictation-error-sub", cx, |_, _| None::<Subscription>);
-        if sub_state.read(cx).is_none() {
-            let err_target = err_state.clone();
-            let sub = cx.subscribe(speech, move |_, _, ev, cx| match ev {
-                SpeechEvent::Started => {
-                    err_target.update(cx, |slot, cx| {
-                        if slot.take().is_some() {
-                            cx.notify();
-                        }
-                    });
-                }
-                SpeechEvent::Error(why) => {
-                    let msg = match why {
-                        SpeechError::PermissionDenied => crate::tr(
-                            "Not heard — u0 may not use speech recognition. Allow Speech Recognition and Microphone in System Settings › Privacy & Security.",
-                        ),
-                        SpeechError::Unsupported => crate::tr(
-                            "Not heard — Language not on this Mac: add it in System Settings › Keyboard › Dictation.",
-                        ),
-                        other => crate::tr_with("Not heard — %{why}", &[("why", &other)]),
-                    };
-                    err_target.update(cx, |slot, cx| {
-                        *slot = Some(msg);
-                        cx.notify();
-                    });
-                }
-                _ => {}
-            });
-            sub_state.update(cx, |slot, _| *slot = Some(sub));
-        }
-
+    fn dictation_row(&self, cx: &mut Context<Self>) -> Option<VoiceInputPill> {
+        let speech_slot = self.speech.as_ref()?;
         if self.dictation.is_none() {
-            let failed = err_state.read(cx).clone()?;
-            let dismiss_state = err_state;
+            let failed = speech_slot.error.clone()?;
+            let desk_dismiss = cx.entity();
             return Some(
                 VoiceInputPill::new("dictation", VoiceState::Error)
                     .error(failed)
@@ -390,13 +355,12 @@ impl Desk {
                         ..VoiceTexts::default()
                     })
                     .on_cancel(move |_, cx| {
-                        dismiss_state.update(cx, |slot, cx| {
-                            *slot = None;
-                            cx.notify();
-                        });
+                        desk_dismiss.update(cx, Desk::dismiss_dictation_error);
                     }),
             );
         }
+
+        let speech = &speech_slot.state;
 
         let d = self.dictation.as_ref()?;
         let listening = speech.read(cx).status() == SpeechStatus::Recording;
@@ -1573,7 +1537,7 @@ impl Desk {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         use crate::desk::mention::Offer;
-        let typed = self.typed(cx);
+        let typed = self.composer.input.read(cx).value().trim_end().to_owned();
         let (_, list) = self.offers(&typed).filter(|(_, o)| !o.is_empty())?;
         let chosen = self.composer.offer.min(list.len() - 1);
 

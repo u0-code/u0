@@ -41,6 +41,7 @@ pub fn icon_path(name: &str) -> SharedString {
         "archive" => CarbonGlyph::carbon(CarbonIcon::Archive),
         "clock" => CarbonGlyph::carbon(CarbonIcon::Time),
         "branch" => CarbonGlyph::carbon(CarbonIcon::Branch),
+        "fork" => CarbonGlyph::carbon(CarbonIcon::Fork),
         "mic" => CarbonGlyph::carbon(CarbonIcon::Microphone),
         "sliders" => CarbonGlyph::named("tune"),
         "reply" => CarbonGlyph::carbon(CarbonIcon::Reply),
@@ -469,6 +470,7 @@ mod tests {
             "archive",
             "clock",
             "branch",
+            "fork",
             "mic",
             "sliders",
             "reply",
@@ -535,6 +537,18 @@ mod tests {
                 .unwrap()
                 .unwrap_or_else(|| panic!("missing SVG for {name} ({path})"));
             assert!(bytes.starts_with(b"<svg"), "{name} ({path}) is not SVG");
+        }
+        for tab in crate::pages::Tab::ALL {
+            let name = tab.icon();
+            let path = icon_path(name);
+            let bytes = assets
+                .load(&path)
+                .unwrap()
+                .unwrap_or_else(|| panic!("missing SVG for settings tab {tab:?} ({name}: {path})"));
+            assert!(
+                bytes.starts_with(b"<svg"),
+                "settings tab {tab:?} ({name}: {path}) is not SVG"
+            );
         }
         assert!(
             CarbonGlyph::carbon(CarbonIcon::Add)

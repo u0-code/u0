@@ -556,9 +556,21 @@ impl Desk {
     /// 40px multi-select toolbar (`sb-selbar`): count, Settle, Archive, Clear.
     fn sidebar_selection_bar(&self, faces: &Faces, cx: &mut Context<Self>) -> Div {
         let keys: Vec<u64> = self.chosen.iter().copied().collect();
+        let archive_keys: Vec<u64> = keys
+            .iter()
+            .copied()
+            .filter(|&k| {
+                self.sessions.at(k).is_some_and(|s| {
+                    !matches!(
+                        s.state,
+                        crate::session::State::Working | crate::session::State::Opening
+                    )
+                })
+            })
+            .collect();
+        let all_busy = archive_keys.is_empty();
         let (desk_settle, desk_archive, desk_clear) = (cx.entity(), cx.entity(), cx.entity());
-        let settle_keys = keys.clone();
-        let archive_keys = keys;
+        let settle_keys = keys;
         div()
             .flex()
             .flex_none()
@@ -599,9 +611,25 @@ impl Desk {
                     .size(ButtonSize::Sm)
                     .icon(CarbonIcon::Archive)
                     .icon_only(true)
+                    .disabled(all_busy)
                     .on_click(move |_, _, cx| {
                         desk_archive.update(cx, |d, cx| {
-                            d.undoable(lists::Undone::Archive, &archive_keys, cx);
+                            let idle: Vec<u64> = archive_keys
+                                .iter()
+                                .copied()
+                                .filter(|&k| {
+                                    d.sessions.at(k).is_some_and(|s| {
+                                        !matches!(
+                                            s.state,
+                                            crate::session::State::Working
+                                                | crate::session::State::Opening
+                                        )
+                                    })
+                                })
+                                .collect();
+                            if !idle.is_empty() {
+                                d.undoable(lists::Undone::Archive, &idle, cx);
+                            }
                         });
                     }),
             )

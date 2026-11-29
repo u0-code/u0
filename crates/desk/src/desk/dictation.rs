@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use gpui::component::speech::{
     SpeechError, SpeechEvent, SpeechState, SpeechStatus, SystemRecognizer,
 };
-use gpui::{AppContext as _, Context, Entity, Subscription, Window};
+use gpui::{AppContext as _, Context, Entity, SharedString, Subscription, Window};
 
 use super::Desk;
 use crate::{settings::VoiceKey, voice};
@@ -17,6 +17,7 @@ use crate::{settings::VoiceKey, voice};
 /// by the desk. Made again when those settings change.
 pub struct Speech {
     pub state: Entity<SpeechState>,
+    pub error: Option<SharedString>,
     _heard: Subscription,
 }
 
@@ -70,9 +71,37 @@ impl Desk {
         });
         self.speech = Some(Speech {
             state: state.clone(),
+            error: None,
             _heard: heard,
         });
         state
+    }
+
+    /// Clear any `.tc-dict--failed` error banner shown above the composer.
+    pub(crate) fn dismiss_dictation_error(&mut self, cx: &mut Context<Self>) {
+        if let Some(s) = &mut self.speech
+            && s.error.take().is_some()
+        {
+            cx.notify();
+        }
+    }
+
+    fn composer_shows_dictation(&self) -> bool {
+        self.page == super::Page::Thread
+            && self.guest_machine().is_none()
+            && self.session().is_some_and(|s| {
+                let wt_gone = matches!(
+                    &s.state,
+                    crate::session::State::Broken(why) if why.contains("worktree was removed")
+                ) || (s.host == crate::hub::Host::HERE
+                    && s.meta.worktree.as_ref().is_some_and(|w| !w.path.exists()));
+                s.parent.is_none()
+                    && !s.meta.flags.archived
+                    && !wt_gone
+                    && self.machine(s.host).is_none_or(|m| {
+                        m.host == crate::hub::Host::HERE || m.scope != crate::access::Scope::Read
+                    })
+            })
     }
 
     /// The dictation key: begin listening for the composer, or finish.
@@ -91,6 +120,9 @@ impl Desk {
             None => {
                 self.dictation = Some(Dictation::new(true));
                 let speech = self.speech(window, cx);
+                if let Some(s) = &mut self.speech {
+                    s.error = None;
+                }
                 speech.update(cx, SpeechState::start);
             }
         }
@@ -114,18 +146,27 @@ impl Desk {
         }
     }
 
-    fn not_allowed(&mut self) {
+    fn not_allowed(&mut self, cx: &mut Context<Self>) {
         self.dictation = None;
-        self.trouble(
-            crate::tr("u0 may not use speech recognition"),
-            Some(
-                crate::tr(
-                    "Allow Speech Recognition and Microphone in System Settings › Privacy & Security.",
-                )
-                .into(),
-            ),
-            None,
-        );
+        let inline = self.composer_shows_dictation() && self.speech.is_some();
+        if let Some(s) = &mut self.speech {
+            s.error = Some(crate::tr(
+                "Not heard — u0 may not use speech recognition. Allow Speech Recognition and Microphone in System Settings › Privacy & Security.",
+            ));
+        }
+        if !inline {
+            self.trouble(
+                crate::tr("u0 may not use speech recognition"),
+                Some(
+                    crate::tr(
+                        "Allow Speech Recognition and Microphone in System Settings › Privacy & Security.",
+                    )
+                    .into(),
+                ),
+                None,
+            );
+        }
+        cx.notify();
     }
 
     /// Stop listening: what was heard goes in once it ends. Asked again,
@@ -170,26 +211,47 @@ impl Desk {
             return;
         };
         let heard = match said {
-            SpeechEvent::Started | SpeechEvent::Cancelled => return,
+            SpeechEvent::Started => {
+                if let Some(s) = &mut self.speech {
+                    s.error = None;
+                }
+                cx.notify();
+                return;
+            }
+            SpeechEvent::Cancelled => return,
             SpeechEvent::Partial(words) => {
                 d.heard = words.to_string();
                 cx.notify();
                 return;
             }
             SpeechEvent::Final(text) => text.to_string(),
-            SpeechEvent::Error(SpeechError::PermissionDenied) => return self.not_allowed(),
+            SpeechEvent::Error(SpeechError::PermissionDenied) => return self.not_allowed(cx),
             // What was heard before a fault is kept.
             SpeechEvent::Error(_) if !d.heard.is_empty() => d.heard.clone(),
             SpeechEvent::Error(why) => {
-                let why = match why {
-                    SpeechError::Unsupported => crate::tr(
-                        "Language not on this Mac: add it in System Settings › Keyboard › Dictation.",
-                    )
-                    .into(),
-                    why => why.to_string(),
+                let (pill_msg, detail) = match why {
+                    SpeechError::Unsupported => (
+                        crate::tr(
+                            "Not heard — Language not on this Mac: add it in System Settings › Keyboard › Dictation.",
+                        ),
+                        crate::tr(
+                            "Language not on this Mac: add it in System Settings › Keyboard › Dictation.",
+                        )
+                        .into(),
+                    ),
+                    other => (
+                        crate::tr_with("Not heard — %{why}", &[("why", &other)]),
+                        other.to_string(),
+                    ),
                 };
                 self.dictation = None;
-                self.trouble(crate::tr("u0 couldn't hear that"), Some(why), None);
+                let inline = self.composer_shows_dictation() && self.speech.is_some();
+                if let Some(s) = &mut self.speech {
+                    s.error = Some(pill_msg);
+                }
+                if !inline {
+                    self.trouble(crate::tr("u0 couldn't hear that"), Some(detail), None);
+                }
                 cx.notify();
                 return;
             }
