@@ -429,42 +429,66 @@ impl Desk {
         let custom = bound.is_some_and(|b| b.yours);
         let off = keys::every_key_of(cx, "dictate");
         let (desk_rec, desk_reset) = (cx.entity(), cx.entity());
-        self.local_srow(
-            "voice.dictation_key",
-            crate::tr("Dictation key"),
-            crate::tr("Auto: hold to talk, or tap to start and tap again to stop. Esc cancels."),
-        )
-        .modified(custom, move |_, cx| {
-            desk_reset.update(cx, |d, cx| {
-                d.set_keys("dictate", Keys::Defaults);
-                cx.notify();
+        let row = self
+            .local_srow(
+                "voice.dictation_key",
+                crate::tr("Dictation key"),
+                crate::tr(
+                    "Auto: hold to talk, or tap to start and tap again to stop. Esc cancels.",
+                ),
+            )
+            .also_policy_key("voice")
+            .unreadable(self.keys_refused.is_some())
+            .modified(custom, move |_, cx| {
+                desk_reset.update(cx, |d, cx| {
+                    d.set_keys("dictate", Keys::Defaults);
+                    cx.notify();
+                });
             });
-        })
-        .control(
-            KeyRecorder::new("voice-dictate-key-recorder")
-                .label(crate::tr("Dictation key"))
-                .value(keys_now)
-                .texts([
-                    crate::tr("Press a shortcut…"),
-                    crate::tr("Not set"),
-                    crate::tr("Esc to cancel"),
-                    crate::tr("Click, then press the keys"),
-                    crate::tr("Clear shortcut"),
-                ])
-                .on_value_change(move |combo, _, cx| {
-                    let off = off.clone();
-                    desk_rec.update(cx, |d, cx| {
-                        let k = if combo.is_empty() {
-                            Keys::Off(off)
-                        } else {
-                            Keys::Yours {
-                                key: keystroke(&combo),
-                                when: None,
-                            }
-                        };
-                        d.set_keys("dictate", k);
-                        cx.notify();
-                    });
+        let key_locked = row.is_locked() || self.keys_refused.is_some();
+        let mut recorder = KeyRecorder::new("voice-dictate-key-recorder")
+            .label(crate::tr("Dictation key"))
+            .value(keys_now)
+            .texts([
+                crate::tr("Press a shortcut…"),
+                crate::tr("Not set"),
+                crate::tr("Esc to cancel"),
+                crate::tr("Click, then press the keys"),
+                crate::tr("Clear shortcut"),
+            ]);
+        if !key_locked {
+            recorder = recorder.on_value_change(move |combo, _, cx| {
+                let off = off.clone();
+                desk_rec.update(cx, |d, cx| {
+                    let k = if combo.is_empty() {
+                        Keys::Off(off)
+                    } else {
+                        Keys::Yours {
+                            key: keystroke(&combo),
+                            when: None,
+                        }
+                    };
+                    d.set_keys("dictate", k);
+                    cx.notify();
+                });
+            });
+        }
+        row.control(
+            div()
+                .relative()
+                .when(key_locked, |d| d.opacity(0.5))
+                .child(recorder)
+                .when(key_locked, |d| {
+                    d.child(
+                        div()
+                            .id("voice-dictate-key-disabled")
+                            .absolute()
+                            .inset_0()
+                            .cursor_not_allowed()
+                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            }),
+                    )
                 }),
         )
     }
@@ -611,16 +635,39 @@ impl Desk {
             remove: std::rc::Rc::new(|w| crate::tr_with("Remove %{word}", &[("word", &w)])),
             count: std::rc::Rc::new(|n| crate::tr_with("%{n} words", &[("n", &n.to_string())])),
         };
-        let global_editor = DictionaryEditor::new("voice-dictionary")
+        let global_locked = crate::policy::locked("voice.dictionary").is_some()
+            || crate::policy::locked("voice").is_some()
+            || crate::policy::current().is_err()
+            || self.settings_readonly(Host::HERE);
+        let mut global_editor = DictionaryEditor::new("voice-dictionary")
             .label(crate::tr("Your words"))
             .words(self.settings.voice.dictionary.iter().cloned())
-            .texts(texts.clone())
-            .on_change(move |words, _, cx| {
+            .texts(texts.clone());
+        if !global_locked {
+            global_editor = global_editor.on_change(move |words, _, cx| {
                 let _ = w.update(cx, |d, cx| {
                     d.settings.voice.dictionary = words.iter().map(ToString::to_string).collect();
                     d.save_settings();
                     cx.notify();
                 });
+            });
+        }
+        let global_editor = div()
+            .relative()
+            .w_full()
+            .when(global_locked, |d| d.opacity(0.5))
+            .child(global_editor)
+            .when(global_locked, |d| {
+                d.child(
+                    div()
+                        .id("voice-dictionary-disabled")
+                        .absolute()
+                        .inset_0()
+                        .cursor_not_allowed()
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        }),
+                )
             });
 
         let project_folder = self
@@ -628,6 +675,9 @@ impl Desk {
             .scope
             .clone()
             .or_else(|| self.settings.folders.first().cloned());
+        let proj_locked = crate::policy::locked("prefs").is_some()
+            || crate::policy::current().is_err()
+            || self.settings_readonly(Host::HERE);
         let project_section = project_folder.map(|folder| {
             let place = Place::new(Host::HERE, folder.clone());
             let name = self.project_name(&place);
@@ -638,11 +688,12 @@ impl Desk {
                 .map(|p| p.dictionary.clone())
                 .unwrap_or_default();
             let wp = cx.entity().downgrade();
-            let editor = DictionaryEditor::new("voice-project-dictionary")
+            let mut editor = DictionaryEditor::new("voice-project-dictionary")
                 .label(crate::tr_with("%{name} project", &[("name", &name)]))
                 .words(words)
-                .texts(texts)
-                .on_change(move |words, _, cx| {
+                .texts(texts);
+            if !proj_locked {
+                editor = editor.on_change(move |words, _, cx| {
                     let folder = folder.clone();
                     let _ = wp.update(cx, |d, cx| {
                         d.settings.prefs.entry(folder).or_default().dictionary =
@@ -650,6 +701,24 @@ impl Desk {
                         d.save_settings();
                         cx.notify();
                     });
+                });
+            }
+            let editor = div()
+                .relative()
+                .w_full()
+                .when(proj_locked, |d| d.opacity(0.5))
+                .child(editor)
+                .when(proj_locked, |d| {
+                    d.child(
+                        div()
+                            .id("voice-project-dictionary-disabled")
+                            .absolute()
+                            .inset_0()
+                            .cursor_not_allowed()
+                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            }),
+                    )
                 });
             div()
                 .flex()

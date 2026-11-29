@@ -497,6 +497,9 @@ impl Desk {
         full: &Path,
         cx: &App,
     ) -> bool {
+        if self.is_read_only_host(place.host) {
+            return false;
+        }
         if self.viewer.active_place.as_ref() == Some(place)
             && self.viewer.path.as_deref() == Some(full)
         {
@@ -894,17 +897,23 @@ impl Desk {
         let markdown = mermaid || matches!(ext.as_str(), "md" | "markdown");
         let is_html = matches!(ext.as_str(), "html" | "htm");
 
+        let guest = self.is_read_only_host(s.host);
+        let readonly_editor = outside || guest;
         let value = self.viewer.editor.read(cx).value().to_string();
-        let editable = match &self.viewer.shown {
-            Some(Shown::Text {
-                original,
-                truncated: false,
-                ..
-            }) if !outside => Some(original.clone()),
-            Some(Shown::Table { raw, .. }) if self.viewer.raw_table && !outside => {
-                Some(raw.clone())
+        let editable = if guest {
+            None
+        } else {
+            match &self.viewer.shown {
+                Some(Shown::Text {
+                    original,
+                    truncated: false,
+                    ..
+                }) if !outside => Some(original.clone()),
+                Some(Shown::Table { raw, .. }) if self.viewer.raw_table && !outside => {
+                    Some(raw.clone())
+                }
+                _ => None,
             }
-            _ => None,
         };
         let changed = editable.as_ref().is_some_and(|was| *was != value);
         let has_own_bar = matches!(&self.viewer.shown, Some(Shown::Text { .. }) if markdown || is_html)
@@ -938,7 +947,14 @@ impl Desk {
             d_crumb.update(cx, |this, cx| this.open_surface(Surface::Files, cx));
         });
 
-        let showing_lines = editable.is_some() && !(markdown && self.viewer.drawn);
+        let has_text_editor = matches!(
+            &self.viewer.shown,
+            Some(Shown::Text {
+                truncated: false,
+                ..
+            })
+        ) || matches!(&self.viewer.shown, Some(Shown::Table { .. }) if self.viewer.raw_table);
+        let showing_lines = has_text_editor && !(markdown && self.viewer.drawn);
         let save_badge = |id_prefix: &'static str| {
             let save_label = crate::tr_with("Save %{name}", &[("name", &file_name)]);
             let saved_p = saved_p.clone();
@@ -989,13 +1005,15 @@ impl Desk {
 
         let mut more_items = Vec::new();
         if showing_lines {
-            more_items.push(
-                MenuItem::item(crate::tr("Comment on the lines chosen"))
-                    .icon(CarbonIcon::Chat)
-                    .on_select(move |window, cx| {
-                        d_comment.update(cx, |this, cx| this.begin_lines(window, cx));
-                    }),
-            );
+            if !guest {
+                more_items.push(
+                    MenuItem::item(crate::tr("Comment on the lines chosen"))
+                        .icon(CarbonIcon::Chat)
+                        .on_select(move |window, cx| {
+                            d_comment.update(cx, |this, cx| this.begin_lines(window, cx));
+                        }),
+                );
+            }
             let mut wrap_item =
                 MenuItem::item(crate::tr("Wrap long lines")).icon(CarbonIcon::ArrowRight);
             if self.viewer.wrap {
@@ -1011,7 +1029,7 @@ impl Desk {
                 });
             }));
         }
-        if editable.is_some() {
+        if has_text_editor {
             let copy_val = value.clone();
             more_items.push(
                 MenuItem::item(crate::tr("Copy what it holds"))
@@ -1027,6 +1045,7 @@ impl Desk {
         more_items.push(
             MenuItem::item(crate::tr("Open in your editor"))
                 .icon(CarbonIcon::Edit)
+                .disabled(!here)
                 .on_select(move |_, cx| {
                     let p = edit_p.clone();
                     d_edit.update(cx, |this, _| this.edit(p, None));
@@ -1038,25 +1057,30 @@ impl Desk {
                 .disabled(!here)
                 .on_select(move |_, cx| cx.reveal_path(&reveal_p)),
         );
-        more_items.push(MenuItem::divider());
-        more_items.push(
-            MenuItem::item(if self.viewer.beside_device {
-                crate::tr("Close device pane")
-            } else {
-                crate::tr("Show device beside file")
-            })
-            .icon(CarbonIcon::Mobile)
-            .on_select(move |_, cx| {
-                d_dev.update(cx, |this, cx| {
-                    this.viewer.beside_device = !this.viewer.beside_device;
-                    if this.viewer.beside_device && !this.panes.whole && this.settings.right < 720 {
-                        this.settings.right = 740;
-                    }
-                    this.watch_device();
-                    cx.notify();
-                });
-            }),
-        );
+        if !guest {
+            more_items.push(MenuItem::divider());
+            more_items.push(
+                MenuItem::item(if self.viewer.beside_device {
+                    crate::tr("Close device pane")
+                } else {
+                    crate::tr("Show device beside file")
+                })
+                .icon(CarbonIcon::Mobile)
+                .on_select(move |_, cx| {
+                    d_dev.update(cx, |this, cx| {
+                        this.viewer.beside_device = !this.viewer.beside_device;
+                        if this.viewer.beside_device
+                            && !this.panes.whole
+                            && this.settings.right < 720
+                        {
+                            this.settings.right = 740;
+                        }
+                        this.watch_device();
+                        cx.notify();
+                    });
+                }),
+            );
+        }
 
         let more_menu = DropdownMenu::new("file-more-menu")
             .kind(DropdownMenuKind::Ghost)
@@ -1100,33 +1124,33 @@ impl Desk {
                 "%{path} is read only here, and the agent can read it. To let the agent edit it, copy it into the project.",
                 &[("path", &rel_display)],
             );
+            let mut alert = crate::ui::alert("file-outside-alert", AlertVariant::Warning)
+                .title(crate::tr_with(
+                    "Outside %{project}",
+                    &[("project", &project_name)],
+                ))
+                .words(body_text);
+            if !guest {
+                alert = alert.action(
+                    u0ui::components::alert::AlertAction::new(crate::tr_with(
+                        "Copy into %{project}…",
+                        &[("project", &project_name)],
+                    ))
+                    .on_click(move |_, cx| {
+                        let (from, to, rel) = (from_p.clone(), to_p.clone(), to_rel.clone());
+                        d_copy.update(cx, |this, cx| {
+                            this.call(host, Call::CopyFile { from, to });
+                            this.open_surface(Surface::File(rel), cx);
+                        });
+                    }),
+                );
+            }
             div()
                 .flex_none()
                 .p(px(12.))
                 .border_b_1()
                 .border_color(theme::role(ColorRole::BorderSubtle01))
-                .child(
-                    crate::ui::alert("file-outside-alert", AlertVariant::Warning)
-                        .title(crate::tr_with(
-                            "Outside %{project}",
-                            &[("project", &project_name)],
-                        ))
-                        .words(body_text)
-                        .action(
-                            u0ui::components::alert::AlertAction::new(crate::tr_with(
-                                "Copy into %{project}…",
-                                &[("project", &project_name)],
-                            ))
-                            .on_click(move |_, cx| {
-                                let (from, to, rel) =
-                                    (from_p.clone(), to_p.clone(), to_rel.clone());
-                                d_copy.update(cx, |this, cx| {
-                                    this.call(host, Call::CopyFile { from, to });
-                                    this.open_surface(Surface::File(rel), cx);
-                                });
-                            }),
-                        ),
-                )
+                .child(alert)
         });
 
         let body: AnyElement = match &self.viewer.shown {
@@ -1195,7 +1219,7 @@ impl Desk {
                         .child(
                             Editor::new(&self.viewer.editor)
                                 .bordered(false)
-                                .readonly(outside)
+                                .readonly(readonly_editor)
                                 .h_full(),
                         )
                         .into_any_element()
@@ -1326,7 +1350,7 @@ impl Desk {
                         .child(
                             Editor::new(&self.viewer.editor)
                                 .bordered(false)
-                                .readonly(outside)
+                                .readonly(readonly_editor)
                                 .h_full(),
                         )
                         .into_any_element()
@@ -1447,7 +1471,7 @@ impl Desk {
                         div().flex_1().min_h(px(0.)).child(
                             Editor::new(&self.viewer.editor)
                                 .bordered(false)
-                                .readonly(outside)
+                                .readonly(readonly_editor)
                                 .h_full(),
                         ),
                     )
@@ -1462,7 +1486,7 @@ impl Desk {
                 .child(
                     Editor::new(&self.viewer.editor)
                         .bordered(false)
-                        .readonly(outside)
+                        .readonly(readonly_editor)
                         .h_full(),
                 )
                 .into_any_element(),
@@ -1525,7 +1549,7 @@ impl Desk {
                             div().flex_1().min_h(px(0.)).child(
                                 Editor::new(&self.viewer.editor)
                                     .bordered(false)
-                                    .readonly(outside)
+                                    .readonly(readonly_editor)
                                     .h_full(),
                             ),
                         )
@@ -1620,31 +1644,33 @@ impl Desk {
                             .text_color(theme::role(ColorRole::TextSecondary)),
                     )
                     .child(div().flex_1())
-                    .child(
-                        Button::new("zip-extract", crate::tr("Extract…"))
-                            .variant(ButtonVariant::Ghost)
-                            .size(ButtonSize::Sm)
-                            .icon(CarbonIcon::FolderOpen)
-                            .on_click(move |_, _, cx| {
-                                let (archive, target_dir, f) = (
-                                    archive_p.clone(),
-                                    target_dir_p.clone(),
-                                    folder_place.clone(),
-                                );
-                                d_zip.update(cx, |this, cx| {
-                                    this.call(
-                                        host,
-                                        Call::ExtractArchive {
-                                            archive,
-                                            dest: target_dir,
-                                        },
+                    .when(!guest, |d| {
+                        d.child(
+                            Button::new("zip-extract", crate::tr("Extract…"))
+                                .variant(ButtonVariant::Ghost)
+                                .size(ButtonSize::Sm)
+                                .icon(CarbonIcon::FolderOpen)
+                                .on_click(move |_, _, cx| {
+                                    let (archive, target_dir, f) = (
+                                        archive_p.clone(),
+                                        target_dir_p.clone(),
+                                        folder_place.clone(),
                                     );
-                                    this.files.remove(&f);
-                                    this.viewer.listed_for = None;
-                                    cx.notify();
-                                });
-                            }),
-                    );
+                                    d_zip.update(cx, |this, cx| {
+                                        this.call(
+                                            host,
+                                            Call::ExtractArchive {
+                                                archive,
+                                                dest: target_dir,
+                                            },
+                                        );
+                                        this.files.remove(&f);
+                                        this.viewer.listed_for = None;
+                                        cx.notify();
+                                    });
+                                }),
+                        )
+                    });
                 let cols = [
                     TreeTableColumn::new("name", crate::tr("Name")),
                     TreeTableColumn::new("size", crate::tr("Size"))
@@ -1895,54 +1921,48 @@ impl Desk {
                 let d_ask = desk.clone();
                 let agent_name = self.name_of(&s.meta.agent);
                 let mention = format!("@{rel_display} ");
+                let mut state = FileSurfaceState::new("file-binary", FileSurfaceKind::Binary)
+                    .title(crate::tr_with(
+                        "%{name} is a binary file",
+                        &[("name", &file_name)],
+                    ))
+                    .body(crate::tr("u0 can’t show it here."))
+                    // Shown in Finder, never opened directly when executable:
+                    // a binary may be an executable an agent wrote.
+                    .action(
+                        Button::new("bin-reveal", crate::tr("Open in default app"))
+                            .variant(ButtonVariant::Secondary)
+                            .size(ButtonSize::Sm)
+                            .disabled(!here)
+                            .on_click(move |_, _, cx| {
+                                if crate::aside::rules::only_shown(&picked)
+                                    && crate::aside::rules::plain(&picked)
+                                {
+                                    crate::aside::rules::yours(&picked, cx);
+                                } else {
+                                    cx.reveal_path(&picked);
+                                }
+                            }),
+                    );
+                if !guest {
+                    state = state.action(
+                        Button::new(
+                            "bin-ask",
+                            crate::tr_with("Ask %{name} to inspect it", &[("name", &agent_name)]),
+                        )
+                        .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::Sm)
+                        .on_click(move |_, window, cx| {
+                            let m = mention.clone();
+                            d_ask.update(cx, |this, cx| {
+                                this.put_line(&m, window, cx);
+                            });
+                        }),
+                    );
+                }
                 div()
                     .p(px(12.))
-                    .child(
-                        fv_frame().child(
-                            FileSurfaceState::new("file-binary", FileSurfaceKind::Binary)
-                                .title(crate::tr_with(
-                                    "%{name} is a binary file",
-                                    &[("name", &file_name)],
-                                ))
-                                .body(crate::tr("u0 can’t show it here."))
-                                // Shown in Finder, never opened directly when executable:
-                                // a binary may be an executable an agent wrote.
-                                .action(
-                                    Button::new("bin-reveal", crate::tr("Open in default app"))
-                                        .variant(ButtonVariant::Secondary)
-                                        .size(ButtonSize::Sm)
-                                        .disabled(!here)
-                                        .on_click(move |_, _, cx| {
-                                            if crate::aside::rules::only_shown(&picked)
-                                                && crate::aside::rules::plain(&picked)
-                                            {
-                                                crate::aside::rules::yours(&picked, cx);
-                                            } else {
-                                                cx.reveal_path(&picked);
-                                            }
-                                        }),
-                                )
-                                .action(
-                                    Button::new(
-                                        "bin-ask",
-                                        crate::tr_with(
-                                            "Ask %{name} to inspect it",
-                                            &[("name", &agent_name)],
-                                        ),
-                                    )
-                                    .variant(ButtonVariant::Ghost)
-                                    .size(ButtonSize::Sm)
-                                    .on_click(
-                                        move |_, window, cx| {
-                                            let m = mention.clone();
-                                            d_ask.update(cx, |this, cx| {
-                                                this.put_line(&m, window, cx);
-                                            });
-                                        },
-                                    ),
-                                ),
-                        ),
-                    )
+                    .child(fv_frame().child(state))
                     .into_any_element()
             }
 
@@ -1965,13 +1985,15 @@ impl Desk {
                         &[("agent", &agent_name), ("path", &rel_display)],
                     );
                     let restored = deleted_file_text(&patch);
-                    FileSurfaceState::new("file-deleted", FileSurfaceKind::Binary)
-                        .title(crate::tr_with("Deleted in turn %{n}", &[("n", &turn_num)]))
-                        .body(
-                            Phrase::marking(&body_msg, &rel_display)
-                                .styled(400, theme::role(ColorRole::TextSecondary)),
-                        )
-                        .action(
+                    let mut del_state =
+                        FileSurfaceState::new("file-deleted", FileSurfaceKind::Binary)
+                            .title(crate::tr_with("Deleted in turn %{n}", &[("n", &turn_num)]))
+                            .body(
+                                Phrase::marking(&body_msg, &rel_display)
+                                    .styled(400, theme::role(ColorRole::TextSecondary)),
+                            );
+                    if !guest {
+                        del_state = del_state.action(
                             Button::new("del-restore", crate::tr("Restore this file"))
                                 .variant(ButtonVariant::Secondary)
                                 .size(ButtonSize::Sm)
@@ -1984,21 +2006,22 @@ impl Desk {
                                         cx.notify();
                                     });
                                 }),
+                        );
+                    }
+                    del_state.action(
+                        Button::new(
+                            "del-diff",
+                            crate::tr_with("View turn %{n} diff", &[("n", &turn_num)]),
                         )
-                        .action(
-                            Button::new(
-                                "del-diff",
-                                crate::tr_with("View turn %{n} diff", &[("n", &turn_num)]),
-                            )
-                            .variant(ButtonVariant::Ghost)
-                            .size(ButtonSize::Sm)
-                            .on_click(move |_, _, cx| {
-                                d_diff.update(cx, |this, cx| {
-                                    this.show_changes(Scope::Turn(turn_ix), cx);
-                                    this.open_surface(Surface::Diff, cx);
-                                });
-                            }),
-                        )
+                        .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::Sm)
+                        .on_click(move |_, _, cx| {
+                            d_diff.update(cx, |this, cx| {
+                                this.show_changes(Scope::Turn(turn_ix), cx);
+                                this.open_surface(Surface::Diff, cx);
+                            });
+                        }),
+                    )
                 } else {
                     FileSurfaceState::new("file-trouble", FileSurfaceKind::Failure)
                         .title(crate::tr_with("Couldn't read it: %{e}", &[("e", e)]))

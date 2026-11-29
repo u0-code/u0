@@ -622,6 +622,11 @@ impl Desk {
         let found = !program.is_empty() && which::which(program).is_ok();
         let desk_del = cx.entity();
         let cid = id.to_owned();
+        let custom_locked = crate::policy::locked("custom_agents").is_some()
+            || crate::policy::locked("enabled").is_some()
+            || crate::policy::current().is_err()
+            || self.edited_unreadable()
+            || self.edited_offline();
         div()
             .flex()
             .flex_col()
@@ -652,6 +657,7 @@ impl Desk {
                         )
                         .variant(ButtonVariant::Ghost)
                         .size(ButtonSize::Sm)
+                        .disabled(custom_locked)
                         .on_click(move |_, _, cx| {
                             let key = cid.clone();
                             desk_del.update(cx, |this, cx| {
@@ -702,19 +708,27 @@ impl Desk {
                 crate::tr("A second Codex or Claude account is its own instance."),
             ));
 
+        let readonly =
+            crate::policy::current().is_err() || self.edited_unreadable() || self.edited_offline();
+        let custom_locked = crate::policy::locked("custom_agents").is_some()
+            || crate::policy::locked("enabled").is_some()
+            || readonly;
+        let accounts_locked = crate::policy::locked("accounts").is_some() || readonly;
         if self.pages.show_add_custom_agent {
             box_div = box_div
                 .child(
                     CarbonInput::new("custom-agent-name", &self.pages.custom_agent_name)
                         .label(crate::tr("Name"))
                         .size(FieldSize::Sm)
-                        .layer(LayerLevel::Two),
+                        .layer(LayerLevel::Two)
+                        .disabled(custom_locked),
                 )
                 .child(
                     CarbonInput::new("custom-agent-cmd", &self.pages.custom_agent_cmd)
                         .label(crate::tr("ACP command"))
                         .size(FieldSize::Sm)
-                        .layer(LayerLevel::Two),
+                        .layer(LayerLevel::Two)
+                        .disabled(custom_locked),
                 )
                 .child(
                     div()
@@ -726,6 +740,7 @@ impl Desk {
                             CarbonButton::new("save-custom-agent", crate::tr("Add"))
                                 .variant(ButtonVariant::Primary)
                                 .size(ButtonSize::Sm)
+                                .disabled(custom_locked)
                                 .on_click(move |_, window, cx| {
                                     desk_save_custom.update(cx, |this, cx| {
                                         let name = this
@@ -794,6 +809,7 @@ impl Desk {
                         )
                         .variant(ButtonVariant::Tertiary)
                         .size(ButtonSize::Sm)
+                        .disabled(accounts_locked)
                         .on_click(move |_, window, cx| {
                             let aid = aid.clone();
                             d.update(cx, |this, cx| {
@@ -840,6 +856,7 @@ impl Desk {
                             .variant(ButtonVariant::Tertiary)
                             .size(ButtonSize::Sm)
                             .icon(CarbonIcon::Add)
+                            .disabled(accounts_locked)
                             .on_click(move |_, _, cx| {
                                 desk_inst.update(cx, |this, cx| {
                                     this.pages.show_add_instance = true;
@@ -852,6 +869,7 @@ impl Desk {
                         CarbonButton::new("agents-add-acp", crate::tr("Add ACP command"))
                             .variant(ButtonVariant::Ghost)
                             .size(ButtonSize::Sm)
+                            .disabled(custom_locked)
                             .on_click(move |_, _, cx| {
                                 desk_custom.update(cx, |this, cx| {
                                     this.pages.show_add_custom_agent = true;

@@ -48,12 +48,12 @@ impl Desk {
         }
     }
 
-    /// Whether the server whose settings are edited is out of reach.
+    /// Whether the server whose settings are edited is out of reach or read-only.
     pub(crate) fn edited_offline(&self) -> bool {
         self.pages.on != Host::HERE
-            && self
-                .machine(self.pages.on)
-                .is_some_and(|m| m.up != crate::hub::Up::On)
+            && self.machine(self.pages.on).is_some_and(|m| {
+                m.up != crate::hub::Up::On || m.scope == crate::access::Scope::Read
+            })
     }
 
     /// Build a Carbon `SRow` wired to organization policy (`policy_key`),

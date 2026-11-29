@@ -650,6 +650,7 @@ impl Desk {
         };
         let backdrop_row =
             self.local_srow("backdrop", crate::tr("Background image"), backdrop_desc);
+        let backdrop_locked = backdrop_row.is_locked();
         let backdrop_row = if self.settings.backdrop.is_none() {
             let desk_choose = cx.entity();
             backdrop_row.button(
@@ -671,6 +672,7 @@ impl Desk {
                         CarbonButton::new("backdrop-none", crate::tr("None"))
                             .variant(ButtonVariant::Ghost)
                             .size(ButtonSize::Sm)
+                            .disabled(backdrop_locked)
                             .on_click(move |_, _, cx| {
                                 desk_clear.update(cx, |this, cx| {
                                     this.settings.backdrop = None;
@@ -683,6 +685,7 @@ impl Desk {
                         CarbonButton::new("backdrop-choose", crate::tr("Choose image…"))
                             .variant(ButtonVariant::Tertiary)
                             .size(ButtonSize::Sm)
+                            .disabled(backdrop_locked)
                             .on_click(move |_, window, cx| {
                                 desk_choose.update(cx, |_, cx| Desk::choose_backdrop(window, cx));
                             }),

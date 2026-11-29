@@ -91,11 +91,13 @@ impl Desk {
         s: &Session,
         cx: &mut Context<Self>,
     ) -> Div {
+        let guest = self.is_read_only_host(s.host);
         let header = self.review_header(faces, s, cx);
         let subbar = self.review_subbar(faces, s, cx);
         let left_rail = self.review_left_rail(faces, s, cx);
         let center_diff = self.review_center_diff(s, cx);
-        let right_rail = self.review_commit_rail(faces, s, cx);
+        let right_rail = (!guest || !self.review.comments.is_empty())
+            .then(|| self.review_commit_rail(faces, s, cx));
 
         div()
             .flex()
@@ -113,7 +115,7 @@ impl Desk {
                     .min_h(px(0.))
                     .child(left_rail)
                     .child(center_diff)
-                    .child(right_rail),
+                    .children(right_rail),
             )
     }
 
@@ -250,10 +252,11 @@ impl Desk {
             )
         });
 
+        let guest = self.is_read_only_host(s.host);
         let mut turn_items: Vec<MenuItem> = Vec::new();
         for (i, t) in s.turns.iter().enumerate().rev() {
             let is_redo = s.redo.as_ref().is_some_and(|(rt, _)| *rt == i);
-            let can_act = is_redo || t.before.is_some();
+            let can_act = !guest && (is_redo || t.before.is_some());
             let label = if is_redo {
                 crate::tr_with("Redo turn %{n}", &[("n", &(i + 1))])
             } else {
@@ -486,7 +489,8 @@ impl Desk {
             }
         }
 
-        if !s.git.stashes.is_empty() {
+        let guest = self.is_read_only_host(s.host);
+        if !guest && !s.git.stashes.is_empty() {
             rail = rail.child(div().mt(px(24.)).child(rc_heading(
                 faces,
                 crate::tr("Stashes"),
@@ -583,7 +587,7 @@ impl Desk {
             }
         }
 
-        let drop_open = self.review.confirm_drop_stash.is_some();
+        let drop_open = !guest && self.review.confirm_drop_stash.is_some();
         let drop_idx = self.review.confirm_drop_stash.unwrap_or(0);
         let (d_drop_change, d_drop_act) = (desk.clone(), desk);
         let drop_alert = AlertDialog::new("rc-stash-drop-alert")
@@ -682,6 +686,7 @@ impl Desk {
     /// 400px right `Commit` rail: pending comments card, unsent-comments
     /// warning, and `CommitComposer`.
     fn review_commit_rail(&self, faces: &Faces, s: &Session, cx: &mut Context<Self>) -> Div {
+        let guest = self.is_read_only_host(s.host);
         let desk = cx.entity();
         let comment_count = self.review.comments.len();
         let agent_short = self.name_of(&s.meta.agent);
@@ -736,6 +741,7 @@ impl Desk {
                         )
                         .variant(ButtonVariant::Ghost)
                         .size(ButtonSize::Sm)
+                        .disabled(guest)
                         .on_click(move |_, window, cx| {
                             d_send.update(cx, |this, cx| {
                                 this.send_comments(window, cx);
@@ -747,7 +753,7 @@ impl Desk {
             )
         });
 
-        let warn_banner: Option<AnyElement> = (comment_count > 0).then(|| {
+        let warn_banner: Option<AnyElement> = (!guest && comment_count > 0).then(|| {
             let title = if comment_count == 1 {
                 crate::tr("1 comment isn’t sent yet.").to_string()
             } else {
@@ -809,7 +815,7 @@ impl Desk {
                     .p(px(16.))
                     .gap(px(16.))
                     .children(pending_card)
-                    .when(s.git_dir().is_some(), |d| {
+                    .when(!guest && s.git_dir().is_some(), |d| {
                         d.child(self.commit_composer("rc-commit-composer", s, warn_banner, cx))
                     })
                     .overflow_y_scrollbar(),

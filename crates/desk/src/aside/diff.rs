@@ -683,6 +683,7 @@ impl Desk {
                     )
                     .variant(ButtonVariant::Ghost)
                     .size(ButtonSize::Sm)
+                    .disabled(self.is_read_only_host(s.host))
                     .on_click(move |_, window, cx| {
                         desk.update(cx, |this, cx| this.send_comments(window, cx));
                     }),
@@ -1373,6 +1374,7 @@ impl Desk {
     /// Under the diff (`RightColumnStates` Column 4): contextual `.ft` cards
     /// offering what git can do for the repository's current state.
     fn diff_foot(&self, faces: &Faces, s: &Session, cx: &mut Context<Self>) -> Option<Div> {
+        let guest = self.is_read_only_host(s.host);
         let (ahead, behind, origin) = s.git.upstream;
         let gh = self.on_path.contains(&"gh");
         let idle = !matches!(s.state, State::Working | State::Opening);
@@ -1440,7 +1442,8 @@ impl Desk {
                     crate::tr("Its worktree stays until you archive it.")
                 },
             ));
-        } else if has_repo
+        } else if !guest
+            && has_repo
             && !origin
             && gh
             && !(self.settings_on(s.host).prefs.get(&place.folder))
@@ -1536,7 +1539,7 @@ impl Desk {
                         .text_color(theme::role(ColorRole::TextPrimary)),
                 );
             let (d_commit, d_pr, key) = (desk.clone(), desk.clone(), s.key);
-            let acts = (!self.review.committing).then(|| {
+            let acts = (!guest && !self.review.committing).then(|| {
                 div()
                     .flex()
                     .flex_wrap()
@@ -1602,26 +1605,28 @@ impl Desk {
                     .text_color(theme::role(ColorRole::TextPrimary)),
                 );
             let d_pull = desk.clone();
-            let acts = div().flex().gap(px(8.)).child(
-                Button::new("pull", crate::tr("Pull"))
-                    .variant(ButtonVariant::Tertiary)
-                    .size(ButtonSize::Sm)
-                    .on_click(move |_, _, cx| {
-                        d_pull.update(cx, |this, cx| {
-                            this.git_action(crate::repo::GitAction::Pull, cx);
-                        });
-                    }),
-            );
+            let acts = (!guest).then(|| {
+                div().flex().gap(px(8.)).child(
+                    Button::new("pull", crate::tr("Pull"))
+                        .variant(ButtonVariant::Tertiary)
+                        .size(ButtonSize::Sm)
+                        .on_click(move |_, _, cx| {
+                            d_pull.update(cx, |this, cx| {
+                                this.git_action(crate::repo::GitAction::Pull, cx);
+                            });
+                        }),
+                )
+            });
             cards.push(ft_card(
                 faces,
                 crate::tr("Behind its upstream"),
                 line,
-                Some(acts),
+                acts,
                 crate::tr("Fast-forward only: nothing of yours is rewritten."),
             ));
         }
 
-        if self.review.committing && has_repo {
+        if !guest && self.review.committing && has_repo {
             cards.push(self.commit_form(s, cx));
         }
         if let Some(step) = &s.git.step {

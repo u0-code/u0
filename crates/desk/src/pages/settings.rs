@@ -931,7 +931,12 @@ impl Desk {
                 )
                 .into_any_element()
         } else if let Some(id) = agent {
-            self.agent_tab(&query, &faces, self.pages.on, &id, window, cx)
+            let host = if self.is_read_only_host(self.pages.on) {
+                Host::HERE
+            } else {
+                self.pages.on
+            };
+            self.agent_tab(&query, &faces, host, &id, window, cx)
         } else {
             self.carbon_tab(self.pages.tab, &query, &faces, window, cx)
         };
@@ -972,8 +977,19 @@ impl Desk {
         cx: &mut Context<Self>,
     ) -> Div {
         let q = query.to_lowercase();
+        let editable_machines: Vec<&crate::hub::Machine> = self
+            .machines
+            .iter()
+            .filter(|m| m.host == Host::HERE || m.scope != crate::access::Scope::Read)
+            .collect();
+        let hosts: Vec<Host> = editable_machines.iter().map(|m| m.host).collect();
+        let shown_host = if hosts.contains(&self.pages.on) {
+            self.pages.on
+        } else {
+            Host::HERE
+        };
         let agent_names: Vec<(String, String)> = self
-            .slots_on(self.pages.on)
+            .slots_on(shown_host)
             .map(|slot| {
                 let id = slot.entry.id.clone();
                 let name = self.name_of(&id);
@@ -982,7 +998,7 @@ impl Desk {
             .filter(|(id, name)| {
                 q.is_empty()
                     || name.to_lowercase().contains(&q)
-                    || self.agent_page_matches(self.pages.on, id, &q)
+                    || self.agent_page_matches(shown_host, id, &q)
             })
             .collect();
         let matched: Vec<Tab> = Tab::NAV_ORDER
@@ -1004,7 +1020,7 @@ impl Desk {
                 }
                 if tab == Tab::Agents {
                     for (id, _) in &agent_names {
-                        visible_targets.push(NavTarget::Agent(self.pages.on, id.clone()));
+                        visible_targets.push(NavTarget::Agent(shown_host, id.clone()));
                     }
                 }
             }
@@ -1034,21 +1050,19 @@ impl Desk {
             })
             .collect();
 
-        let machine_items: Vec<ListItem> = self
-            .machines
+        let machine_items: Vec<ListItem> = editable_machines
             .iter()
             .map(|m| ListItem::labeled(m.host.0.to_string(), m.name.clone()))
             .collect();
-        let hosts: Vec<Host> = self.machines.iter().map(|m| m.host).collect();
         let desk_machine = cx.entity();
         let machine_select = Select::new("settings-machine")
             .label(crate::tr("Machine"))
             .kind(SelectType::Inline)
             .size(FieldSize::Sm)
             .layer(LayerLevel::Two)
-            .readonly(self.machines.len() < 2)
+            .readonly(hosts.len() < 2)
             .items(machine_items)
-            .value(Some(self.pages.on.0.to_string()))
+            .value(Some(shown_host.0.to_string()))
             .on_value_change(move |val, window, cx| {
                 if let Some(raw) = val
                     && let Ok(h) = raw.parse::<u16>()

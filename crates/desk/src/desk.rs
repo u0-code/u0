@@ -867,7 +867,9 @@ impl Desk {
             self.speech = None;
         }
         let refused = match self.machine(host) {
-            Some(m) if host != hub::Host::HERE => m.refused.is_some() || m.up != hub::Up::On,
+            Some(m) if host != hub::Host::HERE => {
+                m.refused.is_some() || m.up != hub::Up::On || m.scope == crate::access::Scope::Read
+            }
             _ => self.settings_refused.is_some(),
         };
         if !refused {
@@ -1987,6 +1989,11 @@ impl Desk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_read_only_host(self.pages.on) {
+            self.pages.on = hub::Host::HERE;
+            self.pages.project = None;
+            self.pages.scope = None;
+        }
         self.pages.tab = tab;
         self.pages.agent = None;
         self.pages.scroll_gen = self.pages.scroll_gen.wrapping_add(1);
@@ -2043,6 +2050,11 @@ impl Desk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let host = if self.is_read_only_host(host) {
+            hub::Host::HERE
+        } else {
+            host
+        };
         let c = (self.settings_on(host).commands.get(id))
             .cloned()
             .unwrap_or_default();
@@ -2149,6 +2161,11 @@ impl Desk {
 
     /// Open the settings on the server `host`'s own: its agents first.
     pub fn settings_of(&mut self, host: hub::Host, window: &mut Window, cx: &mut Context<Self>) {
+        let host = if self.is_read_only_host(host) {
+            hub::Host::HERE
+        } else {
+            host
+        };
         if self.pages.on != host {
             self.pages.on = host;
             self.pages.project = None;
