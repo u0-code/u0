@@ -106,7 +106,7 @@ impl Desk {
                         this.reveal_in_diff(std::path::Path::new(path.as_ref()), cx);
                     });
                 });
-        if idle && self.guest_machine().is_none() {
+        if idle && !self.is_read_only_host(s.host) && self.guest_machine().is_none() {
             let desk = cx.entity();
             card = card.on_undo(move |window, cx| {
                 desk.update(cx, |this, cx| this.ask_undo(turn, window, cx));
@@ -172,7 +172,7 @@ impl Desk {
             head = head.on_copy(move |_, cx| {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone()));
             });
-            if self.guest_machine().is_none() {
+            if !self.is_read_only_host(s.host) && self.guest_machine().is_none() {
                 let quoted = text;
                 let desk_reply = cx.entity();
                 head = head.on_reply(move |window, cx| {
@@ -197,6 +197,9 @@ impl Desk {
         prefix: &str,
         cx: &mut Context<Self>,
     ) -> Option<DropdownMenu> {
+        if self.is_read_only_host(s.host) || self.guest_machine().is_some() {
+            return None;
+        }
         let others = self.others(s.host, &s.meta.agent);
         if others.is_empty() {
             return None;
@@ -237,6 +240,7 @@ impl Desk {
         secs: u64,
         cx: &mut Context<Self>,
     ) -> Div {
+        let is_guest = self.is_read_only_host(s.host) || self.guest_machine().is_some();
         let took = when::took(std::time::Duration::from_secs(secs));
         let name = self.name_of(&s.meta.agent);
         let body: gpui::AnyElement = match reason {
@@ -263,24 +267,26 @@ impl Desk {
                 } else {
                     "Stopped at the turn's limit of requests."
                 });
-                let go = div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(2.))
-                    .child(
-                        CarbonButton::new(
-                            SharedString::from(format!("continue-{i}")),
-                            crate::tr("Continue"),
+                let mut line = NoteLine::new(NoteKind::Limit, words);
+                if !is_guest {
+                    let go = div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(2.))
+                        .child(
+                            CarbonButton::new(
+                                SharedString::from(format!("continue-{i}")),
+                                crate::tr("Continue"),
+                            )
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Sm)
+                            .on_click(cx.listener(|this, _, _, cx| this.say("Continue", cx))),
                         )
-                        .variant(ButtonVariant::Ghost)
-                        .size(ButtonSize::Sm)
-                        .on_click(cx.listener(|this, _, _, cx| this.say("Continue", cx))),
-                    )
-                    .children(self.handoff_menu(s, &format!("continue-{i}"), cx));
-                NoteLine::new(NoteKind::Limit, words)
-                    .action(go)
-                    .into_any_element()
+                        .children(self.handoff_menu(s, &format!("continue-{i}"), cx));
+                    line = line.action(go);
+                }
+                line.into_any_element()
             }
         };
         let turn_ix = s.turn_of(i);
@@ -292,7 +298,6 @@ impl Desk {
             s.state,
             crate::session::State::Working | crate::session::State::Opening
         );
-        let is_guest = self.guest_machine().is_some();
         let earlier_turn = turn_ix.is_some_and(|t| t + 1 < s.turns.len());
         let checkpoint_marker = turn_ix
             .filter(|&t| {
@@ -435,6 +440,7 @@ impl Desk {
                         && t.next.is_some()
                 })
             });
+        let is_guest = self.is_read_only_host(s.host) || self.guest_machine().is_some();
         if let Some(task) = resuming {
             let (task_id, at) = (task.id, task.next.map(crate::store::time));
             let goes = at.map_or_else(
@@ -447,23 +453,23 @@ impl Desk {
                     ).to_string()
                 },
             );
-            let desk = cx.entity();
-            return div().child(
-                Alert::new(id)
-                    .variant(AlertVariant::Warning)
-                    .full_width(true)
-                    .title(title)
-                    .words(goes)
-                    .action(
-                        AlertAction::new(crate::tr("Don’t go on")).on_click(move |_, cx| {
-                            desk.update(cx, |this, _| this.drop_task(task_id));
-                        }),
-                    ),
-            );
+            let mut alert = Alert::new(id)
+                .variant(AlertVariant::Warning)
+                .full_width(true)
+                .title(title)
+                .words(goes);
+            if !is_guest {
+                let desk = cx.entity();
+                alert = alert.action(AlertAction::new(crate::tr("Don’t go on")).on_click(
+                    move |_, cx| {
+                        desk.update(cx, |this, _| this.drop_task(task_id));
+                    },
+                ));
+            }
+            return div().child(alert);
         }
         let reset = when::reset_at(text, now);
-        let desk_retry = cx.entity();
-        let alert = Alert::new(id)
+        let mut alert = Alert::new(id)
             .variant(AlertVariant::Warning)
             .full_width(true)
             .title(title)
@@ -476,11 +482,15 @@ impl Desk {
                         "No reset time said, so nothing is scheduled. Usage › Subscription limits shows where each limit stands, where the agent says."
                     )
                 )
-            })
-            .action(
-                AlertAction::new(crate::tr("Try again"))
-                    .on_click(move |_, cx| desk_retry.update(cx, |this, cx| this.say("Continue", cx))),
-            );
+            });
+        if is_guest {
+            return div().child(alert);
+        }
+        let desk_retry = cx.entity();
+        alert = alert.action(
+            AlertAction::new(crate::tr("Try again"))
+                .on_click(move |_, cx| desk_retry.update(cx, |this, cx| this.say("Continue", cx))),
+        );
         let mut extra = div().flex().flex_wrap().items_center().gap(px(4.));
         let mut has_extra = false;
         if let Some(at) = reset {
@@ -523,6 +533,7 @@ impl Desk {
     /// The agent stopped / failed to start (`#ts-fail`), or the session's
     /// worktree was removed (`#ts-wt`).
     pub(super) fn broken(&self, s: &Session, why: &str, cx: &mut Context<Self>) -> Div {
+        let is_guest = self.is_read_only_host(s.host) || self.guest_machine().is_some();
         if Self::worktree_removed(s) {
             let wt_path = s
                 .meta
@@ -573,22 +584,24 @@ impl Desk {
                         ))
                         .description_inlines(inlines),
                 )
-                .child(
-                    div().child(
-                        CarbonButton::new(
-                            SharedString::from(format!("wt-new-{}", s.key)),
-                            btn_label,
-                        )
-                        .variant(ButtonVariant::Primary)
-                        .size(ButtonSize::Sm)
-                        .icon(CarbonIcon::Add)
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.new_in(place.clone(), window, cx);
-                            },
-                        )),
-                    ),
-                );
+                .when(!is_guest, |d| {
+                    d.child(
+                        div().child(
+                            CarbonButton::new(
+                                SharedString::from(format!("wt-new-{}", s.key)),
+                                btn_label,
+                            )
+                            .variant(ButtonVariant::Primary)
+                            .size(ButtonSize::Sm)
+                            .icon(CarbonIcon::Add)
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.new_in(place.clone(), window, cx);
+                                },
+                            )),
+                        ),
+                    )
+                });
         }
 
         let name = self.name_of(&s.meta.agent);
@@ -610,40 +623,68 @@ impl Desk {
                         copy,
                     )),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        CarbonButton::new("restart", crate::tr("Try again"))
-                            .variant(ButtonVariant::Secondary)
-                            .size(ButtonSize::Sm)
-                            .icon(CarbonIcon::Renew)
-                            .on_click(cx.listener(|this, _, window, cx| this.restart(window, cx))),
-                    )
-                    .child(
-                        div()
-                            .id("diagnose")
-                            .flex()
-                            .items_center()
-                            .h(px(32.))
-                            .px(px(12.))
-                            .cursor_pointer()
-                            .type_style(TypeStyle::BodyCompact01)
-                            .text_color(theme::role(ColorRole::LinkPrimary))
-                            .hover(gpui::Styled::underline)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_tab(crate::pages::Tab::Diagnostics, window, cx);
-                            }))
-                            .child(crate::tr("Open Diagnostics")),
-                    ),
-            )
+            .when(!is_guest, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            CarbonButton::new("restart", crate::tr("Try again"))
+                                .variant(ButtonVariant::Secondary)
+                                .size(ButtonSize::Sm)
+                                .icon(CarbonIcon::Renew)
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.restart(window, cx)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("diagnose")
+                                .flex()
+                                .items_center()
+                                .h(px(32.))
+                                .px(px(12.))
+                                .cursor_pointer()
+                                .type_style(TypeStyle::BodyCompact01)
+                                .text_color(theme::role(ColorRole::LinkPrimary))
+                                .hover(gpui::Styled::underline)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_tab(crate::pages::Tab::Diagnostics, window, cx);
+                                }))
+                                .child(crate::tr("Open Diagnostics")),
+                        ),
+                )
+            })
     }
 
     /// The agent asks to be signed in before it opens the session (`#ts-sign`).
     pub(super) fn sign_in_card(&self, _faces: &Faces, s: &Session, cx: &mut Context<Self>) -> Div {
         let name = self.name_of(&s.meta.agent);
+        let alert = Alert::new(SharedString::from(format!("sign-in-card-{}", s.key)))
+            .variant(AlertVariant::Warning)
+            .full_width(true)
+            .title(crate::tr_with("%{name} needs you to sign in", &[("name", &name)]))
+            .words(crate::tr_with(
+                "%{name} signs in with its own account; u0 never sees it. What you said is sent once you are in.",
+                &[("name", &name)],
+            ));
+        if let Some(guest_host) = self
+            .machine(s.host)
+            .filter(|m| m.host != crate::hub::Host::HERE && m.scope == crate::access::Scope::Read)
+            .or_else(|| self.guest_machine())
+            .map(|m| m.name.clone())
+        {
+            return div().flex().flex_col().gap(px(8.)).child(alert).child(
+                div()
+                    .type_style(TypeStyle::Label01)
+                    .text_color(theme::role(ColorRole::TextSecondary))
+                    .child(crate::tr_with(
+                        "Waiting for %{host} to sign in.",
+                        &[("host", &guest_host)],
+                    )),
+            );
+        }
         let methods: Vec<(String, String)> = self
             .slot(s.host, &s.meta.agent)
             .into_iter()
@@ -706,16 +747,7 @@ impl Desk {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(
-                Alert::new(SharedString::from(format!("sign-in-card-{}", s.key)))
-                    .variant(AlertVariant::Warning)
-                    .full_width(true)
-                    .title(crate::tr_with("%{name} needs you to sign in", &[("name", &name)]))
-                    .words(crate::tr_with(
-                        "%{name} signs in with its own account; u0 never sees it. What you said is sent once you are in.",
-                        &[("name", &name)],
-                    )),
-            )
+            .child(alert)
             .child(buttons)
     }
 }

@@ -34261,3 +34261,13 @@ _version: 2
   pt-BR: "Fixar (%{n})"
   ru: "Закрепить (%{n})"
   sv: "Fäst (%{n})"
+"Waiting for %{host} to sign in.":
+  zh-CN: "正在等待 %{host} 登录。"
+  de: "Warten auf Anmeldung auf %{host}."
+  es: "Esperando a que %{host} inicie sesión."
+  fr: "En attente de la connexion sur %{host}."
+  ja: "%{host} のサインインを待っています。"
+  ko: "%{host}의 로그인을 기다리는 중입니다."
+  pt-BR: "Aguardando login em %{host}."
+  ru: "Ожидание входа на %{host}."
+  sv: "Väntar på inloggning på %{host}."

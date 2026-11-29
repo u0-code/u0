@@ -1008,6 +1008,7 @@ impl Desk {
     /// worktree being set up (`WorktreeSetupCard`), and the agent it was
     /// handed off from (`TimelineDivider`).
     fn turn_header(&self, faces: &Faces, s: &Session, cx: &mut Context<Self>) -> Div {
+        let is_guest = self.is_read_only_host(s.host) || self.guest_machine().is_some();
         let name = self.short_name_of(&s.meta.agent);
         let origin = self.origin_of(s).and_then(|k| self.sessions.at(k));
         let handoff = s.handoff_agent().map(|from| {
@@ -1095,28 +1096,31 @@ impl Desk {
                 cancel: crate::tr("Cancel"),
                 open_terminal: crate::tr("Open terminal"),
                 work_locally: crate::tr("Work locally"),
-            })
-            .on_open_terminal(move |_, cx| {
-                desk_term.update(cx, |this, cx| {
-                    this.drawer.open = true;
-                    cx.notify();
-                });
-            })
-            .on_work_locally(move |window, cx| {
-                desk_local.update(cx, |this, cx| {
-                    this.cancel_setup(key, cx);
-                    if wt_broken {
-                        this.new_in(place.clone(), window, cx);
-                        this.set_worktree(false, cx);
-                    } else {
-                        this.set_worktree(false, cx);
-                    }
-                });
             });
-            if any_running {
-                card = card.on_cancel(move |_, cx| {
-                    desk_cancel.update(cx, |this, cx| this.cancel_setup(key, cx));
-                });
+            if !is_guest {
+                card = card
+                    .on_open_terminal(move |_, cx| {
+                        desk_term.update(cx, |this, cx| {
+                            this.drawer.open = true;
+                            cx.notify();
+                        });
+                    })
+                    .on_work_locally(move |window, cx| {
+                        desk_local.update(cx, |this, cx| {
+                            this.cancel_setup(key, cx);
+                            if wt_broken {
+                                this.new_in(place.clone(), window, cx);
+                                this.set_worktree(false, cx);
+                            } else {
+                                this.set_worktree(false, cx);
+                            }
+                        });
+                    });
+                if any_running {
+                    card = card.on_cancel(move |_, cx| {
+                        desk_cancel.update(cx, |this, cx| this.cancel_setup(key, cx));
+                    });
+                }
             }
             div().mt(px(8.)).child(card)
         });
@@ -1145,15 +1149,17 @@ impl Desk {
                         .on_click(
                             cx.listener(move |this, _, window, cx| this.show(back, window, cx)),
                         )
-                        .child(
-                            CarbonButton::new("bring-back", crate::tr("Bring it back"))
-                                .variant(ButtonVariant::Ghost)
-                                .size(ButtonSize::Sm)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.bring_back(here, window, cx);
-                                })),
-                        )
+                        .when(!is_guest, |d| {
+                            d.child(
+                                CarbonButton::new("bring-back", crate::tr("Bring it back"))
+                                    .variant(ButtonVariant::Ghost)
+                                    .size(ButtonSize::Sm)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.bring_back(here, window, cx);
+                                    })),
+                            )
+                        })
                 })
             }))
             .children(setup)
@@ -1170,6 +1176,7 @@ impl Desk {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let key = format!("{}-{i}", s.key);
+        let is_guest = self.is_read_only_host(s.host) || self.guest_machine().is_some();
         match item {
             Item::You(text) => {
                 let idle = matches!(
@@ -1177,8 +1184,8 @@ impl Desk {
                     crate::session::State::Idle | crate::session::State::Closed
                 );
                 let first = s.items.iter().position(|x| matches!(x, Item::You(_))) == Some(i);
-                let branch = idle && s.fork_point(i).is_some() && self.can_fork(s);
-                let back = idle && s.meta.id.is_some() && (branch || first);
+                let branch = !is_guest && idle && s.fork_point(i).is_some() && self.can_fork(s);
+                let back = !is_guest && idle && s.meta.id.is_some() && (branch || first);
                 let at = s.key;
                 let copy = text.clone();
                 let mut contexts = Vec::new();
@@ -1264,7 +1271,7 @@ impl Desk {
                         .is_some_and(|&hit_ix| hit_ix == i);
                 let at = s.key;
                 let can_side = self.can_fork(s) && s.beside.is_none();
-                let cite = self.guest_machine().is_none().then_some((at, i, can_side));
+                let cite = (!is_guest).then_some((at, i, can_side));
                 markdown::render_highlighted(
                     faces,
                     &key,
@@ -1386,6 +1393,7 @@ impl Desk {
                     _ => crate::tr("Context compacted"),
                 };
                 let open = self.expanded.contains(&key);
+                let can_toggle = summary.is_some() && !is_guest;
                 let toggle = key.clone();
                 let mut divider = TimelineDivider::new(DividerKind::Compact, label);
                 if let Some(t) = s.time_of(i) {
@@ -1396,12 +1404,12 @@ impl Desk {
                     .flex()
                     .items_center()
                     .gap(px(4.))
-                    .when(summary.is_some(), |d| {
+                    .when(can_toggle, |d| {
                         d.cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| this.toggle(&toggle, cx)))
                     })
                     .child(div().flex_1().min_w(px(0.)).child(divider))
-                    .when(summary.is_some(), |d| {
+                    .when(can_toggle, |d| {
                         d.child(
                             CarbonGlyph::carbon(if open {
                                 CarbonIcon::ChevronDown
@@ -1419,7 +1427,7 @@ impl Desk {
                 col.into_any_element()
             }
             Item::Ended { reason, secs } => self.ended(s, i, *reason, *secs, cx).into_any_element(),
-            Item::Tool(tool) => Self::rich_tool_card(faces, &key, tool, cx),
+            Item::Tool(tool) => Self::rich_tool_card(faces, &key, tool, is_guest, cx),
             Item::Thought { .. } | Item::Child { .. } => div().into_any_element(),
         }
     }
@@ -1438,6 +1446,8 @@ impl Desk {
     ) -> impl IntoElement {
         use u0ui::t3::timeline::{PlanStep, PlanTexts, ProposedPlanCard};
         use u0ui::u0::thread::PlanStatus;
+        let is_guest = self.is_read_only_host(s.host) || self.guest_machine().is_some();
+        let is_local = s.host == crate::hub::Host::HERE;
         let steps = plan_steps(plan);
         let done = steps
             .iter()
@@ -1462,6 +1472,11 @@ impl Desk {
         });
         let (copy, download, keep) = (written.clone(), written.clone(), written);
         let folder = s.meta.folder.clone();
+        let dl_dir = if is_local {
+            folder.clone()
+        } else {
+            self.home.clone()
+        };
         let slug = git::slug(&s.meta.title);
         let title = if slug.is_empty() {
             crate::tr("Plan")
@@ -1494,9 +1509,8 @@ impl Desk {
         })
         .on_download({
             let desk = cx.entity();
-            let folder = folder.clone();
             move |_, cx| {
-                let ask = cx.prompt_for_new_path(&folder, Some(&dl_name));
+                let ask = cx.prompt_for_new_path(&dl_dir, Some(&dl_name));
                 let text = download.clone();
                 let desk = desk.clone();
                 cx.spawn(async move |cx| {
@@ -1506,15 +1520,15 @@ impl Desk {
                 })
                 .detach();
             }
-        })
-        .on_save({
+        });
+        if is_local && !is_guest {
             let desk = cx.entity();
-            move |_, cx| {
+            card = card.on_save(move |_, cx| {
                 desk.update(cx, |this, _| {
                     this.write(folder.join("PLAN.md"), keep.clone());
                 });
-            }
-        });
+            });
+        }
         let latest = !s.items[i + 1..]
             .iter()
             .any(|x| matches!(x, Item::Plan(_) | Item::You(_)));
@@ -1522,7 +1536,8 @@ impl Desk {
             s.state,
             crate::session::State::Idle | crate::session::State::Closed
         );
-        if latest
+        if !is_guest
+            && latest
             && resting
             && let Some(out) = crate::desk::lists::out_of_planning(s)
         {
@@ -1669,7 +1684,7 @@ impl Desk {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let toggle = fold::turn_key(s.key, w.from);
-        let is_guest = self.guest_machine().is_some();
+        let is_guest = self.is_read_only_host(s.host) || self.guest_machine().is_some();
         let is_revealed = self.expanded.contains(&toggle);
         let elapsed = if w.live {
             s.since.map_or(0, |t| t.elapsed().as_secs())
@@ -1889,7 +1904,7 @@ impl Desk {
             ToolCallStatus::Pending | ToolCallStatus::InProgress
         );
         let failed = call.status == ToolCallStatus::Failed;
-        let is_guest = self.guest_machine().is_some();
+        let is_guest = self.is_read_only_host(s.host) || self.guest_machine().is_some();
         let (added, gone) = call.content.iter().fold((0, 0), |(a, g), c| match c {
             ToolCallContent::Diff(d) => {
                 let file = git::edit_diff(d, None);
@@ -2297,7 +2312,13 @@ impl Desk {
     /// with `36px` header (`tool_name`, subtitle, `"Open in your browser"` +
     /// `Launch`), two-column `Layer02` image stage + `240px` divided facts table
     /// + `"Add the image to chat"`, and provenance footer.
-    fn rich_tool_card(faces: &Faces, key: &str, tool: &Tool, cx: &mut Context<Self>) -> AnyElement {
+    fn rich_tool_card(
+        faces: &Faces,
+        key: &str,
+        tool: &Tool,
+        is_guest: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let call = &tool.call;
         let title_raw = call.title.trim();
         let (tool_name, subtitle) = if let Some((head, tail)) = title_raw.split_once(' ') {
@@ -2388,6 +2409,7 @@ impl Desk {
             stage_col
         });
 
+        let has_right = !fields.is_empty() || (!images.is_empty() && !is_guest);
         let mut right_col = div()
             .when(left_stage.is_some(), |d| d.w(px(240.)).flex_none())
             .when(left_stage.is_none(), |d| d.flex_1().min_w(px(0.)))
@@ -2425,7 +2447,7 @@ impl Desk {
             }
             right_col = right_col.child(table);
         }
-        if !images.is_empty() {
+        if !images.is_empty() && !is_guest {
             let attach_all: Vec<(String, Vec<u8>)> = images
                 .into_iter()
                 .map(|(m, p)| (m, p.bytes.clone()))
@@ -2460,7 +2482,7 @@ impl Desk {
             .w_full()
             .bg(theme::role(ColorRole::Layer01))
             .child(header)
-            .when(left_stage.is_some() || !tool.output_facts().is_empty(), |d| {
+            .when(left_stage.is_some() || has_right, |d| {
                 d.child(
                     div()
                         .flex()
@@ -2468,7 +2490,7 @@ impl Desk {
                         .px(px(16.))
                         .pb(px(16.))
                         .children(left_stage)
-                        .child(right_col),
+                        .when(has_right, |row| row.child(right_col)),
                 )
             })
             .child(

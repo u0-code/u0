@@ -623,10 +623,18 @@ impl Desk {
         cx.notify();
     }
 
+    /// Whether `host` is a paired remote server whose access is read-only
+    /// (`Scope::Read`).
+    pub(crate) fn is_read_only_host(&self, host: hub::Host) -> bool {
+        self.machine(host)
+            .is_some_and(|m| is_read_only_scope(m.host, m.scope))
+    }
+
     /// Whether the agent of `s` can branch a session off, as it said when
     /// it last started.
     pub fn can_fork(&self, s: &Session) -> bool {
-        s.meta.id.is_some()
+        !self.is_read_only_host(s.host)
+            && s.meta.id.is_some()
             && self
                 .slot(s.host, &s.meta.agent)
                 .and_then(crate::hub::Slot::caps)
@@ -1263,6 +1271,10 @@ fn archive_due(settled: Option<u64>, after: Option<u32>, now: u64) -> bool {
     })
 }
 
+fn is_read_only_scope(host: hub::Host, scope: crate::access::Scope) -> bool {
+    host != hub::Host::HERE && scope == crate::access::Scope::Read
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1407,5 +1419,14 @@ mod tests {
             .unwrap();
         s.elicited(2, req_two);
         assert_eq!(needs_you_why(&s), Some("Answer 2 questions".into()));
+    }
+
+    #[test]
+    fn read_only_scope_applies_only_to_paired_remote_servers() {
+        use crate::access::Scope;
+        assert!(!super::is_read_only_scope(hub::Host::HERE, Scope::Full));
+        assert!(!super::is_read_only_scope(hub::Host::HERE, Scope::Read));
+        assert!(!super::is_read_only_scope(hub::Host(1), Scope::Full));
+        assert!(super::is_read_only_scope(hub::Host(1), Scope::Read));
     }
 }

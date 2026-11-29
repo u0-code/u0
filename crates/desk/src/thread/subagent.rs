@@ -158,8 +158,9 @@ impl Desk {
             }),
         };
 
+        let is_guest = self.is_read_only_host(s.host) || self.guest_machine().is_some();
         let mut col = div().my(px(4.)).flex().flex_col().gap(px(4.)).child(bar);
-        if open && self.guest_machine().is_none() {
+        if open {
             for (child_opt, st) in entries {
                 let Some(c) = child_opt else {
                     continue;
@@ -184,7 +185,7 @@ impl Desk {
                 if let Some(took) = c.sub.took() {
                     row = row.elapsed(took.as_secs());
                 }
-                if c.sub.working() && c.sub.stoppable {
+                if !is_guest && c.sub.working() && c.sub.stoppable {
                     row = row.on_stop(move |_, cx| {
                         d_stop.update(cx, |this, cx| this.stop_sub(child_key, cx));
                     });

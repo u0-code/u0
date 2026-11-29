@@ -464,6 +464,13 @@ impl Desk {
         option: &agent_client_protocol::v1::schema::PermissionOption,
         cx: &mut Context<Self>,
     ) {
+        if self
+            .sessions
+            .at(key)
+            .is_some_and(|s| self.is_read_only_host(s.host))
+        {
+            return;
+        }
         if let Some((host, agent)) = self.running(key) {
             let call = Call::Answer {
                 agent,

@@ -105,30 +105,35 @@ impl Desk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        (self.drawer.open && !self.terminals_beside()).then(|| {
-            let height_state = window.use_keyed_state("terminal-drawer-height", cx, |_, _| HEIGHT);
-            let height = *height_state.read(cx);
-            let reset_state = height_state.clone();
-            self.terminal_view(faces, grid, cx)
-                .relative()
-                .flex_none()
-                .h(px(height))
-                .border_t_1()
-                .border_color(theme::role(ColorRole::BorderSubtle01))
-                .on_drag_move(|e: &gpui::DragMoveEvent<DrawerEdge>, window, cx| {
-                    let max_h = (f32::from(window.viewport_size().height) - 160.).max(HEIGHT);
-                    let next =
-                        f32::from(e.bounds.bottom() - e.event.position.y).clamp(MIN_HEIGHT, max_h);
-                    let state = e.drag(cx).0.clone();
-                    state.update(cx, |h, cx| {
-                        if (*h - next).abs() >= 0.5 {
-                            *h = next;
-                            cx.notify();
-                        }
-                    });
-                })
-                .child(
-                    resize_handle::<DrawerEdge, DrawerEdge>("drawer-edge", gpui::Axis::Vertical)
+        (self.drawer.open && !self.terminals_beside() && self.guest_machine().is_none()).then(
+            || {
+                let height_state =
+                    window.use_keyed_state("terminal-drawer-height", cx, |_, _| HEIGHT);
+                let height = *height_state.read(cx);
+                let reset_state = height_state.clone();
+                self.terminal_view(faces, grid, cx)
+                    .relative()
+                    .flex_none()
+                    .h(px(height))
+                    .border_t_1()
+                    .border_color(theme::role(ColorRole::BorderSubtle01))
+                    .on_drag_move(|e: &gpui::DragMoveEvent<DrawerEdge>, window, cx| {
+                        let max_h = (f32::from(window.viewport_size().height) - 160.).max(HEIGHT);
+                        let next = f32::from(e.bounds.bottom() - e.event.position.y)
+                            .clamp(MIN_HEIGHT, max_h);
+                        let state = e.drag(cx).0.clone();
+                        state.update(cx, |h, cx| {
+                            if (*h - next).abs() >= 0.5 {
+                                *h = next;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .child(
+                        resize_handle::<DrawerEdge, DrawerEdge>(
+                            "drawer-edge",
+                            gpui::Axis::Vertical,
+                        )
                         .inside(HandleEdge::Leading)
                         .on_drag(DrawerEdge(height_state), |edge, _, _, cx| {
                             cx.new(|_| edge.clone())
@@ -139,8 +144,9 @@ impl Desk {
                                 cx.notify();
                             });
                         }),
-                )
-        })
+                    )
+            },
+        )
     }
 
     /// Your terminals beside the session (`u0ui::t3::workspace::TerminalDrawer`):

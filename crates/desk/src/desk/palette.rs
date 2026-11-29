@@ -1022,12 +1022,13 @@ impl Desk {
         if s.is_draft() {
             return None;
         }
+        let read_only = self.is_read_only_host(s.host);
         let mut rows = Vec::new();
         if let Some((n, asked)) = s.items.iter().enumerate().rev().find_map(|(n, i)| match i {
             crate::session::Item::Asked(a) if a.chosen.is_none() => Some((n, a)),
             _ => None,
         }) {
-            let row = match once(&asked.options) {
+            let row = match once_for(&asked.options, read_only) {
                 Some(opt) => {
                     let title = if opt.name.eq_ignore_ascii_case("allow once") {
                         crate::tr("Allow once: the waiting command")
@@ -1068,7 +1069,7 @@ impl Desk {
                 ..Row::new("code", crate::tr("Review changes"), Act::Key("review")).sub(stat)
             });
         }
-        if !self.review.comments.is_empty() {
+        if !read_only && !self.review.comments.is_empty() {
             let n = self.review.comments.len();
             let agent = self.name_of(&s.meta.agent);
             let locs = self
@@ -1094,7 +1095,7 @@ impl Desk {
             };
             rows.push(Row::new("chat", label, Act::SendComments).sub(locs));
         }
-        if let Some(files) = s.total().filter(|f| !f.is_empty()) {
+        if !read_only && let Some(files) = s.total().filter(|f| !f.is_empty()) {
             let commit_label = if files.len() == 1 {
                 crate::tr("Commit 1 file…")
             } else {
@@ -1925,15 +1926,21 @@ fn foot(files: bool, page: bool) -> gpui::Div {
 }
 
 /// What one ↵ in the palette may answer a waiting request with: the
-/// agent's option to allow it once, and only that. Anything that stands
-/// past this request is chosen on its card, with what it says.
-fn once(
+/// agent's option to allow it once, and only that (never on a read-only
+/// guest host, which reveals the card instead). Anything that stands past
+/// this request is chosen on its card, with what it says.
+fn once_for(
     options: &[agent_client_protocol::v1::schema::PermissionOption],
+    read_only: bool,
 ) -> Option<&agent_client_protocol::v1::schema::PermissionOption> {
     use agent_client_protocol::v1::schema::PermissionOptionKind;
-    options
-        .iter()
-        .find(|o| o.kind == PermissionOptionKind::AllowOnce)
+    (!read_only)
+        .then(|| {
+            options
+                .iter()
+                .find(|o| o.kind == PermissionOptionKind::AllowOnce)
+        })
+        .flatten()
 }
 
 #[cfg(test)]
@@ -1958,9 +1965,10 @@ mod tests {
         use agent_client_protocol::v1::schema::{PermissionOption, PermissionOptionKind as K};
         let opt = |id: &str, kind| PermissionOption::new(id.to_owned(), id.to_owned(), kind);
         let standing = [opt("always", K::AllowAlways), opt("no", K::RejectOnce)];
-        assert!(once(&standing).is_none());
+        assert!(once_for(&standing, false).is_none());
         let both = [opt("always", K::AllowAlways), opt("yes", K::AllowOnce)];
-        assert_eq!(once(&both).map(|o| o.kind), Some(K::AllowOnce));
+        assert_eq!(once_for(&both, false).map(|o| o.kind), Some(K::AllowOnce));
+        assert!(once_for(&both, true).is_none());
     }
 
     #[test]
