@@ -47,7 +47,9 @@ pub struct Onboarding {
     pub show_pair: bool,
     pub expanded_agents: HashSet<String>,
     pub picked_folders: HashSet<PathBuf>,
-    pub show_all_found: bool,
+    pub excluded_folders: HashSet<PathBuf>,
+    pub show_all_agents: HashSet<String>,
+    pub show_all_no_projects: bool,
 }
 
 impl Onboarding {
@@ -82,17 +84,28 @@ impl Onboarding {
             show_pair: false,
             expanded_agents,
             picked_folders: HashSet::new(),
-            show_all_found: false,
+            excluded_folders: HashSet::new(),
+            show_all_agents: HashSet::new(),
+            show_all_no_projects: false,
         }
     }
 }
 
 impl Desk {
-    /// Complete first-run setup: adopt any ticked folders, persist
-    /// `settings.welcomed = true`, and ask telemetry consent if unset
+    /// Complete first-run setup: apply staged folder additions/exclusions,
+    /// persist `settings.welcomed = true`, and ask telemetry consent if unset
     /// (`ask_telemetry` asks nothing where a level is set).
     pub fn finish_welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let picked: Vec<PathBuf> = self.onboarding.picked_folders.drain().collect();
+        let excluded = std::mem::take(&mut self.onboarding.excluded_folders);
+        if !excluded.is_empty() {
+            self.settings.folders.retain(|f| !excluded.contains(f));
+        }
+        let picked: Vec<PathBuf> = self
+            .onboarding
+            .picked_folders
+            .drain()
+            .filter(|f| !excluded.contains(f))
+            .collect();
         for folder in picked {
             self.adopt(&Place::new(Host::HERE, folder));
         }
@@ -352,7 +365,7 @@ impl Desk {
                         .child(step_row(
                             "1",
                             crate::tr(
-                                "Show a pairing link and QR code here. Works once, for 10 minutes.",
+                                "Show a pairing link: u0://pair and its QR code. It works once, for 10 minutes.",
                             ),
                         ))
                         .child(step_row(
@@ -441,21 +454,28 @@ impl Desk {
             .on_files(move |paths, _, cx| {
                 desk_drop.update(cx, |d, cx| {
                     for p in paths {
-                        d.onboarding.picked_folders.insert(p.clone());
-                        d.adopt(&Place::new(Host::HERE, p));
+                        d.onboarding.excluded_folders.remove(&p);
+                        d.onboarding.picked_folders.insert(p);
                     }
                     cx.notify();
                 });
             });
 
         let mut agent_history = div().flex().flex_col();
+        let mut listed_history_folders = HashSet::<PathBuf>::new();
         if let Some(m) = self.machine(Host::HERE) {
+            for folders in m.elsewhere.values() {
+                for (f, _) in folders {
+                    listed_history_folders.insert(f.clone());
+                }
+            }
             for (agent_id, folders) in &m.elsewhere {
                 if folders.is_empty() {
                     continue;
                 }
                 let total_threads: usize = folders.iter().map(|(_, n)| *n).sum();
                 let open = self.onboarding.expanded_agents.contains(agent_id);
+                let show_all = self.onboarding.show_all_agents.contains(agent_id);
                 let agent_toggle = agent_id.clone();
                 let header_label = crate::tr_with(
                     "%{name} · %{n} threads",
@@ -498,14 +518,11 @@ impl Desk {
                             ),
                     );
                 if open {
-                    let limit = if self.onboarding.show_all_found {
-                        folders.len()
-                    } else {
-                        2
-                    };
+                    let limit = if show_all { folders.len() } else { 2 };
                     for (folder, count) in folders.iter().take(limit) {
                         let checked = self.onboarding.picked_folders.contains(folder)
-                            || self.settings.folders.contains(folder);
+                            || (self.settings.folders.contains(folder)
+                                && !self.onboarding.excluded_folders.contains(folder));
                         let path_clone = folder.clone();
                         let desk_chk = cx.entity();
                         group = group.child(
@@ -532,12 +549,18 @@ impl Desk {
                                                 desk_chk.update(cx, |d, cx| {
                                                     if v {
                                                         d.onboarding
+                                                            .excluded_folders
+                                                            .remove(&path_clone);
+                                                        d.onboarding
                                                             .picked_folders
                                                             .insert(path_clone.clone());
                                                     } else {
                                                         d.onboarding
                                                             .picked_folders
                                                             .remove(&path_clone);
+                                                        d.onboarding
+                                                            .excluded_folders
+                                                            .insert(path_clone.clone());
                                                     }
                                                     cx.notify();
                                                 });
@@ -554,9 +577,10 @@ impl Desk {
                                 ),
                         );
                     }
-                    if !self.onboarding.show_all_found && folders.len() > 2 {
+                    if !show_all && folders.len() > 2 {
                         let rem_count = folders.len() - 2;
                         let rem_threads: usize = folders[2..].iter().map(|(_, n)| *n).sum();
+                        let agent_more = agent_id.clone();
                         group = group.child(
                             div()
                                 .id(SharedString::from(format!("wl-more-{agent_id}")))
@@ -568,8 +592,8 @@ impl Desk {
                                     "Show %{n} more folders · %{threads} threads",
                                     &[("n", &rem_count), ("threads", &rem_threads)],
                                 ))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.onboarding.show_all_found = true;
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.onboarding.show_all_agents.insert(agent_more.clone());
                                     cx.notify();
                                 })),
                         );
@@ -577,6 +601,59 @@ impl Desk {
                 }
                 agent_history = agent_history.child(group);
             }
+        }
+        let mut custom_staged: Vec<PathBuf> = self
+            .onboarding
+            .picked_folders
+            .iter()
+            .chain(self.settings.folders.iter())
+            .filter(|f| !listed_history_folders.contains(*f))
+            .cloned()
+            .collect();
+        custom_staged.sort();
+        custom_staged.dedup();
+        if !custom_staged.is_empty() {
+            let mut staged_group = div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .py(px(12.))
+                .border_t_1()
+                .border_color(theme::role(ColorRole::BorderSubtle01));
+            for folder in custom_staged {
+                let checked = self.onboarding.picked_folders.contains(&folder)
+                    || (self.settings.folders.contains(&folder)
+                        && !self.onboarding.excluded_folders.contains(&folder));
+                let path_clone = folder.clone();
+                let desk_chk = cx.entity();
+                staged_group = staged_group.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .font_family(faces.mono.clone())
+                        .child(
+                            Checkbox::new(SharedString::from(format!(
+                                "wl-staged-{}",
+                                folder.display()
+                            )))
+                            .label(Desk::shown(&folder))
+                            .checked(checked)
+                            .on_checked_change(move |v, _, cx| {
+                                desk_chk.update(cx, |d, cx| {
+                                    if v {
+                                        d.onboarding.excluded_folders.remove(&path_clone);
+                                        d.onboarding.picked_folders.insert(path_clone.clone());
+                                    } else {
+                                        d.onboarding.picked_folders.remove(&path_clone);
+                                        d.onboarding.excluded_folders.insert(path_clone.clone());
+                                    }
+                                    cx.notify();
+                                });
+                            }),
+                        ),
+                );
+            }
+            agent_history = staged_group.child(agent_history);
         }
 
         let projects_card = card_shell(
@@ -646,7 +723,7 @@ impl Desk {
                                             .font_weight(FontWeight::NORMAL)
                                             .text_color(theme::role(ColorRole::TextSecondary))
                                             .child(crate::tr(
-                                                "u0 runs your agents, on your machine, with your sign-ins.",
+                                                "u0 has no agent of its own. It runs yours, on your machine, with your own sign-ins.",
                                             )),
                                     ),
                             )
@@ -679,7 +756,7 @@ impl Desk {
                                     .child(
                                         Button::new(
                                             "welcome-continue",
-                                            crate::tr("Continue to u0"),
+                                            crate::tr("Continue"),
                                         )
                                         .size(ButtonSize::Sm)
                                         .on_click(move |_, window, cx| {
@@ -787,9 +864,39 @@ impl Desk {
                                         .size(ButtonSize::Sm)
                                         .icon(CarbonIcon::FolderOpen)
                                         .on_click(move |_, window, cx| {
-                                            desk_browse.update(cx, |_, cx| {
-                                                Desk::add_project(window, cx);
-                                            });
+                                            let answer = cx.prompt_for_paths(
+                                                gpui::PathPromptOptions {
+                                                    files: false,
+                                                    directories: true,
+                                                    multiple: false,
+                                                    prompt: Some(crate::tr("Choose")),
+                                                },
+                                            );
+                                            let desk = desk_browse.clone();
+                                            window
+                                                .spawn(cx, async move |cx| {
+                                                    if let Ok(Ok(Some(paths))) = answer.await
+                                                        && let Some(folder) =
+                                                            paths.into_iter().next()
+                                                    {
+                                                        let _ = cx.update(|window, cx| {
+                                                            desk.update(cx, |d, cx| {
+                                                                d.onboarding.folder.update(
+                                                                    cx,
+                                                                    |i, cx| {
+                                                                        i.set_value(
+                                                                            Desk::shown(&folder),
+                                                                            window,
+                                                                            cx,
+                                                                        );
+                                                                    },
+                                                                );
+                                                                cx.notify();
+                                                            });
+                                                        });
+                                                    }
+                                                })
+                                                .detach();
                                         }),
                                 ),
                         )
@@ -893,8 +1000,55 @@ impl Desk {
                                         .variant(ButtonVariant::Secondary)
                                         .size(ButtonSize::Sm)
                                         .icon(CarbonIcon::FolderOpen)
-                                        .on_click(move |_, _, cx| {
-                                            desk_parent.update(cx, |_, cx| Desk::choose_parent(cx));
+                                        .on_click(move |_, window, cx| {
+                                            let answer =
+                                                cx.prompt_for_paths(gpui::PathPromptOptions {
+                                                    files: false,
+                                                    directories: true,
+                                                    multiple: false,
+                                                    prompt: Some(crate::tr("Put them here")),
+                                                });
+                                            let desk = desk_parent.clone();
+                                            window
+                                                .spawn(cx, async move |cx| {
+                                                    if let Ok(Ok(Some(paths))) = answer.await
+                                                        && let Some(folder) =
+                                                            paths.into_iter().next()
+                                                    {
+                                                        let _ = cx.update(|window, cx| {
+                                                            desk.update(cx, |d, cx| {
+                                                                let current_url = d
+                                                                    .onboarding
+                                                                    .repo_url
+                                                                    .read(cx)
+                                                                    .value()
+                                                                    .trim()
+                                                                    .to_owned();
+                                                                let target =
+                                                                    Source::read(&current_url)
+                                                                        .map_or_else(
+                                                                            || folder.clone(),
+                                                                            |s| {
+                                                                                folder
+                                                                                    .join(s.name())
+                                                                            },
+                                                                        );
+                                                                d.onboarding.clone_into.update(
+                                                                    cx,
+                                                                    |i, cx| {
+                                                                        i.set_value(
+                                                                            Desk::shown(&target),
+                                                                            window,
+                                                                            cx,
+                                                                        );
+                                                                    },
+                                                                );
+                                                                cx.notify();
+                                                            });
+                                                        });
+                                                    }
+                                                })
+                                                .detach();
                                         }),
                                 ),
                         )
@@ -1049,8 +1203,17 @@ impl Desk {
                                             if !clone_dir_val.is_empty()
                                                 && let Some(src) = Source::read(&url_val)
                                             {
-                                                let to = Place::new(h, expand_home(&clone_dir_val));
-                                                d.clone_into(to, src.url, cx);
+                                                let raw = expand_home(&clone_dir_val);
+                                                let dest = if h == Host::HERE
+                                                    && raw.is_dir()
+                                                    && raw.file_name().and_then(|n| n.to_str())
+                                                        != Some(src.name())
+                                                {
+                                                    raw.join(src.name())
+                                                } else {
+                                                    raw
+                                                };
+                                                d.clone_into(Place::new(h, dest), src.url, cx);
                                             } else {
                                                 d.start_clone(h, &url_val, cx);
                                             }
@@ -1072,7 +1235,7 @@ impl Desk {
 
         let found = self.found_elsewhere(host);
         let found_section = (!found.is_empty()).then(|| {
-            let shown_limit = if self.onboarding.show_all_found {
+            let shown_limit = if self.onboarding.show_all_no_projects {
                 found.len()
             } else {
                 2
@@ -1142,7 +1305,7 @@ impl Desk {
                                 SharedString::from(format!("np-adopt-{ix}")),
                                 crate::tr("Add"),
                             )
-                            .variant(ButtonVariant::Ghost)
+                            .variant(ButtonVariant::Tertiary)
                             .size(ButtonSize::Sm)
                             .icon(CarbonIcon::Add)
                             .on_click(move |_, window, cx| {
@@ -1153,9 +1316,9 @@ impl Desk {
                         ),
                 );
             }
-            if !self.onboarding.show_all_found && found.len() > 2 {
+            if !self.onboarding.show_all_no_projects && found.len() > 2 {
                 let more = found.len() - 2;
-                let rem_threads: usize = found[2..].iter().map(|(_, n, _)| *n).sum();
+                let rem_summary = self.remaining_found_summary(host, &found[2..]);
                 let desk_more = cx.entity();
                 sec = sec.child(
                     div()
@@ -1176,7 +1339,7 @@ impl Desk {
                                 .icon(CarbonIcon::ChevronDown)
                                 .on_click(move |_, _, cx| {
                                     desk_more.update(cx, |d, cx| {
-                                        d.onboarding.show_all_found = true;
+                                        d.onboarding.show_all_no_projects = true;
                                         cx.notify();
                                     });
                                 }),
@@ -1186,7 +1349,7 @@ impl Desk {
                             div()
                                 .type_style(TypeStyle::Label01)
                                 .text_color(theme::role(ColorRole::TextSecondary))
-                                .child(crate::tr_with("%{n} threads", &[("n", &rem_threads)])),
+                                .child(rem_summary),
                         ),
                 );
             }
@@ -1223,13 +1386,61 @@ impl Desk {
                             .type_style(TypeStyle::Body01)
                             .text_color(theme::role(ColorRole::TextSecondary))
                             .child(crate::tr(
-                                "A folder holding its threads, worktrees and pull requests.",
+                                "A project is a folder on one of your machines. Its threads, worktrees and pull requests live under it.",
                             )),
                     )
                     .child(card)
                     .children(found_section),
             )
             .into_any_element()
+    }
+
+    /// Per-agent thread count summary for hidden discovered folders on
+    /// `NoProjects` (e.g. `"47 Claude Code and 70 Codex threads"`).
+    fn remaining_found_summary(
+        &self,
+        host: Host,
+        remaining: &[(PathBuf, usize, Vec<String>)],
+    ) -> SharedString {
+        let rem_set: HashSet<&PathBuf> = remaining.iter().map(|(f, ..)| f).collect();
+        let parts: Vec<String> = self
+            .machine(host)
+            .into_iter()
+            .flat_map(|m| &m.elsewhere)
+            .filter_map(|(agent_id, folders)| {
+                let n: usize = folders
+                    .iter()
+                    .filter(|(f, _)| rem_set.contains(f))
+                    .map(|(_, c)| *c)
+                    .sum();
+                (n > 0).then(|| {
+                    crate::tr_with(
+                        "%{n} %{agent}",
+                        &[("n", &n), ("agent", &self.name_of(agent_id))],
+                    )
+                    .to_string()
+                })
+            })
+            .collect();
+        match parts.as_slice() {
+            [] => {
+                let total: usize = remaining.iter().map(|(_, n, _)| *n).sum();
+                crate::tr_with("%{n} threads", &[("n", &total)])
+            }
+            [only] => crate::tr_with("%{parts} threads", &[("parts", only)]),
+            [first, second] => crate::tr_with(
+                "%{first} and %{second} threads",
+                &[("first", first), ("second", second)],
+            ),
+            many => {
+                let head = many[..many.len() - 1].join(", ");
+                let last = &many[many.len() - 1];
+                crate::tr_with(
+                    "%{first} and %{second} threads",
+                    &[("first", &head), ("second", last)],
+                )
+            }
+        }
     }
 }
 

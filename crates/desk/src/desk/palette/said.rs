@@ -112,7 +112,7 @@ impl Desk {
         let asks: Vec<(Host, Vec<_>)> = (self.machines.iter())
             .map(|m| {
                 let there =
-                    (self.sessions.all.iter()).filter(|s| s.host == m.host && self.said_in(s));
+                    (self.sessions.all.iter()).filter(|s| s.host == m.host && self.listed_now(s));
                 let records = there
                     .filter_map(|s| Some((s.key, s.meta.agent.clone(), s.meta.id.clone()?)))
                     .collect();
@@ -135,16 +135,6 @@ impl Desk {
         self.palette.heard.found(host, query, said);
     }
 
-    /// Whether what was said in `s` is looked through: a thread the
-    /// palette lists.
-    fn said_in(&self, s: &crate::session::Session) -> bool {
-        s.parent.is_none()
-            && s.beside.is_none()
-            && !s.is_draft()
-            && !s.meta.flags.archived
-            && !self.deleting(s.key)
-    }
-
     /// The rows of what was said, the latest used first; none of the
     /// threads `listed` already.
     pub(super) fn said_rows(&self, listed: &[u64], now: SystemTime) -> Vec<Row> {
@@ -153,7 +143,7 @@ impl Desk {
             .filter(|(_, key, ..)| !listed.contains(key))
             .filter_map(|(host, key, at, line)| Some((*host, self.sessions.at(*key)?, *at, line)))
             // What a server found of a thread on it alone.
-            .filter(|(host, s, ..)| s.host == *host && self.said_in(s))
+            .filter(|(host, s, ..)| s.host == *host && self.listed_now(s))
             .map(|(_, s, at, line)| (s, at, line))
             .collect();
         found.sort_by_key(|(s, ..)| std::cmp::Reverse(lists::used(s)));

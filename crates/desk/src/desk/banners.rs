@@ -6,6 +6,10 @@ use std::time::SystemTime;
 use gpui::{AnyElement, Context, Div, SharedString, WeakEntity, div, prelude::*, px};
 use u0ui::components::alert::{Alert, AlertAction, AlertVariant};
 use u0ui::prelude::*;
+use u0ui::t3::{
+    Spin,
+    shell::{ConnectionStatus, ConnectionStatusDot},
+};
 
 use super::Desk;
 use crate::{
@@ -85,8 +89,11 @@ impl Desk {
     }
 
     fn tidy_file_error(&self, why: &str, file: &str) -> String {
-        let tidy = self.tidy_why(why);
-        let mut s = tidy.as_str();
+        Self::format_file_error(&self.tidy_why(why), file)
+    }
+
+    fn format_file_error(tidy: &str, file: &str) -> String {
+        let mut s = tidy;
         for suffix in [
             "; until then nothing is saved.",
             " Until it is put right nothing is saved.",
@@ -97,13 +104,11 @@ impl Desk {
                 s = stripped;
             }
         }
-        let repeated = format!("{file} does not read (");
-        if let Some(rest) = s
-            .strip_prefix(&repeated)
-            .or_else(|| s.split_once(&repeated).map(|(_, after)| after))
+        if let Some((path_part, rest)) = s.split_once(" does not read (")
+            && path_part.ends_with(file)
             && let Some(inner) = rest.strip_suffix(')')
         {
-            s = inner;
+            return format!("{path_part}: {inner}");
         }
         s.to_owned()
     }
@@ -201,6 +206,23 @@ impl Desk {
                 )
             }
         };
+        let reaching = matches!(m.up, Up::Reaching);
+        let indicator: AnyElement = if reaching {
+            Spin::new(SharedString::from(format!("bnb-spin-{}", host.0)))
+                .size(12.)
+                .into_any_element()
+        } else {
+            let status = match &m.up {
+                Up::On => ConnectionStatus::Connected,
+                Up::Reaching => ConnectionStatus::Connecting,
+                Up::Refused(_) => ConnectionStatus::Error,
+                Up::Lost(_) => ConnectionStatus::Offline,
+            };
+            ConnectionStatusDot::new(status)
+                .id(SharedString::from(format!("bnb-dot-{}", host.0)))
+                .label(lead.clone())
+                .into_any_element()
+        };
         div()
             .flex()
             .items_center()
@@ -212,13 +234,7 @@ impl Desk {
             .bg(color(ColorRole::Layer01))
             .border_b_1()
             .border_color(theme::border())
-            .child(
-                div()
-                    .size(px(8.))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(color(ColorRole::IconSecondary)),
-            )
+            .child(indicator)
             .child(
                 div()
                     .flex()
@@ -245,6 +261,7 @@ impl Desk {
                     .variant(ButtonVariant::Ghost)
                     .size(ButtonSize::Sm)
                     .icon(CarbonIcon::Renew)
+                    .disabled(reaching)
                     .on_click(cx.listener(move |this, _, _, cx| this.reach_again(host, cx))),
             )
     }
@@ -304,7 +321,11 @@ impl Desk {
                 })
             });
             let body = if on == Host::HERE {
-                crate::tr("settings.json didn't read; controls are off and show defaults.")
+                let tidy = self.tidy_file_error(&why, "settings.json");
+                crate::tr_with(
+                    "%{why}. Controls are off and show defaults until the file reads.",
+                    &[("why", &tidy)],
+                )
             } else {
                 SharedString::from(self.tidy_why(&why))
             };
@@ -321,8 +342,10 @@ impl Desk {
         {
             let name = m.name.clone();
             let desk = cx.entity();
-            let again = AlertAction::new(crate::tr("Reach again")).on_click(move |_, cx| {
-                desk.update(cx, |this, cx| this.reach_again(on, cx));
+            let again = (!matches!(m.up, Up::Reaching)).then(|| {
+                AlertAction::new(crate::tr("Reach again")).on_click(move |_, cx| {
+                    desk.update(cx, |this, cx| this.reach_again(on, cx));
+                })
             });
             out.push(banner(
                 "settings-offline-server",
@@ -332,7 +355,7 @@ impl Desk {
                     "Read only until it's back; u0 keeps retrying, every 30 seconds at most.",
                 ),
                 None,
-                Some(again),
+                again,
             ));
         } else if on == Host::HERE
             && let Some(org) = crate::policy::organization()
@@ -432,5 +455,16 @@ mod tests {
         assert_eq!(Desk::banner_host(other, Tab::Keybindings), Host::HERE);
         assert_eq!(Desk::banner_host(other, Tab::Projects), other);
         assert_eq!(Desk::banner_host(Host::HERE, Tab::Projects), Host::HERE);
+    }
+
+    #[test]
+    fn format_file_error_preserves_file_path_context() {
+        assert_eq!(
+            Desk::format_file_error(
+                "~/.u0/settings.json does not read (expected `,` or `}` at line 14 column 3)",
+                "settings.json"
+            ),
+            "~/.u0/settings.json: expected `,` or `}` at line 14 column 3"
+        );
     }
 }

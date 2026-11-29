@@ -14,9 +14,9 @@ use gpui::{
     StyledText, Window, div, point, prelude::FluentBuilder as _, px,
 };
 
-use gpui::component::input::{Input, InputEvent, InputState};
+use gpui::component::input::{Input, InputEvent, InputState, Position};
 use u0ui::{
-    components::{Kbd as CarbonKbd, KbdGroup},
+    components::{Button as CarbonButton, ButtonSize, ButtonVariant, Kbd as CarbonKbd, KbdGroup},
     icons::{CarbonIcon, Icon as CarbonUiIcon, IconSize},
     theme::color,
     tokens::{ColorRole, TypeStyle},
@@ -141,6 +141,8 @@ pub struct Palette {
     /// What it looked through before it was turned to this, while open:
     /// where Escape goes back to.
     pub from: Option<Through>,
+    /// Line/column target waiting for an opened file viewer tab to finish loading.
+    pub pending_jump: Option<(PathBuf, Position)>,
 }
 
 impl Palette {
@@ -172,6 +174,7 @@ impl Palette {
             how: crate::git::Match::default(),
             back_to: None,
             from: None,
+            pending_jump: None,
         }
     }
 }
@@ -538,13 +541,41 @@ impl Desk {
     }
 
     /// Open a file found in its tab in the column beside the session, as
-    /// t3code opens it; with no session, in your editor.
-    fn open_file(&mut self, name: &str, cx: &mut Context<Self>) {
-        let path = PathBuf::from(name.split(':').next().unwrap_or(name));
+    /// t3code opens it (and jump to `:line` when given); with no session, in
+    /// your editor.
+    fn open_file(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.session().is_some() {
-            self.open_surface(super::Surface::File(path), cx);
+            let (path_str, line_suffix) = split_file_query(name);
+            let pos = line_suffix.and_then(parse_jump_position);
+            let full = self.full_path(path_str);
+            self.palette.pending_jump = pos.map(|p| (full.clone(), p));
+            self.open_surface(super::Surface::File(PathBuf::from(path_str)), cx);
+            if self.viewer.path.as_ref() == Some(&full) && self.viewer.shown.is_some() {
+                self.apply_pending_jump(&full, window, cx);
+            }
         } else {
             self.open_named(name);
+        }
+    }
+
+    /// Move the file viewer's cursor to any pending `:line[:col]` target once
+    /// `path` is loaded in the viewer.
+    pub(crate) fn apply_pending_jump(
+        &mut self,
+        path: &std::path::Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .palette
+            .pending_jump
+            .as_ref()
+            .is_some_and(|(p, _)| p == path)
+            && let Some((_, pos)) = self.palette.pending_jump.take()
+        {
+            self.viewer.editor.update(cx, |ed, cx| {
+                ed.set_cursor_position(pos, window, cx);
+            });
         }
     }
 
@@ -1143,7 +1174,7 @@ impl Desk {
                 }
                 Act::File(name) => {
                     self.close_palette(window, cx);
-                    self.open_file(&name, cx);
+                    self.open_file(&name, window, cx);
                     return;
                 }
                 _ => {}
@@ -1222,7 +1253,7 @@ impl Desk {
                 self.save_settings();
             }
             Act::Tab(tab) => self.open_tab(tab, window, cx),
-            Act::File(name) => self.open_file(&name, cx),
+            Act::File(name) => self.open_file(&name, window, cx),
             Act::Go(key) => self.show(key, window, cx),
             Act::Open(folder) => self.open_project(&folder, window, cx),
             Act::NewIn(folder) => self.new_in(folder, window, cx),
@@ -1334,7 +1365,13 @@ impl Desk {
             .border_b_1()
             .border_color(color(ColorRole::BorderSubtle01))
             .when(focused, |b| {
-                b.border_2().border_color(color(ColorRole::Focus))
+                b.shadow(vec![BoxShadow {
+                    color: color(ColorRole::Focus),
+                    offset: point(px(0.), px(0.)),
+                    blur_radius: px(0.),
+                    spread_radius: px(2.),
+                    inset: true,
+                }])
             });
         if let Some(sub) = page {
             let desk_back = desk.clone();
@@ -1379,10 +1416,13 @@ impl Desk {
         }
         bar = bar
             .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .child(Input::new(&self.palette.input).appearance(false).p_0()),
+                div().flex_1().min_w(px(0.)).child(
+                    Input::new(&self.palette.input)
+                        .appearance(false)
+                        .p_0()
+                        .text_size(px(16.))
+                        .line_height(px(24.)),
+                ),
             )
             .child(CarbonKbd::new("Esc"));
 
@@ -1420,6 +1460,7 @@ impl Desk {
                 if let Some(path) = row.file_path {
                     let mut item = FileResultRow::new(("pal-row", ix), path, file_query.clone())
                         .active(is_sel)
+                        .bar_width(3.)
                         .on_select(move |window, cx| {
                             desk_click.update(cx, |d, cx| d.run_flat(ix, false, window, cx));
                         });
@@ -1436,6 +1477,7 @@ impl Desk {
                     let mut item = PaletteItem::new(("pal-row", ix), row.title)
                         .icon(carbon)
                         .active(is_sel)
+                        .bar_width(3.)
                         .chevron(matches!(row.act, Act::Sub(_)) || row.active)
                         .on_select(move |window, cx| {
                             desk_click.update(cx, |d, cx| d.run_flat(ix, false, window, cx));
@@ -1462,7 +1504,7 @@ impl Desk {
                                         .top_0()
                                         .bottom_0()
                                         .left_0()
-                                        .w(px(2.))
+                                        .w(px(3.))
                                         .bg(color(ColorRole::BorderInteractive)),
                                 )
                             })
@@ -1574,26 +1616,26 @@ fn match_toggles(desk: &Entity<Desk>, how: crate::git::Match) -> gpui::Div {
                   on: bool,
                   flip: fn(&mut crate::git::Match)| {
         let desk = desk.clone();
-        ui::button(
-            id,
-            label,
-            if on {
-                ui::Weight::Secondary
-            } else {
-                ui::Weight::Quiet
-            },
-        )
-        .h(px(24.))
-        .px(px(6.))
-        .tooltip(crate::tr(tip))
-        .on_click(move |_, _, cx| {
-            desk.update(cx, |d, cx| {
-                flip(&mut d.palette.how);
-                let words = d.palette.input.read(cx).value().to_string();
-                d.search_words(&words);
-                cx.notify();
-            });
-        })
+        div()
+            .id((id, 0usize))
+            .tooltip(ui::tip(crate::tr(tip)))
+            .child(
+                CarbonButton::new(id, label)
+                    .variant(if on {
+                        ButtonVariant::Secondary
+                    } else {
+                        ButtonVariant::Ghost
+                    })
+                    .size(ButtonSize::Sm)
+                    .on_click(move |_, _, cx| {
+                        desk.update(cx, |d, cx| {
+                            flip(&mut d.palette.how);
+                            let words = d.palette.input.read(cx).value().to_string();
+                            d.search_words(&words);
+                            cx.notify();
+                        });
+                    }),
+            )
     };
     div()
         .flex()
@@ -1641,6 +1683,19 @@ fn said_ago(t: SystemTime, now: SystemTime) -> String {
         }
         ago => ago.to_owned(),
     }
+}
+
+/// Parse a validated `split_file_query` suffix (`"42"`, `"42-60"`, `"12:5"`)
+/// into a 0-based LSP [`Position`].
+fn parse_jump_position(suffix: &str) -> Option<Position> {
+    let first = suffix.split('-').next().unwrap_or(suffix);
+    let mut parts = first.split(':');
+    let line = parts.next()?.parse::<u32>().ok()?.saturating_sub(1);
+    let col = parts
+        .next()
+        .and_then(|c| c.parse::<u32>().ok())
+        .map_or(0, |c| c.saturating_sub(1));
+    Some(Position::new(line, col))
 }
 
 /// Split an optional `:line[-end]` / `:line:col` suffix off a quick-open query.
@@ -1785,7 +1840,7 @@ fn row_view(faces: &Faces, row: &Row, _selected: bool) -> gpui::Div {
                 .child(
                     div()
                         .text_size(px(crate::style::BODY))
-                        .line_height(px(20.))
+                        .line_height(px(crate::style::prose_line()))
                         .font_weight(FontWeight::NORMAL)
                         .text_color(title_color)
                         .truncate()
@@ -1797,7 +1852,7 @@ fn row_view(faces: &Faces, row: &Row, _selected: bool) -> gpui::Div {
                             d.font_family(faces.mono.clone())
                         })
                         .text_size(px(crate::style::CAPTION))
-                        .line_height(px(16.))
+                        .line_height(px(crate::style::caption_line()))
                         .text_color(color(ColorRole::TextSecondary))
                         .truncate()
                         .child(sub)
@@ -1815,8 +1870,11 @@ fn row_view(faces: &Faces, row: &Row, _selected: bool) -> gpui::Div {
                 .child(end)
         }))
         .when(!row.keys.is_empty(), |d| {
-            let keys = crate::keys::written(&row.keys);
-            d.child(KbdGroup::new().child(CarbonKbd::new(keys)))
+            let mut group = KbdGroup::new();
+            for chord in crate::keys::written(&row.keys).split_whitespace() {
+                group = group.child(CarbonKbd::new(chord.to_owned()));
+            }
+            d.child(group)
         })
         .when(matches!(row.act, Act::Sub(_)) || row.active, |d| {
             d.child(
@@ -1931,5 +1989,8 @@ mod tests {
             ("themes.ts", Some("12:5"))
         );
         assert_eq!(split_file_query("themes.ts:abc"), ("themes.ts:abc", None));
+        assert_eq!(parse_jump_position("42"), Some(Position::new(41, 0)));
+        assert_eq!(parse_jump_position("42-60"), Some(Position::new(41, 0)));
+        assert_eq!(parse_jump_position("12:5"), Some(Position::new(11, 4)));
     }
 }

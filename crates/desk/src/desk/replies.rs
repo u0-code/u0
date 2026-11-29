@@ -349,7 +349,10 @@ impl Desk {
                 }
                 crate::markdown::fetched_at(url, picture.ok());
             }
-            Event::FileRead { path, body } => self.file_read(&path, body, window, cx),
+            Event::FileRead { path, body } => {
+                self.file_read(&path, body, window, cx);
+                self.apply_pending_jump(&path, window, cx);
+            }
             Event::Forge {
                 folder,
                 kind,

@@ -259,11 +259,10 @@ pub struct Desk {
         ),
         crate::store::Meta,
     >,
-    /// What u0 tells you at the foot of the window, the oldest first.
+    /// What u0 tells you at the top right of the window, queued until drawn.
     pub notices: Vec<notices::Notice>,
-    /// The sessions a notice says ask before they go on, shown till
-    /// they no longer do.
-    pub asking: std::collections::BTreeSet<u64>,
+    /// Active in-app Carbon toast stack (`Toast` / `ActionableToast`).
+    pub toasts: notices::Toasts,
     pub pages: crate::pages::Pages,
     pub adding: projects::Adding,
     /// No window of u0's is in front.
@@ -659,7 +658,7 @@ impl Desk {
             tabs: HashMap::new(),
             kept: HashMap::new(),
             notices: Vec::new(),
-            asking: std::collections::BTreeSet::new(),
+            toasts: notices::Toasts::default(),
             pages,
             adding: projects::Adding::default(),
             behind: false,
@@ -2303,6 +2302,15 @@ impl Render for Desk {
         self.sync_lines(cx);
         self.sync_diff(cx);
         self.sync_files(cx);
+        if self.viewer.shown.is_some()
+            && let Some((jump_path, _)) = self.palette.pending_jump.clone()
+            && self.viewer.path.as_ref() == Some(&jump_path)
+        {
+            let desk_jump = cx.entity();
+            window.defer(cx, move |window, cx| {
+                desk_jump.update(cx, |d, cx| d.apply_pending_jump(&jump_path, window, cx));
+            });
+        }
         self.read_projects();
         self.sync_side(window, cx);
         // ⌘ let go where the desk did not hear it (over a dialog): the
@@ -2324,7 +2332,8 @@ impl Render for Desk {
                 .font_family(faces.ui.clone())
                 .text_size(px(BODY))
                 .text_color(theme::text())
-                .child(self.welcome_view(&faces, lights, cx));
+                .child(self.welcome_view(&faces, lights, cx))
+                .children(self.notices_overlay(window, cx));
         }
         let width = f32::from(window.viewport_size().width);
         let thread_page = self.page == Page::Thread && self.session().is_some();
@@ -2543,6 +2552,7 @@ impl Render for Desk {
             .children(self.zoomed(&faces, window, cx))
             .children(self.reading_view(&faces, cx))
             .children(self.palette_overlay(window, cx))
+            .children(self.notices_overlay(window, cx))
     }
 }
 
