@@ -124,9 +124,16 @@ impl Desk {
             method: crate::tr("Method"),
             auto_merge: crate::tr("Enable auto-merge"),
         };
+        let (_, failed, _) = d.item.checks;
+        let hard_block = failed > 0
+            || d.conflicts
+            || crate::pages::forge::decision(&d.item.review) == Some(ReviewDecision::Changes);
         let blocked = Self::merge_blocked(d);
         let desk = cx.entity();
-        let controls = MergeControls::new("pr-merge")
+        let mut controls = MergeControls::new("pr-merge")
+            .stacked(true)
+            .frameless(true)
+            .error_accent(hard_block)
             .method(how)
             .texts(texts)
             .when_some(blocked.clone(), MergeControls::blocked)
@@ -142,32 +149,39 @@ impl Desk {
                         cx.notify();
                     });
                 }
-            })
-            .on_auto_merge({
-                let desk = desk.clone();
-                move |_, cx| desk.update(cx, |d, cx| merge(d, true, cx))
             });
+        if blocked.is_none() {
+            let desk_auto = desk.clone();
+            controls = controls.on_auto_merge(move |_, cx| {
+                desk_auto.update(cx, |d, cx| merge(d, true, cx));
+            });
+        }
         let how_word = crate::tr(match how {
             MergeMethod::Squash => "squash",
             MergeMethod::Merge => "merge commit",
             MergeMethod::Rebase => "rebase",
         });
+        let bar_role = if blocked.is_some() && hard_block {
+            ColorRole::SupportError
+        } else if blocked.is_some() {
+            ColorRole::SupportWarning
+        } else {
+            ColorRole::SupportSuccess
+        };
         div()
             .relative()
             .flex()
             .flex_col()
             .bg(theme::role(ColorRole::Layer01))
-            .when(blocked.is_some(), |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .left_0()
-                        .w(px(3.))
-                        .bg(theme::role(ColorRole::SupportError)),
-                )
-            })
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left_0()
+                    .w(px(3.))
+                    .bg(theme::role(bar_role)),
+            )
             .child(controls)
             .when(blocked.is_some(), |el| {
                 el.child(
@@ -235,40 +249,45 @@ impl Desk {
             });
         let failed_name = d.checks.iter().find(|c| c.failed()).map(|c| c.name.clone());
         let folder = self.forge.folder.clone().unwrap_or_default();
-        let (n, title) = (d.item.number, d.item.title.clone());
+        let (n, title, branch) = (d.item.number, d.item.title.clone(), d.item.branch.clone());
         let fix_label = match &failed_name {
             Some(name) => crate::tr_with("Fix %{check} in a thread", &[("check", name)]),
             None => crate::tr("Start a thread to fix checks"),
         };
+        let fix_note = if !d.item.viewer_authored && !d.item.author.is_empty() {
+            crate::tr_with(
+                "Works in a new worktree of %{branch} and proposes a stacked PR. Nothing is pushed to %{author}’s branch.",
+                &[("branch", &d.item.branch), ("author", &d.item.author)],
+            )
+        } else {
+            crate::tr(
+                "The thread works in a worktree of its branch; nothing is pushed to it unless you ask.",
+            )
+        };
+        let failed_for_click = failed_name;
         card(crate::tr("Checks"), Some(counts.join(" · ").into()))
             .child(list)
             .when(failed > 0, |el| {
                 el.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap(px(8.))
-                        .pt(px(4.))
-                        .child(
-                            Button::new("pr-fix-checks", fix_label)
-                                .variant(ButtonVariant::Tertiary)
-                                .size(ButtonSize::Sm)
-                                .icon(CarbonIcon::Chat)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.start_from_pr(
-                                        folder.clone(),
-                                        n,
-                                        title.clone(),
-                                        false,
-                                        window,
-                                        cx,
-                                    );
-                                })),
-                        ),
+                    div().flex().flex_wrap().gap(px(8.)).pt(px(4.)).child(
+                        Button::new("pr-fix-checks", fix_label)
+                            .variant(ButtonVariant::Tertiary)
+                            .size(ButtonSize::Sm)
+                            .icon(CarbonIcon::Chat)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.fix_pr_check(
+                                    folder.clone(),
+                                    n,
+                                    title.clone(),
+                                    &branch,
+                                    failed_for_click.as_deref(),
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    ),
                 )
-                .child(note(crate::tr(
-                    "The thread works in a worktree of its branch; nothing is pushed to it unless you ask.",
-                )))
+                .child(note(fix_note))
             })
             .children(self.forge.log.as_ref().map(|(run, log)| {
                 let (text, bad) = match log {
@@ -352,45 +371,63 @@ impl Desk {
                         .items_center()
                         .gap(px(6.))
                         .child(who.clone())
-                        .children(crate::pages::forge::decision(said).map(ReviewDecisionBadge::new))
+                        .children(
+                            crate::pages::forge::decision(said)
+                                .map(|r| ReviewDecisionBadge::new(r).neutral_text(true)),
+                        )
                 }))
                 .into_any_element()
         };
         let folder = self.forge.folder.clone();
+        let linear_team = folder.as_ref().and_then(|p| self.prefs(p).linear);
         card(crate::tr("About"), None)
             .child(row("Labels", labels))
             .child(row("Reviewers", reviewers))
             .children(d.linked_issue.as_ref().map(|(n, title)| {
                 let n = *n;
                 let folder = folder.clone();
+                let issue_key = match &linear_team {
+                    Some(team) if !team.is_empty() => format!("{team}-{n}"),
+                    _ => format!("#{n}"),
+                };
                 row(
                     "Linked issue",
                     div()
+                        .id("pr-linked-issue")
                         .flex()
                         .flex_wrap()
                         .gap(px(6.))
+                        .cursor_pointer()
+                        .group("pr-linked-issue-row")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if let Some(place) = folder.clone() {
+                                this.forge.folder = Some(place);
+                                this.forge.every = None;
+                                this.forge.kind = Kind::Issue;
+                                this.forge.state = "all";
+                                this.list_forge(cx);
+                                this.read_forge(n, cx);
+                                this.open_page(Page::Forge(Kind::Issue), window, cx);
+                            } else {
+                                this.show_item(Kind::Issue, n, window, cx);
+                            }
+                        }))
                         .child(
                             div()
-                                .id("pr-linked-issue")
-                                .cursor_pointer()
                                 .text_color(theme::role(ColorRole::LinkPrimary))
-                                .hover(|s| s.text_color(theme::role(ColorRole::LinkPrimaryHover)))
-                                .child(format!("#{n}"))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    if let Some(place) = folder.clone() {
-                                        this.forge.folder = Some(place);
-                                        this.forge.every = None;
-                                        this.forge.kind = Kind::Issue;
-                                        this.forge.state = "all";
-                                        this.list_forge(cx);
-                                        this.read_forge(n, cx);
-                                        this.open_page(Page::Forge(Kind::Issue), window, cx);
-                                    } else {
-                                        this.show_item(Kind::Issue, n, window, cx);
-                                    }
-                                })),
+                                .group_hover("pr-linked-issue-row", |s| {
+                                    s.text_color(theme::role(ColorRole::LinkPrimaryHover))
+                                })
+                                .child(issue_key),
                         )
-                        .child(title.clone())
+                        .child(
+                            div()
+                                .text_color(theme::role(ColorRole::TextPrimary))
+                                .group_hover("pr-linked-issue-row", |s| {
+                                    s.text_color(theme::role(ColorRole::LinkPrimaryHover))
+                                })
+                                .child(title.clone()),
+                        )
                         .into_any_element(),
                 )
             }))
@@ -469,6 +506,7 @@ impl Desk {
             .map(|s| GuideStop::new(s.title.clone(), s.files.max(1), s.note.clone()));
         card.child(
             GuideRail::new("pr-rail")
+                .card_style(true)
                 .stops(rail.collect::<Vec<_>>())
                 .current(self.forge.pr.stop.min(stops.len() - 1))
                 .files_label(crate::tr("files"))

@@ -5,14 +5,20 @@
 use std::time::SystemTime;
 
 use gpui::base::SelectableText;
-use gpui::component::{input::Input, scroll::ScrollableElement as _};
+use gpui::component::scroll::ScrollableElement as _;
 use gpui::{Context, Div, IntoElement, SharedString, Window, div, prelude::*, px};
-use u0ui::components::tabs::{Tabs, TabsTrigger, TabsVariant};
-use u0ui::prelude::*;
-use u0ui::t3::{
-    Spin,
-    base::fmt_elapsed,
-    workspace::{RunState, WorkflowStateWord},
+use u0ui::{
+    components::{
+        FieldSize, Input,
+        tabs::{Tabs, TabsTrigger, TabsVariant},
+    },
+    prelude::*,
+    t3::{
+        Spin,
+        base::fmt_elapsed,
+        workspace::{RunState, WorkflowStateWord},
+    },
+    theme::LayerLevel,
 };
 
 use crate::{
@@ -29,8 +35,8 @@ fn map_run_state(state: &State) -> RunState {
         State::Going => RunState::Running,
         State::Asking => RunState::Waiting,
         State::Done => RunState::Succeeded,
-        State::Paused(_) | State::Stopped(_) => RunState::Failed,
-        State::Cancelled | State::Skipped => RunState::Cancelled,
+        State::Paused(_) => RunState::Failed,
+        State::Stopped(_) | State::Cancelled | State::Skipped => RunState::Cancelled,
     }
 }
 
@@ -39,7 +45,8 @@ fn run_state_label(state: &State) -> SharedString {
         State::Going => crate::tr("Going"),
         State::Asking => crate::tr("Waits on you"),
         State::Done => crate::tr("Done"),
-        State::Paused(_) | State::Stopped(_) => crate::tr("Paused"),
+        State::Paused(_) => crate::tr("Paused"),
+        State::Stopped(_) => crate::tr("Stopped"),
         State::Cancelled => crate::tr("Cancelled"),
         State::Skipped => crate::tr("Skipped"),
     }
@@ -432,16 +439,11 @@ impl Desk {
 
         if let Some(inp) = &self.flows.input {
             metarow = metarow.child(
-                div()
-                    .w(px(200.))
-                    .h(px(32.))
-                    .px(px(10.))
-                    .flex()
-                    .items_center()
-                    .bg(theme::role(ColorRole::Field01))
-                    .border_b_1()
-                    .border_color(theme::role(ColorRole::BorderStrong01))
-                    .child(Input::new(inp).appearance(false)),
+                div().w(px(200.)).child(
+                    Input::new("wf-run-input", inp)
+                        .size(FieldSize::Sm)
+                        .layer(LayerLevel::One),
+                ),
             );
         }
 
@@ -662,7 +664,8 @@ impl Desk {
         now_secs: u64,
         cx: &mut Context<Self>,
     ) -> Div {
-        // Determine which step index failed (either recorded with non-zero exit_code at the end of `done`, or paused at `done.len()`).
+        let total_steps = flow.steps.len().max(run.done.len());
+        // Determine which step index failed or stopped.
         let last_done_failed = matches!(run.state, State::Paused(_))
             && run
                 .done
@@ -673,10 +676,15 @@ impl Desk {
             State::Paused(_) => Some(run.done.len()),
             _ => None,
         };
+        let stopped_idx = match &run.state {
+            State::Stopped(_) if total_steps > 0 => {
+                Some(run.done.len().min(total_steps.saturating_sub(1)))
+            }
+            _ => None,
+        };
 
-        let sub_line = started_line(run, failed_idx, now);
+        let sub_line = started_line(run, failed_idx.or(stopped_idx), now);
 
-        let total_steps = flow.steps.len().max(run.done.len());
         let show_full_log = self.flows.full_log == Some(run.id);
         let mut items: Vec<gpui::AnyElement> = Vec::new();
 
@@ -724,7 +732,8 @@ impl Desk {
             };
 
             let is_failed = failed_idx == Some(idx);
-            let is_succeeded = !is_failed && done.is_some();
+            let is_stopped = stopped_idx == Some(idx);
+            let is_succeeded = !is_failed && !is_stopped && done.is_some();
             let is_asking = matches!(run.state, State::Asking) && idx == run.done.len();
             let is_running = matches!(run.state, State::Going) && idx == run.done.len();
 
@@ -741,6 +750,11 @@ impl Desk {
                     .size_length(px(16.))
                     .color(theme::role(ColorRole::SupportError))
                     .into_any_element()
+            } else if is_stopped {
+                Icon::carbon(CarbonIcon::StopFilled)
+                    .size_length(px(16.))
+                    .color(theme::role(ColorRole::IconSecondary))
+                    .into_any_element()
             } else if is_asking {
                 Icon::carbon(CarbonIcon::Help)
                     .size_length(px(16.))
@@ -753,7 +767,7 @@ impl Desk {
                     .into_any_element()
             };
 
-            let pending = !is_succeeded && !is_failed && !is_asking && !is_running;
+            let pending = !is_succeeded && !is_failed && !is_stopped && !is_asking && !is_running;
             let mut right_meta = div()
                 .flex()
                 .items_baseline()
@@ -782,6 +796,8 @@ impl Desk {
                     "waiting %{elapsed}",
                     &[("elapsed", &elapsed)],
                 ));
+            } else if is_stopped {
+                right_meta = right_meta.child(crate::tr("Stopped"));
             } else if pending {
                 right_meta = right_meta.child(crate::tr("not reached"));
             }
@@ -896,6 +912,34 @@ impl Desk {
                         .type_style(TypeStyle::Code01)
                         .text_color(theme::role(ColorRole::TextPrimary))
                         .child(command.clone()),
+                );
+            }
+
+            if is_stopped
+                && let State::Stopped(why) = &run.state
+                && !why.trim().is_empty()
+            {
+                body = body.child(
+                    div()
+                        .relative()
+                        .py(px(8.))
+                        .px(px(12.))
+                        .bg(theme::role(ColorRole::Layer01))
+                        .type_style(TypeStyle::BodyCompact01)
+                        .text_color(theme::role(ColorRole::TextSecondary))
+                        .child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .left_0()
+                                .w(px(2.))
+                                .bg(theme::role(ColorRole::BorderStrong01)),
+                        )
+                        .child(SelectableText::new(
+                            SharedString::from(format!("wf-stop-why-{}-{idx}", run.id)),
+                            why.clone(),
+                        )),
                 );
             }
 
@@ -1241,11 +1285,31 @@ fn started_line(run: &Run, failed: Option<usize>, now: SystemTime) -> SharedStri
             "Started %{when} · %{trigger} · stopped at step %{step} after %{elapsed}",
             &[said[0], said[1], said[2], ("step", &(idx + 1))],
         ),
+        (State::Paused(_), None) => crate::tr_with(
+            "Paused · started %{when} · %{trigger} · after %{elapsed}",
+            &said,
+        ),
+        (State::Stopped(_), Some(idx)) => crate::tr_with(
+            "Stopped · started %{when} · %{trigger} · step %{step} after %{elapsed}",
+            &[said[0], said[1], said[2], ("step", &(idx + 1))],
+        ),
+        (State::Stopped(_), None) => crate::tr_with(
+            "Stopped · started %{when} · %{trigger} · after %{elapsed}",
+            &said,
+        ),
+        (State::Cancelled, _) => crate::tr_with(
+            "Cancelled · started %{when} · %{trigger} · after %{elapsed}",
+            &said,
+        ),
+        (State::Skipped, _) => crate::tr_with(
+            "Skipped · started %{when} · %{trigger}",
+            &[said[0], said[1]],
+        ),
         (State::Done, _) => crate::tr_with(
             "Started %{when} · %{trigger} · completed in %{elapsed}",
             &said,
         ),
-        _ => crate::tr_with(
+        (State::Going | State::Asking, _) => crate::tr_with(
             "Started %{when} · %{trigger} · running for %{elapsed}",
             &said,
         ),
@@ -1304,5 +1368,38 @@ mod tests {
     fn a_workflow_of_one_step_says_step_not_steps() {
         assert_eq!(steps_line(1, "by hand").as_ref(), "1 step · by hand");
         assert_eq!(steps_line(3, "webhook").as_ref(), "3 steps · webhook");
+    }
+
+    #[test]
+    fn stopped_cancelled_and_skipped_runs_use_neutral_state_and_non_running_lines() {
+        let now = SystemTime::now();
+        let make = |state: State| Run {
+            id: 2,
+            workflow: "deploy".into(),
+            input: String::new(),
+            trigger: "By hand".into(),
+            began: store::secs(now) - 180,
+            ended: Some(store::secs(now) - 120),
+            state,
+            done: Vec::new(),
+            turn: None,
+            worktree: None,
+        };
+        let stopped = make(State::Stopped("Hold chosen".into()));
+        assert_eq!(map_run_state(&stopped.state), RunState::Cancelled);
+        assert_eq!(run_state_label(&stopped.state).as_ref(), "Stopped");
+        let stopped_line = started_line(&stopped, Some(1), now);
+        assert!(stopped_line.starts_with("Stopped ·"), "{stopped_line}");
+        assert!(!stopped_line.contains("running for"), "{stopped_line}");
+
+        let cancelled = make(State::Cancelled);
+        let cancel_line = started_line(&cancelled, None, now);
+        assert!(cancel_line.starts_with("Cancelled ·"), "{cancel_line}");
+        assert!(!cancel_line.contains("running for"), "{cancel_line}");
+
+        let skipped = make(State::Skipped);
+        let skip_line = started_line(&skipped, None, now);
+        assert!(skip_line.starts_with("Skipped ·"), "{skip_line}");
+        assert!(!skip_line.contains("running for"), "{skip_line}");
     }
 }

@@ -3,15 +3,15 @@
 //! by your part in them, issues by project); an issue read beside the
 //! list.
 
-use gpui::component::{
-    Sizable as _,
-    input::{Input, Textarea},
-    menu::ContextMenuExt as _,
-    scroll::ScrollableElement as _,
-};
+use gpui::component::{menu::ContextMenuExt as _, scroll::ScrollableElement as _};
 use gpui::{AnyElement, Context, Div, Hsla, SharedString, div, prelude::*, px};
 use u0ui::{
-    components::menu::MenuItem,
+    components::{
+        AlertDialog, FieldSize, Input, Textarea,
+        empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
+        menu::MenuItem,
+        typography::Inline,
+    },
     prelude::*,
     t3::{
         review::{
@@ -20,18 +20,16 @@ use u0ui::{
         },
         shell::{ListFilter, ListToolbar},
     },
+    theme::LayerLevel,
 };
 
 mod issue;
 mod menus;
 
 use crate::{
-    desk::{
-        Desk, Place,
-        forge::{Sort, Tab},
-    },
+    desk::{Desk, Place, forge::Sort},
     fonts::Faces,
-    github::{Item, Kind},
+    github::{Act, Item, Kind},
     theme,
     ui::{self, Weight},
     when,
@@ -151,6 +149,25 @@ fn valued(filter: ListFilter, value: Option<SharedString>) -> ListFilter {
     }
 }
 
+/// Split `text` into `Inline::Text` and `Inline::Code` runs around `gh` CLI commands.
+fn gh_install_inlines(text: &str) -> Vec<Inline> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    for cmd in ["brew install gh", "gh auth login"] {
+        if let Some((before, after)) = rest.split_once(cmd) {
+            if !before.is_empty() {
+                out.push(Inline::Text(SharedString::from(before.to_owned())));
+            }
+            out.push(Inline::Code(SharedString::from(cmd)));
+            rest = after;
+        }
+    }
+    if !rest.is_empty() {
+        out.push(Inline::Text(SharedString::from(rest.to_owned())));
+    }
+    out
+}
+
 /// The sections' names, in order.
 const PR_SECTIONS: [&str; 4] = [
     "Needs your review",
@@ -169,8 +186,11 @@ impl Desk {
             return self.pr_topbar(left, right, cx);
         }
         let mut names: Vec<String> = match &f.every {
-            Some(every) => every.iter().map(|(p, _)| self.forge_name(p)).collect(),
-            None => f.folder.iter().map(|p| self.forge_name(p)).collect(),
+            Some(every) => every
+                .iter()
+                .map(|(p, _)| self.forge_repo_label(p))
+                .collect(),
+            None => f.folder.iter().map(|p| self.forge_repo_label(p)).collect(),
         };
         if let Some(when) = f.listed_at {
             let ago = when::ago(when, std::time::SystemTime::now());
@@ -227,10 +247,40 @@ impl Desk {
                     self.issue_aside(faces, cx)
                 })
         });
+        let close_open = f.confirm_close_issue.is_some();
+        let (close_key, close_desc) = f
+            .confirm_close_issue
+            .as_ref()
+            .map_or_else(Default::default, |(_, _, k, t)| (k.clone(), t.clone()));
+        let (d_close_open, d_close_act) = (cx.entity(), cx.entity());
+        let close_alert = AlertDialog::new("issue-close-alert")
+            .open(close_open)
+            .on_open_change(move |open, _, cx| {
+                if !open {
+                    d_close_open.update(cx, |this, cx| {
+                        this.forge.confirm_close_issue = None;
+                        cx.notify();
+                    });
+                }
+            })
+            .title(crate::tr_with("Close %{key}?", &[("key", &close_key)]))
+            .description(close_desc)
+            .cancel_text(crate::tr("Cancel"))
+            .action_text(crate::tr("Close issue"))
+            .on_action(move |_, cx| {
+                d_close_act.update(cx, |this, cx| {
+                    if let Some((place, n, _, _)) = this.forge.confirm_close_issue.take() {
+                        this.forge.folder = Some(place);
+                        this.act_on(n, Act::Close, cx);
+                    }
+                    cx.notify();
+                });
+            });
         div()
             .flex()
             .flex_1()
             .min_h(px(0.))
+            .child(close_alert)
             .child(list)
             .children(side)
     }
@@ -306,26 +356,65 @@ impl Desk {
                 d.forge.state = states[n];
                 d.list_forge(cx);
             }))]);
-        // Your part in them: a pull request opened by you, an issue
-        // assigned to you.
-        let (part_name, mine, part) = match f.kind {
-            Kind::Pr => ("Author", "You", 1),
-            Kind::Issue => ("Assignee", "Me", 2),
+        // Your part in them: a pull request opened by you or a loaded author,
+        // or an issue assigned to you.
+        let yours = match f.kind {
+            Kind::Pr => {
+                let mut authors: Vec<String> = f
+                    .rows
+                    .items()
+                    .iter()
+                    .map(|i| i.author.clone())
+                    .filter(|a| !a.is_empty())
+                    .chain(f.author.clone())
+                    .collect();
+                authors.sort();
+                authors.dedup();
+                let selected_ix = if let Some(sel) = &f.author {
+                    authors.iter().position(|a| a == sel).map_or(0, |n| n + 2)
+                } else {
+                    usize::from(f.part == 1)
+                };
+                let value = if let Some(sel) = &f.author {
+                    Some(SharedString::from(sel.clone()))
+                } else if f.part == 1 {
+                    Some(crate::tr("You"))
+                } else {
+                    None
+                };
+                let opts: Vec<SharedString> = [crate::tr("Anyone"), crate::tr("You")]
+                    .into_iter()
+                    .chain(authors.iter().cloned().map(SharedString::from))
+                    .collect();
+                let d_auth = desk.clone();
+                valued(ListFilter::new(crate::tr("Author")), value).menu([radio(
+                    "Author",
+                    opts,
+                    selected_ix,
+                )
+                .on_select_item(move |n, _, cx| {
+                    let chosen_auth = n.checked_sub(2).and_then(|ix| authors.get(ix).cloned());
+                    d_auth.update(cx, |d, cx| {
+                        d.forge.part = usize::from(n == 1);
+                        d.forge.author = chosen_auth;
+                        d.list_forge(cx);
+                    });
+                })])
+            }
+            Kind::Issue => valued(
+                ListFilter::new(crate::tr("Assignee")),
+                (f.part == 2).then(|| crate::tr("Me")),
+            )
+            .menu([radio(
+                "Assignee",
+                vec![crate::tr("Anyone"), crate::tr("Me")],
+                usize::from(f.part == 2),
+            )
+            .on_select_item(pick(|d, n, _, cx| {
+                d.forge.part = if n == 0 { 0 } else { 2 };
+                d.list_forge(cx);
+            }))]),
         };
-        let yours = valued(
-            ListFilter::new(crate::tr(part_name)),
-            (f.part == part).then(|| crate::tr(mine)),
-        )
-        .menu([radio(
-            part_name,
-            vec![crate::tr("Anyone"), crate::tr(mine)],
-            usize::from(f.part == part),
-        )
-        .on_select_item(pick(|d, n, _, cx| {
-            let part = if d.forge.kind == Kind::Pr { 1 } else { 2 };
-            d.forge.part = if n == 0 { 0 } else { part };
-            d.list_forge(cx);
-        }))]);
         let toolbar = ListToolbar::new("forge-bar")
             .nowrap_filters(true)
             .search_state(f.search.clone())
@@ -344,7 +433,13 @@ impl Desk {
         };
         self.forge_views_of(toolbar, cx)
             .when(f.kind == Kind::Issue && f.binding, |t| {
-                t.action(div().w(px(200.)).child(Input::new(&f.team).small()))
+                t.action(
+                    div().w(px(200.)).child(
+                        Input::new("forge-linear-team", &f.team)
+                            .size(FieldSize::Sm)
+                            .layer(LayerLevel::One),
+                    ),
+                )
             })
     }
 
@@ -517,7 +612,15 @@ impl Desk {
                     crate::tr_with("Couldn't list them: %{e}", &[("e", &e)]),
                 )
                 .into_any_element(),
-                Ok(()) => ui::fine(faces, crate::tr("None here.")).into_any_element(),
+                Ok(()) => Empty::new()
+                    .child(
+                        EmptyHeader::new()
+                            .child(EmptyTitle::new(crate::tr("None here.")))
+                            .child(EmptyDescription::new(crate::tr(
+                                "Nothing matched these filters.",
+                            ))),
+                    )
+                    .into_any_element(),
             })
             .into_any_element()
     }
@@ -603,28 +706,30 @@ impl Desk {
         let desk = cx.entity();
         let n = item.number;
         let at = place.clone();
+        let url = item.url.clone();
+        let repo_label =
+            Self::repo_slug_of_url(&item.url).unwrap_or_else(|| self.forge_repo_label(&place));
         let mut r = PullRequestRow::new(
             SharedString::from(format!("pr-{row}")),
             u32::try_from(n).unwrap_or(u32::MAX),
             item.title.clone(),
         )
         .state(pr_state(item))
-        .repo(self.forge_name(&place))
+        .repo(repo_label)
         .author(item.author.clone())
         .branches(item.branch.clone(), item.base.clone())
         .labels(labels_of(item))
         .comments(item.comments)
         .time(when_of(&item.updated))
         .unread(item.viewer_requested && item.state == "open" && !item.draft)
+        .aligned_side(true)
         .divided(false)
         .show_avatar(false)
         .on_click({
             let desk = desk.clone();
             move |_, cx| {
                 desk.update(cx, |d, cx| {
-                    d.forge.folder = Some(at.clone());
-                    d.forge.tab = Tab::Summary;
-                    d.read_forge(n, cx);
+                    d.open_pr_item(at.clone(), n, &url, cx);
                 });
             }
         });
@@ -801,7 +906,9 @@ impl Desk {
                                         .variant(ButtonVariant::Secondary)
                                         .size(ButtonSize::Sm)
                                         .icon(CarbonIcon::Renew)
-                                        .on_click(cx.listener(|this, _, _, cx| this.list_forge(cx))),
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| this.list_forge(cx)),
+                                        ),
                                 )
                                 .child(
                                     Button::new("forge-no-host-all", crate::tr("All projects"))
@@ -881,16 +988,19 @@ impl Desk {
                     && (!self.on_path.contains(&"gh")
                         || (why.contains("gh") && why.contains("No such file"))) =>
             {
+                let gh_hint = crate::tr(
+                    "brew install gh, then gh auth login, or add a token in Source control › Hosts.",
+                );
                 Some(
                     wrap(false)
                         .child(
-                            ui::alert("forge-no-gh", AlertVariant::Warning)
+                            Alert::new("forge-no-gh")
+                                .full_width(true)
+                                .variant(AlertVariant::Warning)
                                 .title(crate::tr(
                                     "GitHub is reached with gh, and gh is not on this Mac",
                                 ))
-                                .words(crate::tr(
-                                    "brew install gh, then gh auth login, or add a token in Source control › Hosts.",
-                                )),
+                                .description_inlines(gh_install_inlines(&gh_hint)),
                         )
                         .child(
                             div()
@@ -925,6 +1035,7 @@ impl Desk {
             }
             Ok(()) => {
                 let filtered = f.part != 0
+                    || f.author.is_some()
                     || f.state != "open"
                     || f.label.is_some()
                     || !f.search.read(cx).value().trim().is_empty();
@@ -944,6 +1055,7 @@ impl Desk {
                             .size(ButtonSize::Sm)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.forge.part = 0;
+                                this.forge.author = None;
                                 this.forge.state = "open";
                                 this.forge.label = None;
                                 this.forge
@@ -972,9 +1084,10 @@ impl Desk {
                                     .child(EmptyTitle::new(crate::tr("None here.")))
                                     .child(EmptyDescription::new(desc)),
                             )
-                            .when(filtered || (f.kind == Kind::Issue && f.every.is_none()), |e| {
-                                e.child(actions)
-                            }),
+                            .when(
+                                filtered || (f.kind == Kind::Issue && f.every.is_none()),
+                                |e| e.child(actions),
+                            ),
                     ),
                 )
             }
@@ -1012,12 +1125,12 @@ impl Desk {
                             .child(ui::fine(faces, crate::tr("Begin from")))
                             .children(self.forge.templates.iter().enumerate().map(
                                 |(n, (name, _))| {
-                                    ui::button(
+                                    Button::new(
                                         SharedString::from(format!("template-{n}")),
                                         name.clone(),
-                                        Weight::Secondary,
                                     )
-                                    .h(px(24.))
+                                    .variant(Weight::Secondary.variant())
+                                    .size(ButtonSize::Sm)
                                     .on_click(cx.listener(
                                         move |this, _, window, cx| this.use_template(n, window, cx),
                                     ))
@@ -1026,24 +1139,31 @@ impl Desk {
                     )
                 },
             )
-            .child(Input::new(&self.forge.title))
-            .child(Textarea::new(&self.forge.body))
+            .child(
+                Input::new("forge-form-title", &self.forge.title)
+                    .size(FieldSize::Md)
+                    .layer(LayerLevel::Two),
+            )
+            .child(Textarea::new("forge-form-body", &self.forge.body).layer(LayerLevel::Two))
             .child(
                 div()
                     .flex()
                     .gap(px(6.))
                     .child(
-                        ui::button("form-done", done, Weight::Primary)
+                        Button::new("form-done", done)
+                            .variant(Weight::Primary.variant())
+                            .size(ButtonSize::Sm)
                             .on_click(cx.listener(|this, _, _, cx| this.save_forge(cx))),
                     )
                     .child(
-                        ui::button("form-cancel", crate::tr("Cancel"), Weight::Quiet).on_click(
-                            cx.listener(|this, _, _, cx| {
+                        Button::new("form-cancel", crate::tr("Cancel"))
+                            .variant(Weight::Quiet.variant())
+                            .size(ButtonSize::Sm)
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.forge.editing = false;
                                 this.forge.creating = false;
                                 cx.notify();
-                            }),
-                        ),
+                            })),
                     ),
             )
     }

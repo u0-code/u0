@@ -1,75 +1,45 @@
 //! What can be done with a pull request or an issue, under its "⋯" and on
 //! its row.
 
+use std::rc::Rc;
+
 use gpui::component::menu::PopupMenu;
-use gpui::{Context, Entity, prelude::*, px};
+use gpui::{Context, Entity, SharedString, px};
+use u0ui::{
+    components::{DropdownMenu, DropdownMenuKind, DropdownMenuSize, MenuItem},
+    icons::CarbonIcon,
+};
 
 use crate::{
-    desk::{Desk, Popup},
+    desk::{Desk, Place, Popup},
     github::{Act, Item, Kind},
-    ui,
 };
 
 /// What a line of a menu does.
-type Act3 = Box<dyn Fn(&mut Desk, &mut gpui::Window, &mut Context<Desk>)>;
+type Act3 = Rc<dyn Fn(&mut Desk, &mut gpui::Window, &mut Context<Desk>)>;
 
 impl Desk {
-    /// What can be done with the one read, under its "⋯".
-    pub(in crate::pages) fn forge_actions(
-        &self,
-        item: &Item,
-        cx: &mut Context<Self>,
-    ) -> gpui::component::popover::Popover {
-        let trigger = ui::icon_button(
-            "forge-actions",
-            "dots",
-            crate::tr("What can be done with it"),
-        )
-        .size(px(26.));
-        let (item, folder) = (item.clone(), self.forge.folder.clone().unwrap_or_default());
-        self.menu(
-            Popup::ForgeActions,
-            trigger,
-            move |d, menu, desk, _| d.forge_menu(&item, folder.clone(), menu, desk),
-            cx,
-        )
-        .anchor(gpui::Anchor::TopRight)
-    }
-
-    /// What can be done with `item`, of the project `folder`: under the
-    /// "⋯" of the one read, and on a row's menu.
-    pub(super) fn forge_menu(
-        &self,
-        item: &Item,
-        folder: crate::desk::Place,
-        menu: PopupMenu,
-        desk: &Entity<Self>,
-    ) -> PopupMenu {
+    /// Build the list of `(label, handler)` entries for `item` in `folder`.
+    fn forge_action_entries(&self, item: &Item, folder: Place) -> Vec<(SharedString, Act3)> {
         let (open, pr) = (item.state == "open", self.forge.kind == Kind::Pr);
         let n = item.number;
-        let mut rows = Vec::new();
+        let item_key = item.key.clone().unwrap_or_else(|| format!("#{n}"));
+        let item_title = item.title.clone();
+        let mut entries: Vec<(SharedString, Act3)> = Vec::new();
         let mut entry = |label: &str, act: Act3| {
-            rows.push(Self::menu_item(
-                desk,
-                crate::tr(label),
-                move |this, window, cx| {
-                    act(this, window, cx);
-                },
-            ));
+            entries.push((crate::tr(label), act));
         };
-        // What is asked of the forge is asked in the row's project, which
-        // in the list of every project is not always the one read.
         let at = folder.clone();
         let act = |a: Act| -> Act3 {
             let at = at.clone();
-            Box::new(move |d, _, cx| {
+            Rc::new(move |d, _, cx| {
                 d.forge.folder = Some(at.clone());
                 d.act_on(n, a.clone(), cx);
             })
         };
         let merge = |how: &'static str, auto: bool| -> Act3 {
             let at = at.clone();
-            Box::new(move |d, _, cx| {
+            Rc::new(move |d, _, cx| {
                 d.forge.folder = Some(at.clone());
                 d.act_on(
                     n,
@@ -104,49 +74,61 @@ impl Desk {
             );
         }
         if open {
-            entry("Close", act(Act::Close));
+            if pr {
+                entry("Close", act(Act::Close));
+            } else {
+                let (at_close, k_close, t_close) =
+                    (folder.clone(), item_key.clone(), item_title.clone());
+                entry(
+                    "Close",
+                    Rc::new(move |d, _, cx| {
+                        d.forge.confirm_close_issue =
+                            Some((at_close.clone(), n, k_close.clone(), t_close.clone()));
+                        cx.notify();
+                    }),
+                );
+            }
         } else if item.state == "closed" {
             entry("Reopen", act(Act::Reopen));
         }
         if self.forge.chosen == Some(n) && self.forge.folder.as_ref() == Some(&folder) {
             entry(
                 "Edit title and description",
-                Box::new(|d, window, cx| d.edit_forge(false, window, cx)),
+                Rc::new(|d, window, cx| d.edit_forge(false, window, cx)),
             );
         }
         let url = item.url.clone();
         entry(
             "Open on its host",
-            Box::new({
+            Rc::new({
                 let url = url.clone();
                 move |d, _, cx| d.browse(&url, cx)
             }),
         );
         entry(
             "Copy its link",
-            Box::new(move |_, _, cx| {
+            Rc::new(move |_, _, cx| {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(url.clone()));
             }),
         );
-        let title = item.title.clone();
         if pr {
-            let (f2, t2) = (folder.clone(), title.clone());
+            let (f2, t2) = (folder.clone(), item_title.clone());
             entry(
                 "A thread on it, in a worktree",
-                Box::new(move |d, window, cx| {
+                Rc::new(move |d, window, cx| {
                     d.start_from_pr(f2.clone(), n, t2.clone(), false, window, cx);
                 }),
             );
-            let (f3, t3) = (folder.clone(), title.clone());
+            let (f3, t3) = (folder.clone(), item_title);
             entry(
                 "A thread on it, checked out here",
-                Box::new(move |d, window, cx| {
+                Rc::new(move |d, window, cx| {
                     d.start_from_pr(f3.clone(), n, t3.clone(), true, window, cx);
                 }),
             );
             entry(
                 "Copy the checkout command",
-                Box::new(move |_, _, cx| {
+                Rc::new(move |_, _, cx| {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(format!(
                         "gh pr checkout {n}"
                     )));
@@ -154,8 +136,8 @@ impl Desk {
             );
             entry(
                 "Load new commits",
-                Box::new({
-                    let at = folder.clone();
+                Rc::new({
+                    let at = folder;
                     move |d, _, cx| {
                         d.forge.folder = Some(at.clone());
                         d.read_forge(n, cx);
@@ -163,20 +145,77 @@ impl Desk {
                 }),
             );
         } else {
-            let (f2, t2) = (folder.clone(), title.clone());
+            let (f2, t2) = (folder.clone(), item_title.clone());
             entry(
                 "A thread about it",
-                Box::new(move |d, window, cx| {
+                Rc::new(move |d, window, cx| {
                     d.start_from_issue(f2.clone(), n, &t2, false, window, cx);
                 }),
             );
             entry(
                 "Triage it",
-                Box::new(move |d, window, cx| {
-                    d.start_from_issue(folder.clone(), n, &title, true, window, cx);
+                Rc::new(move |d, window, cx| {
+                    d.start_from_issue(folder.clone(), n, &item_title, true, window, cx);
                 }),
             );
         }
-        rows.into_iter().fold(menu.min_w(px(240.)), PopupMenu::item)
+        entries
+    }
+
+    /// Overflow "⋯" `DropdownMenu` for the currently inspected item.
+    pub(in crate::pages) fn forge_actions(
+        &self,
+        item: &Item,
+        cx: &mut Context<Self>,
+    ) -> DropdownMenu {
+        let folder = self.forge.folder.clone().unwrap_or_default();
+        let desk = cx.entity();
+        let d_open = desk.clone();
+        let items: Vec<MenuItem> = self
+            .forge_action_entries(item, folder)
+            .into_iter()
+            .map(|(label, act)| {
+                let d_act = desk.clone();
+                MenuItem::item(label).on_select(move |window, cx| {
+                    let act = act.clone();
+                    d_act.update(cx, |this, cx| act(this, window, cx));
+                })
+            })
+            .collect();
+        DropdownMenu::new("forge-actions")
+            .kind(DropdownMenuKind::Ghost)
+            .size(DropdownMenuSize::Sm)
+            .overflow_label(crate::tr("What can be done with it"))
+            .overflow_icon(CarbonIcon::OverflowMenuHorizontal)
+            .open(self.popup == Popup::ForgeActions)
+            .on_open_change(move |open, _, cx| {
+                d_open.update(cx, |this, cx| {
+                    if open {
+                        this.popup = Popup::ForgeActions;
+                    } else if this.popup == Popup::ForgeActions {
+                        this.popup = Popup::Closed;
+                    }
+                    cx.notify();
+                });
+            })
+            .items(items)
+    }
+
+    /// Context-menu items on a pull request or issue row.
+    pub(super) fn forge_menu(
+        &self,
+        item: &Item,
+        folder: Place,
+        menu: PopupMenu,
+        desk: &Entity<Self>,
+    ) -> PopupMenu {
+        self.forge_action_entries(item, folder)
+            .into_iter()
+            .map(|(label, act)| {
+                Self::menu_item(desk, label, move |this, window, cx| {
+                    act(this, window, cx);
+                })
+            })
+            .fold(menu.min_w(px(240.)), PopupMenu::item)
     }
 }

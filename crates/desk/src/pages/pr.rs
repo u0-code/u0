@@ -10,6 +10,7 @@ use u0ui::{
     components::{
         empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
         spinner::{Spinner, SpinnerSize},
+        tabs::{Tabs, TabsTrigger, TabsVariant},
         textarea::Textarea,
     },
     prelude::*,
@@ -47,7 +48,7 @@ impl Desk {
     /// which one it is; it on its host.
     pub(crate) fn pr_topbar(&self, left: Div, right: Div, cx: &mut Context<Self>) -> (Div, Div) {
         let f = &self.forge;
-        let repo = (f.folder.as_ref()).map(|p| self.forge_name(p));
+        let repo = (f.folder.as_ref()).map(|p| self.forge_repo_label(p));
         let which = format!(
             "{} #{}",
             repo.unwrap_or_default(),
@@ -188,13 +189,15 @@ impl Desk {
         let item = &d.item;
         let (n, title) = (item.number, item.title.clone());
         let folder = self.forge.folder.clone().unwrap_or_default();
+        let repo_label =
+            Self::repo_slug_of_url(&item.url).unwrap_or_else(|| self.forge_repo_label(&folder));
         PullRequestDetailHeader::new(
             "pr-head",
             u32::try_from(n).unwrap_or(u32::MAX),
             item.title.clone(),
         )
         .state(super::forge::pr_state(item))
-        .repo(self.forge_name(&folder))
+        .repo(repo_label)
         .author(item.author.clone())
         .branches(item.branch.clone(), item.base.clone())
         .tabs(Vec::<SharedString>::new())
@@ -220,7 +223,6 @@ impl Desk {
                     this.start_from_pr(folder.clone(), n, title.clone(), false, window, cx);
                 })),
         )
-        .primary(self.forge_actions(item, cx))
     }
 
     /// Its tabs: the summary, its code with how many of its files you
@@ -228,66 +230,47 @@ impl Desk {
     fn pr_tabs(&self, d: &Detail, cx: &mut Context<Self>) -> Div {
         let f = &self.forge;
         let seen = (f.pr.files.iter()).filter(|file| self.viewed(file)).count();
-        let code = (!f.pr.files.is_empty()).then(|| {
-            crate::tr_with(
+        let code_lbl = if f.pr.files.is_empty() {
+            crate::tr("Code")
+        } else {
+            let sub = crate::tr_with(
                 "%{seen} of %{total} files viewed",
                 &[("seen", &seen), ("total", &f.pr.files.len())],
-            )
-        });
+            );
+            SharedString::from(format!("{} · {sub}", crate::tr("Code")))
+        };
         let stops = self.pr_stops(d).len();
-        let guide = (stops > 0).then(|| crate::tr_with("%{n} stops", &[("n", &stops)]));
-        let tabs = [
-            (Tab::Summary, "Summary", None),
-            (Tab::Code, "Code", code),
-            (Tab::Guide, "Guide", guide),
-        ];
-        div()
-            .flex()
-            .h(px(36.))
-            .border_b_1()
-            .border_color(theme::role(ColorRole::BorderSubtle01))
-            .children(tabs.into_iter().map(|(tab, name, small)| {
-                let on = f.tab == tab;
-                gpui::base::Button::new(SharedString::from(format!("pr-tab-{name}")))
-                    .accessibility_label(crate::tr(name))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .h_full()
-                    .pr(px(16.))
-                    .mr(px(16.))
-                    .border_b_2()
-                    .border_color(if on {
-                        theme::role(ColorRole::BorderInteractive)
-                    } else {
-                        gpui::transparent_black()
-                    })
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.forge.tab = tab;
+        let guide_lbl = if stops == 0 {
+            crate::tr("Guide")
+        } else {
+            let sub = crate::tr_with("%{n} stops", &[("n", &stops)]);
+            SharedString::from(format!("{} · {sub}", crate::tr("Guide")))
+        };
+        let val = match f.tab {
+            Tab::Summary => "summary",
+            Tab::Code => "code",
+            Tab::Guide => "guide",
+        };
+        let desk = cx.entity();
+        div().w_full().child(
+            Tabs::new("pr-detail-tabs")
+                .variant(TabsVariant::Line)
+                .flush(true)
+                .value(val)
+                .trigger(TabsTrigger::new("summary", crate::tr("Summary")))
+                .trigger(TabsTrigger::new("code", code_lbl))
+                .trigger(TabsTrigger::new("guide", guide_lbl))
+                .on_value_change(move |next, _, cx| {
+                    desk.update(cx, |this, cx| {
+                        this.forge.tab = match next.as_ref() {
+                            "code" => Tab::Code,
+                            "guide" => Tab::Guide,
+                            _ => Tab::Summary,
+                        };
                         cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .type_style(if on {
-                                TypeStyle::HeadingCompact01
-                            } else {
-                                TypeStyle::BodyCompact01
-                            })
-                            .text_color(theme::role(if on {
-                                ColorRole::TextPrimary
-                            } else {
-                                ColorRole::TextSecondary
-                            }))
-                            .child(crate::tr(name)),
-                    )
-                    .children(small.map(|s| {
-                        div()
-                            .type_style(TypeStyle::Label01)
-                            .text_color(theme::role(ColorRole::TextHelper))
-                            .child(s)
-                    }))
-            }))
+                    });
+                }),
+        )
     }
 
     /// The summary: the guide when it is behind, its words ("What"), what
@@ -367,22 +350,61 @@ impl Desk {
                         markdown::render(faces, "forge-body", &d.body, cx).into_any_element()
                     }),
             )
-            .child(section(crate::tr("Activity")).child(Self::pr_timeline(d, cx)))
+            .child(section(crate::tr("Activity")).child(self.pr_timeline(d, cx)))
             .child(section(crate::tr("Your review")).child(review))
     }
 
-    /// What happened on it, first to last: its commits, what was said and
-    /// each review's verdict.
-    fn pr_timeline(d: &Detail, cx: &mut Context<Self>) -> AnyElement {
-        // Each with when it was, and what was said, for the thread on
-        // screen.
-        let mut events: Vec<(&str, TimelineEvent, Option<String>)> = (d.commits.iter())
+    /// What happened on it, first to last: its commits, labels, pushes,
+    /// what was said and each review's verdict.
+    fn pr_timeline(&self, d: &Detail, cx: &mut Context<Self>) -> AnyElement {
+        type RawEntry<'a> = (
+            &'a str,
+            TimelineEvent,
+            Option<String>,
+            Option<Vec<(String, usize)>>,
+        );
+        let first_said_when = d
+            .said
+            .iter()
+            .filter(|s| !(s.when.is_empty() || s.how == "commented" && s.body.trim().is_empty()))
+            .map(|s| s.when.as_str())
+            .min();
+        let mut events: Vec<RawEntry<'_>> = (d.commits.iter())
             .map(|c| {
-                let e = TimelineEvent::new(EventKind::Commit, c.who.clone(), ago(&c.when))
-                    .text(c.headline.clone());
-                (c.when.as_str(), e, None)
+                let is_push = first_said_when.is_some_and(|w| c.when.as_str() > w);
+                let kind = if is_push {
+                    EventKind::Push
+                } else {
+                    EventKind::Commit
+                };
+                let e =
+                    TimelineEvent::new(kind, c.who.clone(), ago(&c.when)).text(c.headline.clone());
+                (c.when.as_str(), e, None, None)
             })
             .collect();
+        if !d.item.labels.is_empty() {
+            let label_when = d.commits.first().map_or("", |c| c.when.as_str());
+            let label_ev =
+                TimelineEvent::new(EventKind::Label, d.item.author.clone(), ago(label_when)).text(
+                    crate::tr_with(
+                        "labeled %{labels}",
+                        &[("labels", &d.item.labels.join(", "))],
+                    ),
+                );
+            events.push((label_when, label_ev, None, None));
+        }
+        if d.item.state == "merged" {
+            let merged_ev = TimelineEvent::new(
+                EventKind::Merged,
+                d.item.author.clone(),
+                ago(&d.item.updated),
+            )
+            .text(crate::tr_with(
+                "merged into %{base}",
+                &[("base", &d.item.base)],
+            ));
+            events.push((d.item.updated.as_str(), merged_ev, None, None));
+        }
         // A review of only comments on lines says nothing here: they are
         // its conversations.
         let said = (d.said.iter()).filter(|s| !(s.how == "commented" && s.body.trim().is_empty()));
@@ -401,33 +423,65 @@ impl Desk {
                 &s.body,
                 cx,
             ));
-            let e = if s.reactions.is_empty() {
-                e
-            } else {
-                e.reactions(
-                    s.reactions
-                        .iter()
-                        .map(|(e, n)| Reaction::new(e.clone(), *n)),
-                )
-            };
-            events.push((s.when.as_str(), e, Some(format!("{}: {}", s.who, s.body))));
+            events.push((
+                s.when.as_str(),
+                e,
+                Some(format!("{}: {}", s.who, s.body)),
+                Some(s.reactions.clone()),
+            ));
         }
         if events.is_empty() {
             return ui::fine(crate::fonts::faces(cx), crate::tr("Nothing said yet."))
                 .into_any_element();
         }
         events.sort_by(|a, b| a.0.cmp(b.0));
-        let quoted: Vec<Option<String>> = events.iter().map(|(_, _, q)| q.clone()).collect();
-        let desk = cx.entity();
+        let pr_num = d.item.number;
+        let quoted: Vec<Option<String>> = events.iter().map(|(_, _, q, _)| q.clone()).collect();
+        let timeline_events: Vec<TimelineEvent> = events
+            .into_iter()
+            .enumerate()
+            .map(|(ix, (_, mut ev, _, raw_rx))| {
+                if let Some(base_rx) = raw_rx {
+                    let mut merged: Vec<Reaction> = Vec::new();
+                    for (emoji, cnt) in base_rx {
+                        let mine =
+                            self.forge
+                                .pr
+                                .local_reactions
+                                .contains(&(pr_num, ix, emoji.clone()));
+                        merged.push(Reaction::new(emoji, cnt + usize::from(mine)).mine(mine));
+                    }
+                    for (n, e_ix, emoji) in &self.forge.pr.local_reactions {
+                        if *n == pr_num
+                            && *e_ix == ix
+                            && !merged.iter().any(|r| r.emoji.as_ref() == emoji)
+                        {
+                            merged.push(Reaction::new(emoji.clone(), 1).mine(true));
+                        }
+                    }
+                    if !merged.is_empty() {
+                        ev = ev.reactions(merged);
+                    }
+                }
+                ev
+            })
+            .collect();
+        let (desk, desk_react) = (cx.entity(), cx.entity());
         PullRequestTimeline::new("pr-timeline")
+            .borderless_head(true)
             .square_reactions(true)
             .add_label(crate::tr("Add to thread"))
-            .events(events.into_iter().map(|(_, e, _)| e))
+            .events(timeline_events)
             .on_add_to_thread(move |at, window, cx| {
                 let Some(Some(said)) = quoted.get(at).cloned() else {
                     return;
                 };
                 desk.update(cx, |d, cx| d.put_line(&said, window, cx));
+            })
+            .on_react(move |ix, emoji, _, cx| {
+                desk_react.update(cx, |d, cx| {
+                    d.toggle_pr_reaction(pr_num, ix, emoji.to_string(), cx);
+                });
             })
             .into_any_element()
     }
@@ -830,6 +884,18 @@ impl Desk {
             return None;
         }
         let at = self.forge.pr.stop.min(stops.len() - 1) + 1;
+        let commits_behind = d
+            .commits
+            .iter()
+            .position(|c| {
+                !c.short.is_empty() && (head.starts_with(&c.short) || c.short.starts_with(head))
+            })
+            .map_or(0, |ix| d.commits.len().saturating_sub(ix + 1));
+        let behind_title = match commits_behind {
+            1 => crate::tr("Review guide is 1 commit behind"),
+            n if n > 1 => crate::tr_with("Review guide is %{n} commits behind", &[("n", &n)]),
+            _ => crate::tr("The review guide is behind its latest commits"),
+        };
         let host = self
             .forge
             .folder
@@ -864,7 +930,7 @@ impl Desk {
                             div()
                                 .type_style(TypeStyle::BodyCompact01)
                                 .text_color(theme::role(ColorRole::TextPrimary))
-                                .child(crate::tr("The review guide is behind its latest commits")),
+                                .child(behind_title),
                         )
                         .child(
                             div()

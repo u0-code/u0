@@ -91,6 +91,8 @@ pub struct Forge {
     pub every: Option<Vec<(super::Place, Listed)>>,
     pub state: &'static str,
     pub part: usize,
+    /// Specific PR author login filter when chosen (`author:<login>`).
+    pub author: Option<String>,
     /// The label those listed carry, where one is chosen.
     pub label: Option<String>,
     pub search: Entity<InputState>,
@@ -118,6 +120,10 @@ pub struct Forge {
     pub log: Option<(String, Result<String, String>)>,
     /// The repository's templates for a new issue: name and body.
     pub templates: Vec<(String, String)>,
+    /// Issue pending `AlertDialog` close confirmation `(place, number, key_label, title)`.
+    pub confirm_close_issue: Option<(super::Place, u64, String, String)>,
+    /// Open PRs loaded for the inline PR link picker in `issue_aside` (`Some` = picker open).
+    pub issue_prs: Option<Vec<Item>>,
     /// The pull request read, as it is reviewed (`desk::pr`).
     pub pr: super::pr::Review,
 }
@@ -281,6 +287,7 @@ impl Forge {
             every: None,
             state: "open",
             part: 0,
+            author: None,
             label: None,
             search,
             rows: Rows::default(),
@@ -304,6 +311,8 @@ impl Forge {
             binding: false,
             log: None,
             templates: Vec::new(),
+            confirm_close_issue: None,
+            issue_prs: None,
             pr,
         }
     }
@@ -336,9 +345,11 @@ impl Desk {
             }
             self.forge.state = "open";
             self.forge.part = if kind == Kind::Issue { 2 } else { 0 };
+            self.forge.author = None;
             self.forge.label = None;
             self.forge.chosen = None;
             self.forge.detail = None;
+            self.forge.issue_prs = None;
             self.show_team(window, cx);
             self.list_forge(cx);
         }
@@ -352,6 +363,7 @@ impl Desk {
         f.detail = None;
         f.creating = false;
         f.editing = false;
+        f.issue_prs = None;
         cx.notify();
     }
 
@@ -381,8 +393,10 @@ impl Desk {
     }
 
     /// Ask `ask` of the project `p`'s pull requests or issues (`kind`).
-    fn ask_forge_of(&self, p: super::Place, kind: Kind, ask: Ask) {
-        let linear = self.prefs(&p).linear;
+    pub(crate) fn ask_forge_of(&self, p: super::Place, kind: Kind, ask: Ask) {
+        let linear = (kind == Kind::Issue)
+            .then(|| self.prefs(&p).linear)
+            .flatten();
         let call = Call::Forge {
             folder: p.folder,
             kind,
@@ -395,9 +409,11 @@ impl Desk {
     /// Ask for the list the page's choices pick.
     pub(crate) fn list_forge(&mut self, cx: &mut Context<Self>) {
         let words = self.forge.search.read(cx).value().trim().to_owned();
+        let author = (self.forge.author.as_ref()).map(|a| format!("author:{a}"));
         let label = (self.forge.label.as_ref()).map(|l| format!("label:\"{l}\""));
         let search = [
             PARTS[self.forge.part].1,
+            author.as_deref().unwrap_or(""),
             label.as_deref().unwrap_or(""),
             &words,
         ]
@@ -450,6 +466,7 @@ impl Desk {
             .find(|s| *s == v.state)
             .unwrap_or("open");
         f.part = PARTS.iter().position(|p| p.1 == v.part).unwrap_or(0);
+        f.author = None;
         f.label = None;
         let search = v.search.clone();
         f.search.update(cx, |i, cx| i.set_value(search, window, cx));
@@ -524,6 +541,7 @@ impl Desk {
         self.forge.detail = None;
         self.forge.editing = false;
         self.forge.creating = false;
+        self.forge.issue_prs = None;
         let kind = self.forge.kind;
         self.ask_forge(kind, Ask::View(n));
         if kind == Kind::Pr {
@@ -623,6 +641,48 @@ impl Desk {
         self.begin_about(folder, None, fill, window, cx);
     }
 
+    /// Begin a session on the pull request `n` and populate a prompt to fix its
+    /// failing check (`failed_name`).
+    pub fn fix_pr_check(
+        &mut self,
+        folder: super::Place,
+        n: u64,
+        title: String,
+        branch: &str,
+        failed_name: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let log_excerpt = self
+            .forge
+            .log
+            .as_ref()
+            .and_then(|(_, res)| res.as_ref().ok())
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| {
+                let tail: Vec<&str> = s.lines().rev().take(24).collect();
+                tail.into_iter().rev().collect::<Vec<_>>().join("\n")
+            });
+        let prompt = match (failed_name, &log_excerpt) {
+            (Some(check), Some(log)) => format!(
+                "Fix the failing check `{check}` on PR #{n} ({title}, branch `{branch}`).\n\n```\n{log}\n```"
+            ),
+            (Some(check), None) => format!(
+                "Fix the failing check `{check}` on PR #{n} ({title}, branch `{branch}`). Inspect its failure output, fix the cause, and verify locally."
+            ),
+            (None, _) => format!(
+                "Fix the failing CI checks on PR #{n} ({title}, branch `{branch}`). Inspect the failure logs, fix the cause, and verify locally."
+            ),
+        };
+        let fill = Rc::new(
+            move |d: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                d.about_pr(n, title.clone(), false);
+                d.put_line(&prompt, window, cx);
+            },
+        );
+        self.begin_about(folder, None, fill, window, cx);
+    }
+
     /// The draft on screen made about the pull request `n`, as
     /// `start_from_pr` says.
     pub(crate) fn about_pr(&mut self, n: u64, title: String, here: bool) {
@@ -701,9 +761,50 @@ impl Desk {
         self.save_index();
     }
 
-    /// Show the pull request `n` of the session's project on the PRs page,
-    /// when the session works in a repository: true when it does.
+    /// Open pull request `n` of `place`: on u0's pull request page when
+    /// `Settings::open_prs_here` is on, or in your browser when off.
+    pub(crate) fn open_pr_item(
+        &mut self,
+        place: super::Place,
+        n: u64,
+        url: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let open_here = self.settings_in(Some(&place)).open_prs_here;
+        if !open_here && !url.is_empty() {
+            self.browse(url, cx);
+            return;
+        }
+        self.forge.folder = Some(place);
+        self.forge.tab = Tab::Summary;
+        self.read_forge(n, cx);
+    }
+
+    /// Show the pull request `n` of the session's project on the PRs page
+    /// (or in your browser when `Settings::open_prs_here` is off), when the
+    /// session works in a repository: true when it does.
     pub fn show_pr(&mut self, n: u64, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let open_here = self.session().map_or(self.settings.open_prs_here, |s| {
+            self.settings.of(&s.meta.project).open_prs_here
+        });
+        if !open_here {
+            let pr_url = self
+                .session()
+                .and_then(|s| s.git.pr.as_ref().filter(|p| p.number == n))
+                .map(|p| p.url.clone())
+                .or_else(|| {
+                    self.forge
+                        .rows
+                        .items()
+                        .iter()
+                        .find(|i| i.number == n)
+                        .map(|i| i.url.clone())
+                });
+            if let Some(url) = pr_url.filter(|u| !u.is_empty()) {
+                self.browse(&url, cx);
+                return true;
+            }
+        }
         self.show_item(Kind::Pr, n, window, cx)
     }
 
@@ -742,6 +843,15 @@ impl Desk {
         cx: &mut Context<Self>,
     ) {
         if self.forge.kind != kind {
+            if self.forge.kind == Kind::Issue
+                && kind == Kind::Pr
+                && self.forge.issue_prs.is_some()
+                && self.forge.folder.as_ref() == Some(folder)
+                && let Answer::Listed(Ok(prs)) = answer
+            {
+                self.forge.issue_prs = Some(prs);
+                cx.notify();
+            }
             return;
         }
         if let (true, Answer::Listed(list)) = (self.forge.every.is_some(), &answer) {
@@ -829,6 +939,54 @@ impl Desk {
     /// them.
     pub(crate) fn forge_places(&self) -> Vec<super::Place> {
         repositories(&self.projects(), &self.held)
+    }
+
+    /// Extract `owner/repo` from a GitHub, GitLab, Bitbucket, or Azure DevOps item URL.
+    pub(crate) fn repo_slug_of_url(url: &str) -> Option<String> {
+        let parsed = url::Url::parse(url).ok()?;
+        let segs: Vec<&str> = parsed.path_segments()?.filter(|s| !s.is_empty()).collect();
+        // Azure DevOps: `/<org>/<project>/_git/<repo>/pullrequest/<id>`
+        if let Some(git_ix) = segs.iter().position(|s| *s == "_git") {
+            let org = *segs.first()?;
+            let repo = *segs.get(git_ix + 1)?;
+            return Some(format!("{org}/{repo}"));
+        }
+        // GitLab: `/<group>[/<sub...>]/<repo>/-/(merge_requests|issues)/<id>`
+        if let Some(dash_ix) = segs.iter().position(|s| *s == "-")
+            && dash_ix >= 2
+        {
+            return Some(segs[..dash_ix].join("/"));
+        }
+        // GitHub / Bitbucket: `/<owner>/<repo>/(pull|issues|pull-requests)/<id>`
+        if segs.len() >= 3
+            && matches!(
+                segs[2],
+                "pull" | "pulls" | "issues" | "pull-requests" | "merge_requests"
+            )
+        {
+            return Some(format!("{}/{}", segs[0], segs[1]));
+        }
+        None
+    }
+
+    /// Repository label for `p`: `owner/repo` when known from loaded items, else `forge_name(p)`.
+    pub(crate) fn forge_repo_label(&self, p: &super::Place) -> String {
+        let from_rows = self
+            .forge
+            .rows
+            .of(Some(p))
+            .iter()
+            .find_map(|i| Self::repo_slug_of_url(&i.url));
+        if let Some(slug) = from_rows {
+            return slug;
+        }
+        if self.forge.folder.as_ref() == Some(p)
+            && let Some(Ok(d)) = &self.forge.detail
+            && let Some(slug) = Self::repo_slug_of_url(&d.item.url)
+        {
+            return slug;
+        }
+        self.forge_name(p)
     }
 
     /// The name of `p` on those pages: its project's, and for a repository
@@ -989,5 +1147,31 @@ mod tests {
         assert_eq!(gather(&waiting).0, None);
         let failed = [("a", Some(Err("gh is not signed in".to_owned())))];
         assert_eq!(gather(&failed).0, Some(Err("gh is not signed in".into())));
+    }
+
+    #[test]
+    fn repo_slug_extracts_owner_and_repo_across_forge_hosts() {
+        assert_eq!(
+            Desk::repo_slug_of_url("https://github.com/acme/carbon-ui/pull/491").as_deref(),
+            Some("acme/carbon-ui")
+        );
+        assert_eq!(
+            Desk::repo_slug_of_url("https://gitlab.com/acme/platform/api/-/merge_requests/12")
+                .as_deref(),
+            Some("acme/platform/api")
+        );
+        assert_eq!(
+            Desk::repo_slug_of_url("https://bitbucket.org/acme/web/pull-requests/7").as_deref(),
+            Some("acme/web")
+        );
+        assert_eq!(
+            Desk::repo_slug_of_url("https://dev.azure.com/acme/proj/_git/service/pullrequest/9")
+                .as_deref(),
+            Some("acme/service")
+        );
+        assert_eq!(
+            Desk::repo_slug_of_url("https://linear.app/acme/issue/ENG-212"),
+            None
+        );
     }
 }

@@ -304,6 +304,13 @@ mod tests {
         assert!(l.reached());
         assert_eq!(l.resets, Some(1_800_000_000));
         assert_eq!(l.name(), "weekly · Opus");
+        let plain_weekly = Limit {
+            window: "seven_day".into(),
+            status: "allowed".into(),
+            resets: None,
+            used: None,
+        };
+        assert_eq!(plain_weekly.name(), "weekly");
     }
 
     #[test]

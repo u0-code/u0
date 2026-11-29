@@ -44,6 +44,8 @@ pub struct Review {
     pub stop: usize,
     /// How it is to be merged, the project's way until another is chosen.
     pub method: MergeMethod,
+    /// Viewer reaction toggles `(pr_number, event_ix, emoji)` on timeline items.
+    pub local_reactions: BTreeSet<(u64, usize, String)>,
 }
 
 /// One structured stop parsed from a writer's Markdown review guide: its
@@ -144,6 +146,7 @@ impl Review {
             guide: None,
             stop: 0,
             method: MergeMethod::Squash,
+            local_reactions: BTreeSet::new(),
         }
     }
 }
@@ -272,6 +275,15 @@ impl Desk {
     pub fn drop_line(&mut self, path: &str, line: u64, cx: &mut Context<Self>) {
         (self.forge.pr.lines).retain(|l| !(l.path == path && l.line == line));
         self.forge.pr.line_times.remove(&(path.to_owned(), line));
+        cx.notify();
+    }
+
+    /// Toggle the viewer's reaction `emoji` on timeline card `ix` of PR `n`.
+    pub fn toggle_pr_reaction(&mut self, n: u64, ix: usize, emoji: String, cx: &mut Context<Self>) {
+        let key = (n, ix, emoji);
+        if !self.forge.pr.local_reactions.remove(&key) {
+            self.forge.pr.local_reactions.insert(key);
+        }
         cx.notify();
     }
 

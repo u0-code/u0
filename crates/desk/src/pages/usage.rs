@@ -7,7 +7,7 @@ use std::{collections::BTreeMap, fmt::Write as _, path::PathBuf, rc::Rc, time::S
 use gpui::component::scroll::ScrollableElement as _;
 use gpui::{Context, Div, IntoElement, SharedString, canvas, div, prelude::*, px};
 use u0ui::components::{
-    Select, ToggleGroup, ToggleGroupItem,
+    Select, ToggleGroup, ToggleGroupItem, Tooltip,
     data_table::{DataTable, DataTableColumn, DataTableRow, TableSize},
     form::FieldSize,
     list_box::ListItem,
@@ -703,7 +703,13 @@ impl Desk {
         } else {
             8.0
         };
-        let show_bar_labels = n_bars <= 14;
+        let show_all_bar_labels = n_bars <= 14;
+        let peak_idx = day_totals
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| **v > 0)
+            .max_by_key(|(_, v)| **v)
+            .map(|(i, _)| i);
 
         #[allow(
             clippy::cast_precision_loss,
@@ -783,6 +789,35 @@ impl Desk {
                 segs.push((scale(rest), theme::role(ColorRole::Charts4)));
             }
             let stack_h: f32 = segs.iter().map(|(h, _)| *h).sum();
+            let show_this_label = day_sum > 0
+                && (show_all_bar_labels
+                    || Some(i) == peak_idx
+                    || (is_today && peak_idx.is_none_or(|p| i.abs_diff(p) >= 3)));
+            let bar_stack = div()
+                .relative()
+                .flex()
+                .flex_col_reverse()
+                .w(px(bar_w))
+                .children(segs.into_iter().enumerate().map(|(si, (h, fill))| {
+                    div().w_full().h(px(h)).bg(fill).when(si > 0, |s| {
+                        s.border_b_1().border_color(theme::role(ColorRole::Layer01))
+                    })
+                }))
+                .when(is_today && stack_h > 0., |s| {
+                    s.child(dashed_frame(theme::role(ColorRole::BorderStrong01)))
+                });
+            let bar_visual: gpui::AnyElement = if day_sum > 0 {
+                let tip_txt = if label.is_empty() {
+                    count(day_sum)
+                } else {
+                    format!("{label}: {}", count(day_sum))
+                };
+                Tooltip::new(SharedString::from(format!("usage-bar-tip-{i}")), bar_stack)
+                    .content(tip_txt)
+                    .into_any_element()
+            } else {
+                bar_stack.into_any_element()
+            };
             div()
                 .relative()
                 .flex()
@@ -791,31 +826,18 @@ impl Desk {
                 .justify_end()
                 .items_center()
                 .h_full()
-                .when(day_sum > 0 && show_bar_labels, |d| {
+                .when(show_this_label, |d| {
                     d.child(
                         div()
                             .absolute()
                             .bottom(px(stack_h + 4.))
+                            .whitespace_nowrap()
                             .type_style(TypeStyle::Label01)
                             .text_color(theme::role(ColorRole::TextSecondary))
                             .child(count(day_sum)),
                     )
                 })
-                .child(
-                    div()
-                        .relative()
-                        .flex()
-                        .flex_col_reverse()
-                        .w(px(bar_w))
-                        .children(segs.into_iter().enumerate().map(|(si, (h, fill))| {
-                            div().w_full().h(px(h)).bg(fill).when(si > 0, |s| {
-                                s.border_b_1().border_color(theme::role(ColorRole::Layer01))
-                            })
-                        }))
-                        .when(is_today && stack_h > 0., |s| {
-                            s.child(dashed_frame(theme::role(ColorRole::BorderStrong01)))
-                        }),
-                )
+                .child(bar_visual)
                 .when(!label.is_empty(), |d| {
                     d.child(
                         div()
@@ -977,8 +999,14 @@ impl Desk {
                 .elapsed(elapsed)
                 .resets(resets_label)
                 .texts(usage_texts.clone());
-                if let Some(acct) = crate::registry::instance(agent).1 {
+                let (base_id, instance_acct) = crate::registry::instance(agent);
+                let has_sibling_accounts = limits.keys().any(|(other, _)| {
+                    other != agent && crate::registry::instance(other).0 == base_id
+                });
+                if let Some(acct) = instance_acct {
                     bar = bar.account(acct.to_owned());
+                } else if has_sibling_accounts {
+                    bar = bar.account(crate::tr("Default"));
                 }
                 limits_card = limits_card.child(bar);
             }
@@ -1012,7 +1040,7 @@ impl Desk {
             .collect();
 
         let footer = DataTableRow::new("all-models")
-            .cell("model", crate::tr("Total"))
+            .cell("model", crate::tr("All models"))
             .cell("agent", "")
             .cell("input", count(total_took.input))
             .cell("cwrite", cell_count(total_took.wrote, total_took.has_wrote))

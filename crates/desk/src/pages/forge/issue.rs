@@ -19,9 +19,9 @@ use u0ui::{
 };
 
 use crate::{
-    desk::{Desk, Page, lists},
+    desk::{Desk, lists},
     fonts::Faces,
-    github::{Act, Detail, Kind},
+    github::{Act, Ask, Detail, Kind},
     markdown,
     store::Link,
     theme, ui,
@@ -45,7 +45,7 @@ impl Desk {
             Some(Ok(_)) if self.forge.editing => {
                 shell.child(self.forge_form(faces, &crate::tr("Edit"), crate::tr("Save"), cx))
             }
-            Some(Ok(d)) => shell.child(Self::issue_head(d, cx)).child(
+            Some(Ok(d)) => shell.child(self.issue_head(d, cx)).child(
                 div()
                     .id("issue-body")
                     .flex_1()
@@ -68,10 +68,14 @@ impl Desk {
 
     /// Its state, key, host and team; it opened there and closed or opened
     /// again.
-    fn issue_head(d: &Detail, cx: &mut Context<Self>) -> Div {
+    fn issue_head(&self, d: &Detail, cx: &mut Context<Self>) -> Div {
         let item = &d.item;
         let host = crate::forge::Host::of_url(&item.url);
         let key = (item.key.clone()).unwrap_or_else(|| format!("#{}", item.number));
+        let close_key = key.clone();
+        let close_title = item.title.clone();
+        let close_place = self.forge.folder.clone().unwrap_or_default();
+        let close_n = item.number;
         let said: Vec<String> = [Some(key), host.map(|h| h.name().to_owned())]
             .into_iter()
             .chain([d.team_name.clone()])
@@ -125,9 +129,20 @@ impl Desk {
                 })
                 .icon_only(true)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.act_forge(if open { Act::Close } else { Act::Reopen }, cx);
+                    if open {
+                        this.forge.confirm_close_issue = Some((
+                            close_place.clone(),
+                            close_n,
+                            close_key.clone(),
+                            close_title.clone(),
+                        ));
+                        cx.notify();
+                    } else {
+                        this.act_forge(Act::Reopen, cx);
+                    }
                 })),
             )
+            .child(self.forge_actions(item, cx))
     }
 
     /// Its title; its labels, state, priority and who it is assigned to;
@@ -222,6 +237,7 @@ impl Desk {
                     SharedString::from(format!("issue-thread-{key}")),
                     s.meta.title.clone(),
                 )
+                .flush(true)
                 .status(status)
                 .provider(prov_parts.join(" · "))
                 .time(crate::when::ago(s.meta.updated, now))
@@ -238,7 +254,7 @@ impl Desk {
                 {
                     row = row.elapsed(since.elapsed().as_secs());
                 }
-                div().ml(px(-16.)).mr(px(-8.)).child(row).into_any_element()
+                row.into_any_element()
             })
             .collect();
         let title = d.item.title.clone();
@@ -310,7 +326,7 @@ impl Desk {
         let threads = self.issue_threads(&place, d.item.number);
         let mut entries: Vec<(LinkedItem, u64, Link)> = Vec::new();
         let mut seen: Vec<u64> = Vec::new();
-        for s in threads {
+        for s in &threads {
             if let Some(pr) = &s.git.pr
                 && !seen.contains(&pr.number)
             {
@@ -351,43 +367,142 @@ impl Desk {
                 }
             }
         }
+        let target_thread = threads.first().map(|s| s.key);
+        let issue_num = d.item.number;
+        let issue_title = d.item.title.clone();
         let unlink_map: Vec<(SharedString, u64, Link)> = entries
             .iter()
             .map(|(it, k, l)| (it.id.clone(), *k, l.clone()))
             .collect();
         let desk_link = cx.entity();
         let desk_unlink = cx.entity();
+        let desk_pick = cx.entity();
+        let place_pick = place.clone();
         let texts = LinkedItemsTexts {
             title: crate::tr("Linked"),
             link: crate::tr("Link"),
             unlink: std::rc::Rc::new(|id| crate::tr_with("Unlink %{id}", &[("id", &id)])),
             empty: crate::tr("No pull requests or issues linked to this session."),
         };
-        div().child(
-            LinkedItemsSection::new("issue-linked", entries.into_iter().map(|(it, _, _)| it))
-                .texts(texts)
-                .on_link(move |window, cx| {
-                    desk_link.update(cx, |this, cx| {
-                        this.forge.folder = Some(place.clone());
-                        this.forge.every = None;
-                        this.forge.kind = Kind::Pr;
-                        this.forge.chosen = None;
-                        this.forge.detail = None;
-                        this.list_forge(cx);
-                        this.open_page(Page::Forge(Kind::Pr), window, cx);
-                    });
-                })
-                .on_unlink(move |id, _, cx| {
-                    if let Some((_, key, link)) = unlink_map.iter().find(|(i, _, _)| i == &id) {
-                        let link = link.clone();
-                        let key = *key;
-                        desk_unlink.update(cx, |this, cx| {
-                            this.link(key, link);
+        let picker = self.forge.issue_prs.as_ref().map(|loaded_prs| {
+            let candidate_prs: Vec<(u64, String)> = loaded_prs
+                .iter()
+                .filter(|pr| !seen.contains(&pr.number))
+                .map(|pr| (pr.number, pr.title.clone()))
+                .collect();
+            if candidate_prs.is_empty() {
+                div()
+                    .px(px(12.))
+                    .py(px(8.))
+                    .bg(theme::role(ColorRole::Layer02))
+                    .border_1()
+                    .border_color(theme::role(ColorRole::BorderSubtle01))
+                    .type_style(TypeStyle::Label01)
+                    .text_color(theme::role(ColorRole::TextSecondary))
+                    .child(crate::tr(
+                        "No unlinked open pull requests in this repository.",
+                    ))
+            } else {
+                div()
+                    .flex()
+                    .flex_col()
+                    .bg(theme::role(ColorRole::Layer02))
+                    .border_1()
+                    .border_color(theme::role(ColorRole::BorderSubtle01))
+                    .children(candidate_prs.into_iter().map(|(pr_n, pr_title)| {
+                        let d_row = desk_pick.clone();
+                        let p_row = place_pick.clone();
+                        let iss_t = issue_title.clone();
+                        let row_label = format!("#{pr_n} · {pr_title}");
+                        div()
+                            .id(SharedString::from(format!("issue-link-pr-{pr_n}")))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .px(px(12.))
+                            .py(px(6.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme::role(ColorRole::LayerHover02)))
+                            .on_click(move |_, window, cx| {
+                                let pr_t = pr_title.clone();
+                                let p_in = p_row.clone();
+                                let i_title = iss_t.clone();
+                                d_row.update(cx, |this, cx| {
+                                    let link = Link {
+                                        kind: Kind::Pr,
+                                        number: pr_n,
+                                        title: pr_t,
+                                    };
+                                    if let Some(key) = target_thread {
+                                        this.link(key, link);
+                                    } else {
+                                        this.start_from_issue(
+                                            p_in, issue_num, &i_title, false, window, cx,
+                                        );
+                                        if let Some(key) = this.current {
+                                            this.link(key, link);
+                                        }
+                                    }
+                                    this.forge.issue_prs = None;
+                                    cx.notify();
+                                });
+                            })
+                            .child(
+                                Icon::carbon(CarbonIcon::PullRequest)
+                                    .size_length(px(14.))
+                                    .color(theme::role(ColorRole::IconSecondary)),
+                            )
+                            .child(
+                                ui::one_line(
+                                    div()
+                                        .type_style(TypeStyle::BodyCompact01)
+                                        .text_color(theme::role(ColorRole::TextPrimary))
+                                        .child(row_label),
+                                )
+                                .flex_1()
+                                .min_w(px(0.)),
+                            )
+                    }))
+            }
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                LinkedItemsSection::new("issue-linked", entries.into_iter().map(|(it, _, _)| it))
+                    .texts(texts)
+                    .on_link(move |_, cx| {
+                        let p = place.clone();
+                        desk_link.update(cx, |this, cx| {
+                            if this.forge.issue_prs.is_some() {
+                                this.forge.issue_prs = None;
+                            } else {
+                                this.forge.issue_prs = Some(Vec::new());
+                                this.ask_forge_of(
+                                    p,
+                                    Kind::Pr,
+                                    Ask::List {
+                                        state: "open".into(),
+                                        search: String::new(),
+                                    },
+                                );
+                            }
                             cx.notify();
                         });
-                    }
-                }),
-        )
+                    })
+                    .on_unlink(move |id, _, cx| {
+                        if let Some((_, key, link)) = unlink_map.iter().find(|(i, _, _)| i == &id) {
+                            let link = link.clone();
+                            let key = *key;
+                            desk_unlink.update(cx, |this, cx| {
+                                this.link(key, link);
+                                cx.notify();
+                            });
+                        }
+                    }),
+            )
+            .children(picker)
     }
 
     /// What was said on it, oldest first, and the line to say something,

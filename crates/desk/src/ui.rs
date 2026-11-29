@@ -3,11 +3,7 @@
 
 use std::path::Path;
 
-use gpui::component::{
-    Icon, Sizable as _,
-    button::{Button, ButtonVariants as _},
-    tooltip::Tooltip,
-};
+use gpui::component::{Icon, Sizable as _, tooltip::Tooltip};
 use gpui::{
     AnyElement, AnyView, App, Div, Hsla, SharedString, Svg, Window, div, prelude::*, px, svg,
 };
@@ -287,35 +283,14 @@ pub enum Weight {
     Quiet,
 }
 
-/// A compact button, weighted as Carbon primary / secondary / ghost.
-pub fn button(
-    id: impl Into<gpui::ElementId>,
-    label: impl Into<SharedString>,
-    weight: Weight,
-) -> Button {
-    led_button(id, None, label, weight)
-}
-
-/// A button with a leading mark or icon.
-pub fn led_button(
-    id: impl Into<gpui::ElementId>,
-    lead: Option<AnyElement>,
-    label: impl Into<SharedString>,
-    weight: Weight,
-) -> Button {
-    let label = label.into();
-    let button = Button::new(id).small();
-    let button = match lead {
-        Some(lead) => button
-            .accessibility_label(label.clone())
-            .child(lead)
-            .child(label),
-        None => button.label(label),
-    };
-    match weight {
-        Weight::Primary => button.primary(),
-        Weight::Secondary => button,
-        Weight::Quiet => button.ghost(),
+impl Weight {
+    /// The Carbon `u0ui` button variant for this weight.
+    pub const fn variant(self) -> u0ui::components::ButtonVariant {
+        match self {
+            Self::Primary => u0ui::components::ButtonVariant::Primary,
+            Self::Secondary => u0ui::components::ButtonVariant::Secondary,
+            Self::Quiet => u0ui::components::ButtonVariant::Ghost,
+        }
     }
 }
 
@@ -393,20 +368,6 @@ pub fn counts(faces: &Faces, added: usize, gone: usize, size: f32) -> Div {
         .when(gone > 0, |d| {
             d.child(count(format!("−{gone}"), theme::gone()))
         })
-}
-
-/// Ghost icon button with accessible label and tooltip.
-pub fn icon_button(
-    id: impl Into<gpui::ElementId>,
-    icon_name: &str,
-    tip_text: impl Into<SharedString>,
-) -> Button {
-    let tip_text = tip_text.into();
-    Button::new(id)
-        .ghost()
-        .icon(glyph(icon_name))
-        .accessibility_label(tip_text.clone())
-        .tooltip(tip_text)
 }
 
 /// Hover tooltip capped at 320px wide.
