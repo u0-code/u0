@@ -245,7 +245,7 @@ u0 把设置保存在其主目录（`~/.u0`，或 `U0_HOME`）中的 `settings.j
 | `hidden_servers` | 字符串列表 | `[]` | 在当前窗口侧边栏中暂时隐藏的已配对服务器名称。 |
 | `pr_sharing` | bool | `false` | 向只读配对的 Mac 共享拉取请求状态。 |
 | `phone_confirm`, `phone_live_activities`, `phone_dev_server` | bool | `false` | 已配对手机伴侣功能的已保存预览开关（**设备**）。 |
-| `otlp_endpoint` | 字符串或 `null` | `null` | 可选 OpenTelemetry OTLP/HTTP JSON 收集器端点（`<endpoint>/v1/metrics`），随遥测批次一并导出。**遥测**。 |
+| `otlp_endpoint` | 字符串或 `null` | `null` | 可选 OpenTelemetry OTLP/HTTP JSON 收集器端点（`<endpoint>/v1/metrics`），随遥测批次一并导出。**维护与诊断**。 |
 | `agent_feedback` | bool | `false` | 允许 u0 线程中的智能体通过 `u0_feedback` 将关于 u0 的反馈记录到 `<home>/logs/agent-feedback.jsonl`（先询问你）。**实验室**。 |
 | `workflows_enabled` | bool | `true` | 启用多阶段工作流。 |
 | `skipped_runs_days` | 数字 | `7` | 因并发限制跳过的运行在历史中保留的天数。 |

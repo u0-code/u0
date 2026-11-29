@@ -122,8 +122,8 @@ impl Desk {
 
         let aid_for_mode = effective_agent.map(str::to_owned);
         let aid_for_mode_reset = effective_agent.map(str::to_owned);
-        let worktree_now = self.settings.worktree;
-        let from_now = self.settings.worktree_from;
+        let worktree_now = set.worktree;
+        let from_now = set.worktree_from;
 
         let rows = vec![
             self.srow(
@@ -195,7 +195,7 @@ impl Desk {
                         });
                     }
                 }),
-            self.local_srow(
+            self.srow(
                 "worktree",
                 crate::tr("A new thread works"),
                 crate::tr(
@@ -204,8 +204,8 @@ impl Desk {
             )
             .modified(worktree_now != defaults.worktree, move |_, cx| {
                 desk_wt_reset.update(cx, |this, cx| {
-                    this.settings.worktree = defaults.worktree;
-                    this.save_settings();
+                    this.edited_mut().worktree = defaults.worktree;
+                    this.save_edited();
                     cx.notify();
                 });
             })
@@ -217,21 +217,21 @@ impl Desk {
                 worktree_now,
                 move |picked, _, cx| {
                     desk_wt.update(cx, |this, cx| {
-                        this.settings.worktree = picked;
-                        this.save_settings();
+                        this.edited_mut().worktree = picked;
+                        this.save_edited();
                         cx.notify();
                     });
                 },
             ),
-            self.local_srow(
+            self.srow(
                 "worktree_from",
                 crate::tr("A worktree starts from"),
                 crate::tr("origin is fetched first; with no remote, or if the fetch fails, HEAD."),
             )
             .modified(from_now != defaults.worktree_from, move |_, cx| {
                 desk_from_reset.update(cx, |this, cx| {
-                    this.settings.worktree_from = defaults.worktree_from;
-                    this.save_settings();
+                    this.edited_mut().worktree_from = defaults.worktree_from;
+                    this.save_edited();
                     cx.notify();
                 });
             })
@@ -250,8 +250,8 @@ impl Desk {
                 &from_now,
                 move |picked, _, cx| {
                     desk_from.update(cx, |this, cx| {
-                        this.settings.worktree_from = picked;
-                        this.save_settings();
+                        this.edited_mut().worktree_from = picked;
+                        this.save_edited();
                         cx.notify();
                     });
                 },
@@ -322,7 +322,7 @@ impl Desk {
             let own_wt =
                 prefs.and_then(|p| p.over.get("worktree").and_then(serde_json::Value::as_bool));
             let (works_name, works_from) = if is_git {
-                let wt = own_wt.unwrap_or(self.settings.worktree);
+                let wt = own_wt.unwrap_or(set.worktree);
                 (
                     crate::tr(if wt { "New worktree" } else { "Local" }).to_string(),
                     crate::tr(if own_wt.is_some() {

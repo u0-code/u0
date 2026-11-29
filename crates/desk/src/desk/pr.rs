@@ -199,13 +199,19 @@ impl Desk {
     }
 
     /// The patch of the pull request read came: its files, those you
-    /// viewed folded.
+    /// viewed or that your diff preferences fold initially folded.
     pub(super) fn pr_patch(&mut self, patch: &str, _cx: &mut Context<Self>) {
         self.forge.pr.files = crate::review::files(patch);
         self.forge.pr.raw_patch = Some(patch.to_owned());
         self.forge.pr.diff_error = None;
+        let fold_all = self.settings.diff_folded;
+        let fold_large = self.settings.collapse_large_diffs;
         self.forge.pr.collapsed = (self.forge.pr.files.iter())
-            .filter(|f| self.viewed(f))
+            .filter(|f| {
+                self.viewed(f)
+                    || fold_all
+                    || (fold_large && f.added + f.removed > crate::aside::diff::LARGE)
+            })
             .map(|f| f.path.clone())
             .collect();
     }

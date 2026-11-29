@@ -657,7 +657,7 @@ pub fn handle(cx: &mut App, shown: &Shown) {
         if d.pages.open {
             d.close_settings(window, cx);
         } else {
-            d.open_tab(d.pages.tab, window, cx);
+            d.open_settings_tab(d.pages.tab, window, cx);
         }
     });
     on::<NextSession>(cx, shown, |d, window, cx| d.step_session(1, window, cx));

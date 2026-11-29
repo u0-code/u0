@@ -958,6 +958,8 @@ impl Desk {
             )
             .children(self.theme_editor_drawer(cx))
             .children(self.remove_project_dialog_overlay(cx))
+            .children(self.thread_dialog_overlay(window, cx))
+            .children(self.confirming_dialog_overlay(cx))
             .into_any_element()
     }
 

@@ -29,7 +29,7 @@ use u0ui::{
 mod aside;
 
 use crate::{
-    aside::diff::{parse_hunks, renamed_from},
+    aside::diff::{is_test, parse_hunks_context, renamed_from},
     desk::{Desk, forge::Tab},
     fonts::Faces,
     github::{Act, Detail, Item},
@@ -537,7 +537,11 @@ impl Desk {
                 )
                 .into_any_element();
         };
-        let chunks = split_patch_files(raw);
+        let hide_tests = self.settings.hide_test_files;
+        let chunks: Vec<_> = split_patch_files(raw)
+            .into_iter()
+            .filter(|(path, _, _)| !(hide_tests && is_test(path)))
+            .collect();
         if chunks.is_empty() {
             return div()
                 .pt(px(16.))
@@ -554,6 +558,7 @@ impl Desk {
         }
         let desk = cx.entity();
         let highlight_words = self.settings.highlight_words;
+        let diff_context = self.settings.diff_context;
         let twelve = self.settings.twelve;
         let mut list = div()
             .id("pr-code-scroll")
@@ -607,7 +612,7 @@ impl Desk {
             if is_collapsed {
                 continue;
             }
-            let hunks = parse_hunks(&patch_chunk, highlight_words);
+            let hunks = parse_hunks_context(&patch_chunk, highlight_words, diff_context);
             let line_numbers: Vec<Vec<u64>> = hunks
                 .iter()
                 .map(|h| {

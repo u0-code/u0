@@ -71,14 +71,19 @@ impl Desk {
     /// `SteppedSlider`, 4 level rows with `" · chosen"` + 3px interactive start
     /// bar on the selected one, plus optional policy lock note.
     fn telemetry_levels_card(&self, faces: &Faces, cx: &mut Context<Self>) -> AnyElement {
-        let on = self.pages.on;
         let current = self
-            .settings_on(on)
+            .settings_on(Host::HERE)
             .telemetry
             .unwrap_or(self.pages.telemetry_level);
         let current_ix = usize::from(u8::from(current));
         let by = crate::policy::locked("telemetry");
-        let disabled = by.is_some() || self.edited_unreadable() || self.edited_offline();
+        let here_offline = self
+            .machine(Host::HERE)
+            .is_some_and(|m| m.up != crate::hub::Up::On);
+        let disabled = by.is_some()
+            || crate::policy::current().is_err()
+            || self.settings_readonly(Host::HERE)
+            || here_offline;
         let steps = Level::ALL.map(|l| crate::tr(l.name()));
         let abouts = Level::ALL.map(|l| crate::tr(l.about()));
         let desk = cx.entity();
@@ -97,15 +102,15 @@ impl Desk {
                 }
                 let picked = Level::try_from(u8::try_from(ix).unwrap_or(0)).unwrap_or(Level::Usage);
                 desk.update(cx, |this, cx| {
-                    let on = this.pages.on;
                     this.pages.telemetry_level = picked;
-                    if this.settings_on(on).telemetry.is_some() {
-                        this.settings_on_mut(on).telemetry = Some(picked);
-                        this.save_settings_on(on);
+                    this.settings_on_mut(Host::HERE).telemetry = Some(picked);
+                    if let Some(m) = this.machine_mut(Host::HERE) {
+                        m.settings.telemetry = Some(picked);
                     }
+                    this.save_settings_on(Host::HERE);
                     this.pages.sent = Default::default();
                     if this.pages.telemetry_preview_open {
-                        this.call(on, Call::Telemetry(Ask::Show(picked)));
+                        this.call(Host::HERE, Call::Telemetry(Ask::Show(picked)));
                     }
                     cx.notify();
                 });
@@ -231,21 +236,23 @@ impl Desk {
             .into_any_element()
     }
 
-    /// The Telemetry tab, of the server the settings are of.
+    /// The Telemetry tab (`U0_TABS` — shared across machines, stored on `Host::HERE`).
     pub(super) fn telemetry_tab(
         &self,
         query: &str,
         faces: &Faces,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let on = self.pages.on;
         let current = self
-            .settings_on(on)
+            .settings_on(Host::HERE)
             .telemetry
             .unwrap_or(self.pages.telemetry_level);
         let at_ix = usize::from(u8::from(current));
         let sent = self.pages.sent[at_ix].clone();
         let preview_open = self.pages.telemetry_preview_open || sent.is_some();
+        let here_offline = self
+            .machine(Host::HERE)
+            .is_some_and(|m| m.up != crate::hub::Up::On);
 
         let desk_show = cx.entity();
         let show_btn_label = crate::tr(if preview_open { "Hide" } else { "Show" });
@@ -254,14 +261,14 @@ impl Desk {
                 .description(crate::tr(
                     "The next day's batch at this level, exactly as it goes.",
                 ))
-                .disabled(self.edited_offline())
+                .disabled(here_offline)
                 .control(
                     super::srow::button("telemetry-show", show_btn_label, ui::Weight::Secondary)
-                        .disabled(self.edited_offline())
+                        .disabled(here_offline)
                         .on_click(move |_, _, cx| {
                             desk_show.update(cx, |this, cx| {
                                 let cur = this
-                                    .settings_on(this.pages.on)
+                                    .settings_on(Host::HERE)
                                     .telemetry
                                     .unwrap_or(this.pages.telemetry_level);
                                 let open = this.pages.telemetry_preview_open
@@ -271,7 +278,7 @@ impl Desk {
                                     this.pages.sent = Default::default();
                                 } else {
                                     this.pages.telemetry_preview_open = true;
-                                    this.call(this.pages.on, Call::Telemetry(Ask::Show(cur)));
+                                    this.call(Host::HERE, Call::Telemetry(Ask::Show(cur)));
                                 }
                                 cx.notify();
                             });
@@ -341,7 +348,7 @@ impl Desk {
                 .description(crate::tr(
                     "From the next batch on, this install is sent under a new random id, unlinked from the old.",
                 ))
-                .disabled(self.edited_offline())
+                .disabled(here_offline)
                 .control(
                     div()
                         .flex()
@@ -354,10 +361,10 @@ impl Desk {
                                 crate::tr("Reset"),
                                 ui::Weight::Secondary,
                             )
-                            .disabled(self.edited_offline())
+                            .disabled(here_offline)
                             .on_click(move |_, _, cx| {
                                 desk_forget.update(cx, |this, cx| {
-                                    this.call(this.pages.on, Call::Telemetry(Ask::Forget));
+                                    this.call(Host::HERE, Call::Telemetry(Ask::Forget));
                                     this.pages.sent = Default::default();
                                     this.pages.install_id = None;
                                     this.pages.telemetry_reset_alert = true;
@@ -476,7 +483,11 @@ impl Desk {
                 let chosen = Level::try_from(u8::try_from(lvl).unwrap_or(0)).unwrap_or(Level::Off);
                 desk_continue.update(cx, |d, cx| {
                     d.pages.telemetry_consent_open = false;
+                    d.pages.telemetry_level = chosen;
                     d.settings.telemetry = Some(chosen);
+                    if let Some(m) = d.machine_mut(Host::HERE) {
+                        m.settings.telemetry = Some(chosen);
+                    }
                     d.save_settings_on(Host::HERE);
                     cx.notify();
                 });

@@ -121,7 +121,7 @@ pub(crate) fn file_status_of(f: &FileDiff) -> FileStatus {
 
 /// Whether a file is a test's, by the names the common languages give
 /// them: in a folder of tests, or named for one.
-pub(super) fn is_test(path: &str) -> bool {
+pub(crate) fn is_test(path: &str) -> bool {
     let mut parts = path.split('/').rev();
     let name = parts.next().unwrap_or_default();
     let stem = name.split('.').next().unwrap_or_default();
@@ -195,7 +195,7 @@ fn word_segments(old: &str, new: &str) -> (Vec<Segment>, Vec<Segment>) {
 }
 
 /// Parse a unified diff `patch` into `u0ui` [`DiffHunk`]s.
-pub(crate) fn parse_hunks(patch: &str, highlight_words: bool) -> Vec<DiffHunk> {
+fn parse_hunks(patch: &str, highlight_words: bool) -> Vec<DiffHunk> {
     let mut hunks: Vec<DiffHunk> = Vec::new();
     let mut old_ln = 1u32;
     let mut new_ln = 1u32;
@@ -503,7 +503,7 @@ fn ft_card(
 
 /// How many lines a file's diff changes before it is large: folded where
 /// the settings fold large files (`collapse_large_diffs`).
-const LARGE: usize = 400;
+pub(crate) const LARGE: usize = 400;
 
 impl Desk {
     /// Whether the active diff surface uses side-by-side split layout, honoring

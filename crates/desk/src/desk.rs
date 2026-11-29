@@ -1862,6 +1862,7 @@ impl Desk {
         if self.popup != Popup::Closed {
             self.close_popup(window, cx);
         } else if self.pending_push.take().is_some()
+            || self.dialogs.active.take().is_some()
             || self.confirming.take().is_some()
             || self.pages.pending_about.take().is_some()
             || self.pages.pending_link_prompt.take().is_some()
@@ -2070,11 +2071,14 @@ impl Desk {
     ) {
         let on = self.pages.on;
         let page = format!("settings/{tab:?}").to_lowercase();
-        self.call(on, Call::Telemetry(crate::telemetry::Ask::Opened(page)));
+        self.call(
+            hub::Host::HERE,
+            Call::Telemetry(crate::telemetry::Ask::Opened(page)),
+        );
         match tab {
             crate::pages::Tab::Telemetry => {
                 let level = self
-                    .settings_on(on)
+                    .settings_on(hub::Host::HERE)
                     .telemetry
                     .unwrap_or(crate::telemetry::Level::Usage);
                 self.pages.telemetry_level = level;
@@ -2174,14 +2178,14 @@ impl Desk {
         match &page {
             Page::Usage => {
                 self.call(
-                    self.pages.on,
+                    hub::Host::HERE,
                     Call::Telemetry(crate::telemetry::Ask::Opened("usage".into())),
                 );
                 self.read_used();
             }
             Page::Workflows => {
                 self.call(
-                    self.pages.on,
+                    hub::Host::HERE,
                     Call::Telemetry(crate::telemetry::Ask::Opened("workflows".into())),
                 );
                 self.read_flows(window, cx);
@@ -2578,15 +2582,17 @@ impl Render for Desk {
             })
             .children(self.zoomed(&faces, window, cx))
             .children(self.attached_image_dialog(cx))
-            .children(self.thread_dialog_overlay(window, cx))
             .when(!self.pages.open, |d| {
-                d.children(self.remove_project_dialog_overlay(cx))
+                d.children(self.thread_dialog_overlay(window, cx))
+                    .children(self.remove_project_dialog_overlay(cx))
             })
             .children(self.pairing_dialog_overlay(window, cx))
             .children(self.telemetry_consent_overlay(window, cx))
             .children(self.follow_up_dialog_overlay(cx))
             .children(self.push_confirm_dialog_overlay(cx))
-            .children(self.confirming_dialog_overlay(cx))
+            .when(!self.pages.open, |d| {
+                d.children(self.confirming_dialog_overlay(cx))
+            })
             .children(self.about_replace_dialog_overlay(cx))
             .children(self.link_prompt_dialog_overlay(cx))
             .children(self.palette_overlay(window, cx))
@@ -2687,7 +2693,10 @@ impl Desk {
         )
     }
 
-    fn confirming_dialog_overlay(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+    pub(crate) fn confirming_dialog_overlay(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
         use u0ui::components::alert_dialog::AlertDialog;
         let (title, what, keys) = self.confirming.clone()?;
         let (label, about, danger) = match what {
