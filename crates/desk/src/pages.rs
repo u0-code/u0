@@ -300,11 +300,7 @@ impl Pages {
         });
         cx.subscribe(&copy_untracked, |this, input, e: &InputEvent, cx| {
             if let InputEvent::Change = e {
-                if this.edited_offline()
-                    || this.edited_unreadable()
-                    || crate::policy::current().is_err()
-                    || crate::policy::locked("copy_untracked").is_some()
-                {
+                if this.edited_locked(&["copy_untracked", "prefs"]) {
                     return;
                 }
                 let next = input.read(cx).value().trim().to_owned();
@@ -392,11 +388,7 @@ impl Pages {
         });
         cx.subscribe(&worktree_dir_input, |this, input, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Blur | InputEvent::PressEnter { .. }) {
-                if this.edited_offline()
-                    || this.edited_unreadable()
-                    || crate::policy::current().is_err()
-                    || crate::policy::locked("worktrees").is_some()
-                {
+                if this.edited_locked(&["worktrees"]) {
                     return;
                 }
                 let on = this.pages.on;
@@ -424,11 +416,7 @@ impl Pages {
         });
         cx.subscribe(&branch_template_input, |this, input, e: &InputEvent, cx| {
             if let InputEvent::Change = e {
-                if this.edited_offline()
-                    || this.edited_unreadable()
-                    || crate::policy::current().is_err()
-                    || crate::policy::locked("branch_template").is_some()
-                {
+                if this.edited_locked(&["branch_template", "prefs"]) {
                     return;
                 }
                 let next = input.read(cx).value().trim().to_owned();
@@ -455,11 +443,7 @@ impl Pages {
         });
         cx.subscribe(&otlp_input, |this, input, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Blur | InputEvent::PressEnter { .. }) {
-                if this.edited_offline()
-                    || this.edited_unreadable()
-                    || crate::policy::current().is_err()
-                    || crate::policy::locked("otlp_endpoint").is_some()
-                {
+                if this.edited_locked(&["otlp_endpoint"]) {
                     return;
                 }
                 let raw = input.read(cx).value().trim().to_owned();

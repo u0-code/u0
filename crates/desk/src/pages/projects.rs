@@ -60,10 +60,7 @@ impl Desk {
         let desk_clone = cx.entity();
         let desk_folders = cx.entity();
         let host_folders = self.edited().host_folders;
-        let folders_locked = self.edited_offline()
-            || self.edited_unreadable()
-            || crate::policy::current().is_err()
-            || crate::policy::locked("folders").is_some();
+        let folders_locked = self.edited_locked(&["folders"]);
 
         let mut groups = vec![
             SGroup::of(
@@ -197,11 +194,7 @@ impl Desk {
             })
             .count();
 
-        let reorder_locked = self.edited_offline()
-            || self.edited_unreadable()
-            || crate::policy::current().is_err()
-            || crate::policy::locked("folders").is_some()
-            || crate::policy::locked("prefs").is_some();
+        let reorder_locked = self.edited_locked(&["folders", "prefs"]);
 
         div()
             .flex()
@@ -325,12 +318,7 @@ impl Desk {
     }
 
     fn move_project(&mut self, folder: &Path, onto: &Path, cx: &mut Context<Self>) {
-        if self.edited_offline()
-            || self.edited_unreadable()
-            || crate::policy::current().is_err()
-            || crate::policy::locked("folders").is_some()
-            || crate::policy::locked("prefs").is_some()
-        {
+        if self.edited_locked(&["folders", "prefs"]) {
             return;
         }
         let folders = &mut self.edited_mut().folders;
@@ -356,10 +344,7 @@ impl Desk {
         let prefs = self.prefs(folder);
         let icon = self.icon_of(folder);
         let offline = self.edited_offline();
-        let prefs_locked = offline
-            || self.edited_unreadable()
-            || crate::policy::current().is_err()
-            || crate::policy::locked("prefs").is_some();
+        let prefs_locked = self.edited_locked(&["prefs"]);
 
         let renaming = matches!(&self.renaming, Some(Renaming::Project(f)) if f == folder);
         let marking = matches!(&self.renaming, Some(Renaming::Mark(f)) if f == folder);
@@ -640,10 +625,7 @@ impl Desk {
     ) -> SGroup {
         let unreadable = self.edited_unreadable();
         let offline = self.edited_offline();
-        let prefs_locked = offline
-            || unreadable
-            || crate::policy::current().is_err()
-            || crate::policy::locked("prefs").is_some();
+        let prefs_locked = self.edited_locked(&["prefs"]);
         let mut rows: Vec<(SharedString, AnyElement)> = Vec::new();
         if let Some(held) = self.held.get(folder) {
             if held.repo {
@@ -959,10 +941,7 @@ impl Desk {
             "Environment variables in %{project}",
             &[("project", &project_name)],
         );
-        let env_locked = crate::policy::locked("prefs").is_some()
-            || crate::policy::current().is_err()
-            || self.edited_unreadable()
-            || self.edited_offline();
+        let env_locked = self.edited_locked(&["prefs"]);
         let desk_kv = cx.entity();
         let dir_kv = folder.clone();
         let mut editor = KeyValueEditor::new(

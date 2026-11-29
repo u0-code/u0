@@ -254,6 +254,7 @@ impl Desk {
             .map_or_else(Default::default, |(_, _, k, t)| (k.clone(), t.clone()));
         let (d_close_open, d_close_act) = (cx.entity(), cx.entity());
         let close_alert = AlertDialog::new("issue-close-alert")
+            .close_label(crate::tr("Close"))
             .open(close_open)
             .on_open_change(move |open, _, cx| {
                 if !open {

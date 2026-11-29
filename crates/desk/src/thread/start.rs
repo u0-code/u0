@@ -33,10 +33,11 @@ pub(crate) fn agent_accent_slot(agent_id: &str) -> usize {
 impl Desk {
     /// Setup notices (no agents enabled / sign-in needed) and `"Pick up where
     /// you left off"` `ContinueRow`s below the undocked New Thread composer.
-    pub(crate) fn start(&self, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn start(&self, cur_host: crate::hub::Host, cx: &mut Context<Self>) -> Div {
         let mut col = div().flex().flex_col().w_full().gap(px(12.));
+        let writable = !self.is_read_only_host(cur_host);
 
-        if self.slots.is_empty() {
+        if writable && self.slots_on(cur_host).next().is_none() {
             let desk = cx.entity();
             col = col.child(
                 Alert::new("start-no-agents")
@@ -50,6 +51,7 @@ impl Desk {
                         AlertAction::new(crate::tr("Add an agent from the ACP registry")).on_click(
                             move |window, cx| {
                                 desk.update(cx, |this, cx| {
+                                    this.set_settings_host(cur_host);
                                     this.open_tab(crate::pages::Tab::Agents, window, cx);
                                 });
                             },
@@ -58,29 +60,33 @@ impl Desk {
             );
         }
 
-        for slot in self
-            .slots
-            .iter()
-            .filter(|x| matches!(x.auth, Auth::Needed(_)))
-        {
-            let (host, id) = (slot.host, slot.entry.id.clone());
-            let name = self.name_of(&id);
-            let desk = cx.entity();
-            let sign_id = SharedString::from(format!("start-sign-in-{}-{id}", host.0));
-            col = col.child(
-                Alert::new(sign_id)
-                    .variant(AlertVariant::Warning)
-                    .full_width(true)
-                    .title(crate::tr_with(
-                        "%{name} needs you to sign in",
-                        &[("name", &name)],
-                    ))
-                    .action(
-                        AlertAction::new(crate::tr("Sign in")).on_click(move |_, cx| {
-                            desk.update(cx, |this, cx| this.sign_in_agent(host, &id, cx));
-                        }),
-                    ),
-            );
+        if writable {
+            for slot in self
+                .slots_on(cur_host)
+                .filter(|x| matches!(x.auth, Auth::Needed(_)))
+            {
+                let (host, id) = (slot.host, slot.entry.id.clone());
+                let name = self.name_of(&id);
+                let desk = cx.entity();
+                let sign_id = SharedString::from(format!("start-sign-in-{}-{id}", host.0));
+                col = col.child(
+                    Alert::new(sign_id)
+                        .variant(AlertVariant::Warning)
+                        .full_width(true)
+                        .title(crate::tr_with(
+                            "%{name} needs you to sign in",
+                            &[("name", &name)],
+                        ))
+                        .action(AlertAction::new(crate::tr("Sign in")).on_click(
+                            move |window, cx| {
+                                desk.update(cx, |this, cx| {
+                                    this.ensure_thread_session(window, cx);
+                                    this.sign_in_agent(host, &id, cx);
+                                });
+                            },
+                        )),
+                );
+            }
         }
 
         let pick_up = self.to_pick_up();

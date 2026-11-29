@@ -259,14 +259,32 @@ impl Desk {
         if self.sidebar_shown(window) {
             areas.push(Area::Sidebar);
         }
-        areas.push(Area::Composer);
-        if self.drawer.open
+        let thread_visible =
+            self.page == super::Page::Thread && !(self.panes.whole && self.session().is_some());
+        let active_composer = self
+            .session()
+            .cloned()
+            .or_else(|| self.unbegun())
+            .is_some_and(|s| {
+                !self.is_read_only_host(s.host)
+                    && !self.worktree_removed(&s)
+                    && !s.meta.flags.archived
+                    && s.parent.is_none()
+            });
+        if thread_visible && active_composer {
+            areas.push(Area::Composer);
+        }
+        if thread_visible
+            && self.drawer.open
             && !self.terminals_beside()
-            && !self
+            && self
                 .session()
-                .is_some_and(|s| self.is_read_only_host(s.host))
+                .is_some_and(|s| !self.is_read_only_host(s.host))
         {
             areas.push(Area::Terminals);
+        }
+        if areas.is_empty() {
+            return;
         }
         let now = if side.contains_focused(window, cx) {
             Some(Area::Sidebar)

@@ -732,6 +732,7 @@ impl Desk {
                 of,
             ),
             Ok(Body::Binary(_)) => Shown::Binary,
+            Err(_) if keep_editor => return,
             Err(e) => Shown::Trouble(e),
         };
         if let Some(editor) = next_editor {
@@ -922,6 +923,7 @@ impl Desk {
 
         let desk = cx.entity();
         let save_host = s.host;
+        let save_folder = s.meta.folder.clone();
         let (edit_p, reveal_p, saved_p) = (full.clone(), full.clone(), full.clone());
         let (d_crumb, d_comment, d_wrap, d_edit, d_save, d_dev) = (
             desk.clone(),
@@ -980,22 +982,26 @@ impl Desk {
                     Button::new(id_prefix, save_label)
                         .variant(ButtonVariant::Primary)
                         .size(ButtonSize::Sm)
-                        .on_click(move |_, _, cx| {
-                            let p = saved_p.clone();
-                            d_save.update(cx, |this, cx| {
-                                let text = this.viewer.editor.read(cx).value().to_string();
-                                this.viewer.saving = true;
-                                this.call(
-                                    save_host,
-                                    Call::WriteFile {
-                                        path: p,
-                                        text,
-                                        read_back: true,
-                                        folder: None,
-                                    },
-                                );
-                                cx.notify();
-                            });
+                        .on_click({
+                            let save_folder = save_folder.clone();
+                            move |_, _, cx| {
+                                let p = saved_p.clone();
+                                let folder = Some(save_folder.clone());
+                                d_save.update(cx, |this, cx| {
+                                    let text = this.viewer.editor.read(cx).value().to_string();
+                                    this.viewer.saving = true;
+                                    this.call(
+                                        save_host,
+                                        Call::WriteFile {
+                                            path: p,
+                                            text,
+                                            read_back: true,
+                                            folder,
+                                        },
+                                    );
+                                    cx.notify();
+                                });
+                            }
                         }),
                 )
         };

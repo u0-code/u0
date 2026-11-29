@@ -19,7 +19,7 @@ impl Desk {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let defaults = Settings::default();
-        let banner = Alert::new("labs-preview-banner")
+        let preview_banner = Alert::new("labs-preview-banner")
             .variant(AlertVariant::Info)
             .full_width(true)
             .title(crate::tr("Everything here is a Preview"))
@@ -27,6 +27,17 @@ impl Desk {
                 "Preview features can be slower and less tested; turn one off if something goes wrong. A few live on their own pages with the same Preview tag: Read-only pairing links (Devices), Workflows (Workflows) and Review guides (Source control & issues).",
             ))
             .into_any_element();
+        let banner = match self.carbon_settings_banner(super::Tab::Labs, cx) {
+            Some(top) => div()
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .w_full()
+                .child(top)
+                .child(preview_banner)
+                .into_any_element(),
+            None => preview_banner,
+        };
 
         let desk_writing = cx.entity();
         let suggest_state = crate::tr(if self.settings.writer.suggest {

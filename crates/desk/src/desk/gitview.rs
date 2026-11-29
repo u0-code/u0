@@ -162,10 +162,23 @@ impl Desk {
         else {
             return;
         };
-        s.branch = branch;
+        if !missing || branch.is_some() {
+            s.branch = branch;
+        }
         s.scripts = scripts;
         s.holds(repo, repos);
         s.git.summaries = summaries;
+        if missing
+            && s.meta.worktree.is_some()
+            && !matches!(
+                s.state,
+                State::Working | State::Opening | State::Draft | State::Broken(_)
+            )
+        {
+            s.state = State::Broken(
+                crate::tr("Its worktree was removed. Start a new thread to go on.").into(),
+            );
+        }
         let git = s.git_dir().is_some();
         if s.state == State::Draft {
             if repo {

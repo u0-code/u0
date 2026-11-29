@@ -67,6 +67,7 @@ impl Desk {
     ) -> SRow {
         SRow::new(id, title)
             .description(about)
+            .on_host(self.pages.on)
             .policy_key(id)
             .unreadable(self.edited_unreadable())
             .disabled(self.edited_offline())

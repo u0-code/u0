@@ -537,12 +537,7 @@ impl Desk {
                                 )
                                 .variant(ButtonVariant::Ghost)
                                 .size(ButtonSize::Sm)
-                                .disabled(
-                                    self.edited_offline()
-                                        || self.edited_unreadable()
-                                        || crate::policy::current().is_err()
-                                        || crate::policy::locked("prefs").is_some(),
-                                )
+                                .disabled(self.edited_locked(&["prefs"]))
                                 .on_click(move |_, _, cx| {
                                     let p = f_reset.clone();
                                     d_reset.update(cx, |this, cx| {

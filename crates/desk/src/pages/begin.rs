@@ -400,10 +400,7 @@ impl Desk {
         let meta_rc = std::rc::Rc::new(meta_map);
         let (m1, m2, m3, m4) = (meta_rc.clone(), meta_rc.clone(), meta_rc.clone(), meta_rc);
         let desk_forget = cx.entity();
-        let offline = self.edited_offline()
-            || self.edited_unreadable()
-            || crate::policy::current().is_err()
-            || crate::policy::locked("prefs").is_some();
+        let offline = self.edited_locked(&["prefs"]);
         let faces_1 = faces.clone();
         let faces_2 = faces.clone();
         let faces_3 = faces.clone();

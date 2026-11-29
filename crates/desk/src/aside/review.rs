@@ -591,6 +591,7 @@ impl Desk {
         let drop_idx = self.review.confirm_drop_stash.unwrap_or(0);
         let (d_drop_change, d_drop_act) = (desk.clone(), desk);
         let drop_alert = AlertDialog::new("rc-stash-drop-alert")
+            .close_label(crate::tr("Close"))
             .open(drop_open)
             .on_open_change(move |open, _, cx| {
                 if !open {

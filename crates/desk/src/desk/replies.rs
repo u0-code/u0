@@ -400,7 +400,19 @@ impl Desk {
                 if self.viewer.listed_for.as_ref() == Some(&place) {
                     self.viewer.listed_for = None;
                 }
-                self.files.insert(place, files);
+                self.files.insert(place.clone(), files);
+                let visible: Vec<u64> = [self.current, self.split.map(|sp| sp.other)]
+                    .into_iter()
+                    .flatten()
+                    .filter(|&sk| {
+                        self.sessions
+                            .at(sk)
+                            .is_some_and(|s| s.host == place.host && s.meta.folder == place.folder)
+                    })
+                    .collect();
+                for sk in visible {
+                    self.refresh_diffs(sk);
+                }
             }
             Event::Picture { url, picture } => {
                 let picture = picture.and_then(|bytes| {

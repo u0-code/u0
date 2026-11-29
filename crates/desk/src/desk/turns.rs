@@ -42,10 +42,7 @@ impl Desk {
                 return;
             }
         }
-        if !self.settings_readonly(host)
-            && crate::policy::locked("worktree").is_none()
-            && crate::policy::current().is_ok()
-        {
+        if !self.settings_readonly(host) && !Self::policy_locked_on(host, "worktree") {
             self.settings_on_mut(host).worktree = on;
             self.save_settings_on(host);
         }
@@ -418,7 +415,6 @@ impl Desk {
         action: &crate::repo::GitAction,
         result: Result<String, String>,
     ) {
-        let no_spacing = self.settings.no_spacing;
         let Some(s) = self.sessions.at_mut(key) else {
             return;
         };
@@ -454,29 +450,11 @@ impl Desk {
         // not committed: read again after a commit, and after another
         // branch is checked out once git has said which.
         let host = s.host;
-        let stash_changed = matches!(
-            (&action, &result),
-            (
-                crate::repo::GitAction::StashPush(_) | crate::repo::GitAction::StashApply { .. },
-                Ok(_),
-            )
-        );
         if looks {
             let folder = s.meta.folder.clone();
             self.call(host, Call::Look { folder, key });
-        } else if stash_changed {
+        } else if !removed {
             self.refresh_diffs(key);
-        } else if s.turns.is_empty() && s.repo && !removed {
-            let dir = s.meta.folder.clone();
-            self.call(
-                host,
-                Call::Uncommitted {
-                    dir,
-                    key,
-                    since: None,
-                    no_spacing,
-                },
-            );
         }
         let Some(s) = self.sessions.at_mut(key) else {
             return;
@@ -484,8 +462,11 @@ impl Desk {
         // Its worktree removed, it is not kept from now on.
         let unkept =
             (removed.then(|| s.meta.id.take()).flatten()).map(|id| (s.meta.agent.clone(), id));
+        let removed_place = removed.then(|| super::Place::folder_of(s));
         if removed {
-            s.meta.worktree = None;
+            if let Some(wt) = s.meta.worktree.take() {
+                s.branch = Some(wt.branch);
+            }
             s.state = State::Broken(
                 crate::tr("Its worktree was removed. Start a new thread to go on.").into(),
             );
@@ -494,6 +475,10 @@ impl Desk {
         if matches!(action, crate::repo::GitAction::Init) {
             let project = super::Place::project_of(s);
             self.held.remove(&project);
+        }
+        if let Some(place) = removed_place {
+            self.held.entry(place).or_default().missing = true;
+            self.save_index();
         }
         if let Some((agent, id)) = unkept {
             self.unkeep(host, agent, id, false);

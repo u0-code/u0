@@ -725,6 +725,7 @@ impl Desk {
             machines,
         };
         desk.update_due();
+        desk.check_worktrees_dir();
         // A servers.json that does not read is said on Devices from the start.
         desk.read_servers();
         // Where the window is, kept as u0 quits to open it there again.
@@ -1000,6 +1001,9 @@ impl Desk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_read_only_host(p.host) {
+            return;
+        }
         if !self.slot(p.host, agent).is_some_and(Slot::usable) {
             self.open_agent(p.host, agent, window, cx);
             return;
@@ -1007,6 +1011,14 @@ impl Desk {
         // A project keeps one draft, brought back as it was left, not
         // doubled; begun with another agent, it is switched to this one.
         let Some(key) = self.draft_in(&p) else {
+            let p = if p.folder == self.scratch_dir(p.host) {
+                let Some(s) = self.scratch(p.host) else {
+                    return;
+                };
+                s
+            } else {
+                p
+            };
             let key = self.sessions.take_key();
             let s = self.begun_in(key, agent, p);
             self.sessions.all.push(s);
@@ -1294,9 +1306,11 @@ impl Desk {
             self.new_scratch_on(p.host, window, cx);
             return;
         }
-        match self.agent_for(&p) {
-            Some(agent) => self.new_session(&agent, p, window, cx),
-            None => self.open_tab(crate::pages::Tab::Agents, window, cx),
+        if let Some(agent) = self.agent_for(&p) {
+            self.new_session(&agent, p, window, cx);
+        } else {
+            self.set_settings_host(p.host);
+            self.open_tab(crate::pages::Tab::Agents, window, cx);
         }
     }
 

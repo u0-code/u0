@@ -682,9 +682,8 @@ impl Desk {
                 !p.folder.as_os_str().is_empty() && !self.is_scratch(p) && !self.prefs(p).archived
             });
         let project_section = project_place.map(|place| {
-            let proj_locked = crate::policy::locked("prefs").is_some()
-                || crate::policy::current().is_err()
-                || self.settings_readonly(place.host);
+            let proj_locked =
+                self.settings_readonly(place.host) || Self::policy_locked_on(place.host, "prefs");
             let name = self.project_name(&place);
             let words: Vec<String> = self.prefs(&place).dictionary;
             let wp = cx.entity().downgrade();

@@ -217,7 +217,8 @@ impl Desk {
                 return;
             }
         };
-        if matches!(task.schedule, Schedule::Hook(_))
+        if self.pages.on == crate::hub::Host::HERE
+            && matches!(task.schedule, Schedule::Hook(_))
             && let Err(why) = crate::policy::allows(crate::policy::Limit::Webhooks)
         {
             draft.wrong = Some(why);

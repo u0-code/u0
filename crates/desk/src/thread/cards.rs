@@ -230,10 +230,12 @@ impl Desk {
     }
 
     pub(crate) fn worktree_removed(&self, s: &Session) -> bool {
+        let removed_msg = crate::tr("Its worktree was removed. Start a new thread to go on.");
         matches!(
             &s.state,
-            crate::session::State::Broken(why) if why.contains("worktree was removed")
-        ) || (s.meta.worktree.is_some()
+            crate::session::State::Broken(why)
+                if why.contains("worktree was removed") || why == removed_msg.as_ref()
+        ) || ((s.meta.worktree.is_some() || s.meta.folder != s.meta.project)
             && self
                 .held
                 .get(&crate::desk::Place::folder_of(s))
@@ -615,11 +617,21 @@ impl Desk {
                             .variant(ButtonVariant::Primary)
                             .size(ButtonSize::Sm)
                             .icon(CarbonIcon::Add)
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| {
+                            .on_click({
+                                let br = branch.clone();
+                                cx.listener(move |this, _, window, cx| {
                                     this.new_in(place.clone(), window, cx);
-                                },
-                            )),
+                                    if !br.is_empty()
+                                        && let Some(dk) = this.current
+                                        && let Some(ds) =
+                                            this.sessions.at_mut(dk).filter(|ds| ds.is_draft())
+                                    {
+                                        ds.begin = Some(crate::session::Begin::Branch(br.clone()));
+                                        ds.wants_worktree = true;
+                                        cx.notify();
+                                    }
+                                })
+                            }),
                         ),
                     )
                 });

@@ -18,7 +18,6 @@ use u0ui::t3::workspace::{StatBlock, StatsGrid, UsageTexts, UsageWindowBar};
 
 use crate::{
     desk::{Desk, Page, Place},
-    hub::Host,
     pages::Tab,
     store, theme,
     usage::{Limit, Use, Used},
@@ -970,8 +969,12 @@ impl Desk {
                             .hover(|s| s.text_color(theme::role(ColorRole::LinkPrimaryHover)))
                             .child(crate::tr("Manage accounts"))
                             .on_click(move |_, window, cx| {
-                                desk_accts
-                                    .update(cx, |this, cx| this.open_tab(Tab::Agents, window, cx));
+                                desk_accts.update(cx, |this, cx| {
+                                    if let Some(h) = this.pages.usage_host {
+                                        this.set_settings_host(h);
+                                    }
+                                    this.open_tab(Tab::Agents, window, cx);
+                                });
                             }),
                     ),
             );
@@ -1082,7 +1085,6 @@ impl Desk {
             .rows(rows)
             .footer_row(footer);
 
-        let _ = Host::HERE;
         div()
             .id("usage-workspace")
             .flex_1()

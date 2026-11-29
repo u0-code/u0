@@ -495,7 +495,7 @@ impl Desk {
                     let Some(Some(said)) = quoted.get(at).cloned() else {
                         return;
                     };
-                    desk.update(cx, |d, cx| d.put_line(&said, window, cx));
+                    desk.update(cx, |d, cx| d.add_pr_quote_to_thread(said, window, cx));
                 })
                 .on_react(move |ix, emoji, _, cx| {
                     desk_react.update(cx, |d, cx| {
@@ -504,6 +504,76 @@ impl Desk {
                 });
         }
         timeline.into_any_element()
+    }
+
+    /// Send a quoted PR comment or inline diff thread into a thread of the
+    /// PR's repository, switching to `Page::Thread` and preserving any draft
+    /// text already in the composer.
+    fn add_pr_quote_to_thread(
+        &mut self,
+        said: String,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(place) = self.forge.folder.clone() else {
+            return;
+        };
+        if self.is_read_only_host(place.host) {
+            return;
+        }
+        let append_quote =
+            |d: &mut Self, text: &str, window: &mut gpui::Window, cx: &mut Context<Self>| {
+                let cur = d.typed(cx);
+                let next = crate::desk::mention::joined(&cur, text);
+                d.put_line(&next, window, cx);
+                window.focus(
+                    &gpui::Focusable::focus_handle(d.composer.input.read(cx), cx),
+                    cx,
+                );
+            };
+        if self.session().is_some_and(|s| {
+            !s.meta.flags.archived
+                && !self.worktree_removed(s)
+                && s.host == place.host
+                && (s.meta.folder == place.folder || s.meta.project == place.folder)
+        }) {
+            self.page = crate::desk::Page::Thread;
+            append_quote(self, &said, window, cx);
+            cx.notify();
+            return;
+        }
+        if let Some(sk) = self
+            .sessions
+            .all
+            .iter()
+            .filter(|s| {
+                s.host == place.host
+                    && self.listed_now(s)
+                    && !self.worktree_removed(s)
+                    && (s.meta.folder == place.folder || s.meta.project == place.folder)
+            })
+            .max_by_key(|s| (s.meta.folder == place.folder, crate::desk::lists::used(s)))
+            .map(|s| s.key)
+        {
+            self.page = crate::desk::Page::Thread;
+            self.focus_session(sk, window, cx);
+            append_quote(self, &said, window, cx);
+            cx.notify();
+            return;
+        }
+        self.page = crate::desk::Page::Thread;
+        let fill = std::rc::Rc::new(
+            move |d: &mut Self, window: &mut gpui::Window, cx: &mut Context<Self>| {
+                let cur = d.typed(cx);
+                let next = crate::desk::mention::joined(&cur, &said);
+                d.put_line(&next, window, cx);
+                window.focus(
+                    &gpui::Focusable::focus_handle(d.composer.input.read(cx), cx),
+                    cx,
+                );
+            },
+        );
+        self.begin_about(place, None, fill, window, cx);
     }
 
     /// Send your review: a comment where nothing else goes with it, else a
@@ -857,7 +927,7 @@ impl Desk {
                     let desk = desk.clone();
                     move |window, cx| {
                         let Some(quoted) = quoted.clone() else { return };
-                        desk.update(cx, |d, cx| d.put_line(&quoted, window, cx));
+                        desk.update(cx, |d, cx| d.add_pr_quote_to_thread(quoted, window, cx));
                     }
                 });
         }

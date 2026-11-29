@@ -365,9 +365,8 @@ impl Desk {
                 let name = self.project_name(&place);
                 let icon = prefs.icon.or_else(|| self.icon_of(&place));
                 let readonly = self.is_read_only_host(host);
-                let restore_locked = self.settings_readonly(host)
-                    || crate::policy::current().is_err()
-                    || crate::policy::locked("prefs").is_some();
+                let restore_locked =
+                    self.settings_readonly(host) || Self::policy_locked_on(host, "prefs");
                 let restore_place = place.clone();
                 let desk_restore = cx.entity();
                 whole_row(

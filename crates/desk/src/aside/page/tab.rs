@@ -38,6 +38,7 @@ impl Desk {
         let (d_clear_open, d_clear_act) = (cx.entity(), cx.entity());
         let tx = self.tx.clone();
         let clear_alert = AlertDialog::new("page-clear-data-alert")
+            .close_label(crate::tr("Close"))
             .open(self.web.confirm_clear_data)
             .on_open_change(move |open, _, cx| {
                 if !open {

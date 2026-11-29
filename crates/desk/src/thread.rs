@@ -1002,7 +1002,7 @@ impl Desk {
             );
         }
 
-        col = col.child(div().mt(px(16.)).w_full().child(self.start(cx)));
+        col = col.child(div().mt(px(16.)).w_full().child(self.start(cur_host, cx)));
 
         div()
             .id("thread")

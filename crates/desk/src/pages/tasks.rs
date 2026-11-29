@@ -372,9 +372,7 @@ impl Desk {
                     .map(|s| s.key)
             });
             let desk_open = cx.entity();
-            let mut alert = Alert::new("task-last-fail")
-                .variant(AlertVariant::Error)
-                .full_width(true)
+            let mut alert = ui::alert("task-last-fail", AlertVariant::Error)
                 .title(crate::tr_with(
                     "Last run failed %{when}",
                     &[("when", &when_said)],
@@ -951,9 +949,7 @@ impl Desk {
                         .children(last_fail_alert)
                         .when_some(draft.wrong.clone(), |d, why| {
                             d.child(
-                                Alert::new("ed-task-wrong")
-                                    .variant(AlertVariant::Error)
-                                    .full_width(true)
+                                ui::alert("ed-task-wrong", AlertVariant::Error)
                                     .title(crate::tr("Could not save task"))
                                     .words(why),
                             )

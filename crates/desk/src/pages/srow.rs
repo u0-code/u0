@@ -57,6 +57,7 @@ pub struct SRow {
     overridden_by: Option<SharedString>,
     inherited: Option<SharedString>,
     modified: bool,
+    local_policy: bool,
     managed: bool,
     policy: Option<SharedString>,
     error: Option<SharedString>,
@@ -80,6 +81,7 @@ impl SRow {
             overridden_by: None,
             inherited: None,
             modified: false,
+            local_policy: true,
             managed: false,
             policy: None,
             error: None,
@@ -107,6 +109,13 @@ impl SRow {
         self
     }
 
+    /// Scope organization policy checks to `Host::HERE` (`crate::policy` reads
+    /// this Mac's MDM / `/etc/u0/policy.json`, never a paired remote server's).
+    pub fn on_host(mut self, host: crate::hub::Host) -> Self {
+        self.local_policy = host == crate::hub::Host::HERE;
+        self
+    }
+
     /// Check organization policy for `key` (`settings.json` top-level key, or
     /// prefix before `-`/`.`): when locked, marks the row `managed` and records
     /// who locked it; when defaulted, shows who set the policy default.
@@ -126,6 +135,9 @@ impl SRow {
     }
 
     fn add_policy_key(mut self, key: &str) -> Self {
+        if !self.local_policy {
+            return self;
+        }
         if crate::policy::current().is_err() {
             self.disabled = true;
             return self;

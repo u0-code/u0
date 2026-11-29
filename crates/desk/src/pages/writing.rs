@@ -6,7 +6,7 @@ use agent_client_protocol::v1::schema::SessionConfigOptionCategory as Category;
 use gpui::{AnyElement, Context, Entity, SharedString, div, prelude::*, px};
 use u0ui::{
     components::{
-        alert::{Alert, AlertAction, AlertVariant},
+        alert::{AlertAction, AlertVariant},
         badge::{Badge, BadgeSize, BadgeVariant},
         button::{Button as CarbonButton, ButtonSize, ButtonVariant},
         textarea::{Textarea as CarbonTextarea, TextareaState},
@@ -98,9 +98,19 @@ impl Desk {
         ));
 
         let writer_alert = self.writer_health_alert(cx);
-        let banner = self
-            .carbon_settings_banner(Tab::Writing, cx)
-            .or(writer_alert);
+        let banner = match (self.carbon_settings_banner(Tab::Writing, cx), writer_alert) {
+            (Some(top), Some(err)) => Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .w_full()
+                    .child(top)
+                    .child(err)
+                    .into_any_element(),
+            ),
+            (a, b) => a.or(b),
+        };
 
         let desk_voice = cx.entity();
         let desk_guides_tog = cx.entity();
@@ -367,9 +377,7 @@ impl Desk {
             (Stage::Failed(why), _) => Some(why.clone().into()),
             _ => None,
         }?;
-        let mut alert = Alert::new("writer-health-alert")
-            .variant(AlertVariant::Error)
-            .full_width(true)
+        let mut alert = ui::alert("writer-health-alert", AlertVariant::Error)
             .title(crate::tr("The writer did not start"))
             .words(problem);
         if !self.edited_offline() && matches!(slot.auth, Auth::Needed(_)) {
@@ -414,11 +422,7 @@ impl Desk {
     }
 
     pub(crate) fn writer_key_locked(&self, key: &str) -> bool {
-        self.edited_unreadable()
-            || self.edited_offline()
-            || crate::policy::current().is_err()
-            || crate::policy::locked(key).is_some()
-            || crate::policy::locked("writer").is_some()
+        self.edited_locked(&[key, "writer"])
     }
 
     /// The writer: the session's own agent, or one switched on.

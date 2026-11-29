@@ -114,12 +114,29 @@ impl Desk {
     }
 
     /// Whether the settings shown on `host` are read-only (unreadable file,
-    /// broken policy, or offline server).
+    /// broken local policy, read-only paired server, or offline server).
     pub(crate) fn settings_readonly(&self, host: Host) -> bool {
         match self.machine(host) {
-            Some(m) if host != Host::HERE => m.refused.is_some() || m.up != Up::On,
-            _ => self.settings_refused.is_some(),
+            Some(m) if host != Host::HERE => {
+                m.refused.is_some() || m.up != Up::On || m.scope == crate::access::Scope::Read
+            }
+            _ => self.settings_refused.is_some() || crate::policy::current().is_err(),
         }
+    }
+
+    /// Whether this Mac's policy locks `key` on `host` (remote servers enforce
+    /// their own policy, never `Host::HERE`'s).
+    pub(crate) fn policy_locked_on(host: Host, key: &str) -> bool {
+        host == Host::HERE
+            && (crate::policy::current().is_err() || crate::policy::locked(key).is_some())
+    }
+
+    /// Whether editing `keys` on `self.pages.on` is blocked by server state,
+    /// unreadable settings, or local policy (when `self.pages.on == Host::HERE`).
+    pub(crate) fn edited_locked(&self, keys: &[&str]) -> bool {
+        self.settings_readonly(self.pages.on)
+            || (self.pages.on == Host::HERE
+                && keys.iter().any(|k| crate::policy::locked(k).is_some()))
     }
 
     /// Banners shown over the thread area: unreadable policy or

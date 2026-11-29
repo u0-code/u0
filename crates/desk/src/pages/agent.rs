@@ -77,23 +77,26 @@ fn foot() -> Div {
         .px(px(20.))
 }
 
-/// "Managed by" its organisation, at a section's head, where a policy locks `key`.
-fn managed(faces: &Faces, key: &str) -> Option<Div> {
-    crate::policy::locked(key).map(|by| {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(4.))
-            .child(
-                u0ui::icons::Icon::carbon(CarbonIcon::Locked)
-                    .size_length(px(14.))
-                    .color(theme::role(ColorRole::IconSecondary)),
-            )
-            .child(ui::fine(
-                faces,
-                crate::tr_with("Managed by %{by}", &[("by", &by)]),
-            ))
-    })
+/// "Managed by" its organisation, at a section's head, where local policy locks `key`.
+fn managed(host: Host, faces: &Faces, key: &str) -> Option<Div> {
+    (host == Host::HERE)
+        .then(|| crate::policy::locked(key))
+        .flatten()
+        .map(|by| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .child(
+                    u0ui::icons::Icon::carbon(CarbonIcon::Locked)
+                        .size_length(px(14.))
+                        .color(theme::role(ColorRole::IconSecondary)),
+                )
+                .child(ui::fine(
+                    faces,
+                    crate::tr_with("Managed by %{by}", &[("by", &by)]),
+                ))
+        })
 }
 
 /// Truncate long paths cleanly in the middle without emitting Markdown backticks.
@@ -120,10 +123,7 @@ impl Desk {
     /// policy locks it, the settings file did not read, or the server they
     /// are of is out of reach.
     fn held(&self, key: &str) -> bool {
-        crate::policy::current().is_err()
-            || crate::policy::locked(key).is_some()
-            || self.edited_unreadable()
-            || self.edited_offline()
+        self.edited_locked(&[key])
     }
 
     /// Whether the agent sub-page for `id` on `host` matches `query`.
@@ -232,6 +232,7 @@ impl Desk {
             let show_cmd = all_sections || self.agent_section_matches(host, id, "command", &q);
             let show_models = all_sections || self.agent_section_matches(host, id, "models", &q);
             column
+                .children(self.carbon_settings_banner(super::Tab::Agents, cx))
                 .child(self.agent_head(faces, host, id, cx))
                 .children(self.agent_alerts(host, id, cx))
                 .when(show_accts, |d| {
@@ -417,7 +418,11 @@ impl Desk {
                                     (this.projects().into_iter())
                                         .find(|p| p.host == host && !this.is_scratch(p))
                                 })
-                                .or_else(|| this.scratch(host));
+                                .or_else(|| {
+                                    (!this.home_on(host).as_os_str().is_empty()).then(|| {
+                                        crate::desk::Place::new(host, this.scratch_dir(host))
+                                    })
+                                });
                             if let Some(place) = place {
                                 this.close_settings(window, cx);
                                 this.new_session(&a, place, window, cx);
@@ -662,7 +667,7 @@ impl Desk {
         let mut section = SettingsSection::new(crate::tr("Accounts")).description(crate::tr(
             "Another account is the agent run again with its own sign-in and settings, side by side with this one. A thread begun in it stays with it.",
         ));
-        if let Some(by) = managed(faces, "enabled").or_else(|| managed(faces, "env")) {
+        if let Some(by) = managed(host, faces, "enabled").or_else(|| managed(host, faces, "env")) {
             section = section.action(by);
         }
 
@@ -895,7 +900,7 @@ impl Desk {
         let mut section = SettingsSection::new(crate::tr("Variables")).description(crate::tr(
             "Set in the agent's environment as it starts. A secret one is kept in the macOS Keychain, never in u0's files; a value may be a 1Password reference, read by op as it starts.",
         ));
-        if let Some(by) = managed(faces, "env") {
+        if let Some(by) = managed(host, faces, "env") {
             section = section.action(by);
         }
         for (n, (name, value)) in self
@@ -1271,7 +1276,7 @@ impl Desk {
             .description(crate::tr(
                 "Offered in the composer too; the agent may refuse unknown ids.",
             ))
-            .when_some(managed(faces, "models"), SettingsSection::action)
+            .when_some(managed(host, faces, "models"), SettingsSection::action)
             .when(any, |s| s.child(chips))
             .child(
                 foot()

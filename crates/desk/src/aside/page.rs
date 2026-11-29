@@ -228,6 +228,7 @@ impl Desk {
         self.web.dismissed_serve.remove(&key);
         match self.web.pages.get_mut(&key) {
             Some(page) => {
+                page.unreached = None;
                 page.opened.replace(address.clone());
                 if let Some(view) = &page.view {
                     view.update(cx, |v, _| v.load_url(&address));
@@ -262,6 +263,9 @@ impl Desk {
         match went {
             Went::At(address) => {
                 if let Some(page) = self.web.pages.get_mut(&key) {
+                    if page.address != address {
+                        page.unreached = None;
+                    }
                     page.address = address;
                 }
             }
@@ -270,16 +274,17 @@ impl Desk {
                     .web
                     .pages
                     .get_mut(&key)
-                    .filter(|p| p.address == address)
+                    .filter(|p| p.address == address || *p.opened.borrow() == address)
                 {
                     // Something answers again: the page is loaded afresh.
                     if answered
                         && page.unreached.take().is_some()
                         && let Some(view) = &page.view
                     {
-                        view.update(cx, |v, _| v.load_url(&address));
+                        let target = page.address.clone();
+                        view.update(cx, |v, _| v.load_url(&target));
                     }
-                    if !answered {
+                    if !answered && page.address == address {
                         page.unreached = Some(address);
                     }
                 }

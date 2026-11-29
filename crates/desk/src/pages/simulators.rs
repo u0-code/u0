@@ -44,7 +44,7 @@ impl Desk {
         let off = self.edited().agent_devices == DeviceAccess::Off;
         let max_sims = self.edited().max_simulators.clamp(1, 8);
         let default_max = Settings::default().max_simulators;
-        let (d_ad1, d_ad2, d_ad3) = (cx.entity(), cx.entity(), cx.entity());
+        let (d_ad1, d_ad2) = (cx.entity(), cx.entity());
         let (d_ms1, d_ms2) = (cx.entity(), cx.entity());
 
         let agent_devices_val = self.edited().agent_devices;
@@ -77,7 +77,6 @@ impl Desk {
                     });
                 },
             );
-        let _ = d_ad3;
 
         let mut max_sims_row = self
             .srow(

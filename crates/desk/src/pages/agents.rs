@@ -24,7 +24,7 @@ use u0ui::{
     tokens::ColorRole,
     u0::{
         primitives::Stepper,
-        settings::{AgentRow, AgentState},
+        settings::{AgentRow, AgentRowTexts, AgentState},
     },
 };
 
@@ -630,11 +630,7 @@ impl Desk {
             );
         let desk_del = cx.entity();
         let cid = id.to_owned();
-        let custom_locked = crate::policy::locked("custom_agents").is_some()
-            || crate::policy::locked("enabled").is_some()
-            || crate::policy::current().is_err()
-            || self.edited_unreadable()
-            || self.edited_offline();
+        let custom_locked = self.edited_locked(&["custom_agents", "enabled"]);
         div()
             .flex()
             .flex_col()
@@ -716,14 +712,8 @@ impl Desk {
                 crate::tr("A second Codex or Claude account is its own instance."),
             ));
 
-        let readonly =
-            crate::policy::current().is_err() || self.edited_unreadable() || self.edited_offline();
-        let custom_locked = crate::policy::locked("custom_agents").is_some()
-            || crate::policy::locked("enabled").is_some()
-            || readonly;
-        let accounts_locked = crate::policy::locked("enabled").is_some()
-            || crate::policy::locked("env").is_some()
-            || readonly;
+        let custom_locked = self.edited_locked(&["custom_agents", "enabled"]);
+        let accounts_locked = self.edited_locked(&["enabled", "env"]);
         if self.pages.show_add_custom_agent {
             box_div = box_div
                 .child(
@@ -934,13 +924,26 @@ impl Desk {
         );
 
         let offline = self.edited_offline();
-        let enabled_locked = crate::policy::locked("enabled").is_some()
-            || crate::policy::current().is_err()
-            || self.edited_unreadable()
-            || offline;
+        let enabled_locked = self.edited_locked(&["enabled"]);
         let switch_shown =
             agent_state != AgentState::Missing && !matches!(stage, Some(Stage::Installing(_)));
         let mark = ui::mark(crate::fonts::faces(cx), &self.mark_of(&id), 24.);
+        let agent_texts = AgentRowTexts {
+            installing: crate::tr("Installing"),
+            updating: crate::tr("Updating"),
+            not_installed: crate::tr("Not installed"),
+            signed_in: crate::tr("Signed in"),
+            accounts: std::rc::Rc::new(|n| crate::tr_with(" · %{n} accounts", &[("n", &n)])),
+            not_signed_in: crate::tr("Not signed in"),
+            available: std::rc::Rc::new(|v| {
+                crate::tr_with("· %{version} available", &[("version", &v)])
+            }),
+            install: crate::tr("Install"),
+            update: crate::tr("Update"),
+            sign_in: crate::tr("Sign in"),
+            cancel: crate::tr("Cancel"),
+            enabled: std::rc::Rc::new(|name| crate::tr_with("%{name} enabled", &[("name", &name)])),
+        };
         let mut row = AgentRow::new(
             SharedString::from(format!("reg-agent-{}-{id}", host.0)),
             self.name_of(&id),
@@ -953,6 +956,7 @@ impl Desk {
         .signed_in(matches!(auth, Some(Auth::Ready)))
         .accounts(accounts)
         .latest(e.version.clone())
+        .texts(agent_texts)
         .on_install(move |window, cx| {
             let id = id_inst.clone();
             d_inst.update(cx, |this, cx| {
@@ -1104,10 +1108,7 @@ impl Desk {
             })
             .collect();
         let desk_toggle = cx.entity();
-        let models_locked = self.edited_offline()
-            || self.edited_unreadable()
-            || crate::policy::current().is_err()
-            || crate::policy::locked("hidden_models").is_some();
+        let models_locked = self.edited_locked(&["hidden_models"]);
 
         let rows: Vec<DataTableRow> = entries
             .into_iter()

@@ -168,7 +168,7 @@ impl Desk {
             ]);
         }
         // The layout buttons stand over the right column, while it shows.
-        if left_inset > 20. && self.settings.sidebar_hidden {
+        if left_inset > 20. && !self.left_shown {
             bar = bar.child(Self::sidebar_folded(!self.panes.right, cx));
         }
         let title_color = if focused {
@@ -420,6 +420,7 @@ impl Desk {
                     .border_r_1()
                     .border_color(theme::role(ColorRole::BorderSubtle01))
                     .child(self.split_pane_header(faces, cur, true, first_inset, cx))
+                    .children(self.thread_banners(faces, cx))
                     .children(
                         cur_guest
                             .then(|| self.guest_thread_header(faces, col))
@@ -447,6 +448,7 @@ impl Desk {
                     .border_color(theme::role(ColorRole::BorderSubtle01))
             })
             .child(self.split_pane_header(faces, cur, true, focused_inset, cx))
+            .children(self.thread_banners(faces, cx))
             .children(
                 cur_guest
                     .then(|| self.guest_thread_header(faces, col))
