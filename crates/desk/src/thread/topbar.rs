@@ -456,31 +456,22 @@ impl Desk {
         };
 
         let main_action_desk = desk.clone();
-        let main_target_url = running_dev.map(|d| (d.host, d.url.clone()));
+        let main_target_addr = running_dev.map(|d| (d.host, d.printed.clone()));
         let main_script_name = running_script
             .clone()
             .or_else(|| s.scripts.first().map(|x| x.name.clone()));
 
         let mut combo = ComboButton::new("tb-run", main_label)
+            .variant(ButtonVariant::Ghost)
             .size(ComboButtonSize::Sm)
+            .compact(true)
+            .label_style(TypeStyle::Code01)
             .menu_label(crate::tr("Scripts"))
             .on_click(move |_, window, cx| {
                 main_action_desk.update(cx, |this, cx| {
-                    if let Some((host, url)) = &main_target_url {
-                        #[cfg(target_os = "macos")]
-                        {
-                            let to = this.pages_to();
-                            this.open_address(*host, url.clone(), to, cx);
-                        }
-                        #[cfg(not(target_os = "macos"))]
-                        {
-                            let _ = (host, url);
-                            if let Some(id) = running_id {
-                                this.drawer.on = Some(id);
-                                this.drawer.open = true;
-                                cx.notify();
-                            }
-                        }
+                    if let Some((host, printed)) = &main_target_addr {
+                        let to = this.pages_to();
+                        this.open_address(*host, printed.clone(), to, cx);
                     } else if let Some(id) = running_id {
                         this.drawer.on = Some(id);
                         this.drawer.open = true;
@@ -491,6 +482,15 @@ impl Desk {
                     }
                 });
             });
+        if running_id.is_some() {
+            combo = combo.leading(
+                div()
+                    .size(px(8.))
+                    .flex_none()
+                    .rounded_full()
+                    .bg(theme::role(ColorRole::SupportSuccess)),
+            );
+        }
 
         let mut has_items = false;
         if let Some(name) = &running_name {

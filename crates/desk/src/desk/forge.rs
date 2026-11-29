@@ -673,6 +673,13 @@ impl Desk {
         if self.is_read_only_host(place.host) {
             return;
         }
+        if self.forge.kind == Kind::Pr {
+            self.forge.pr.in_flight_acts.push_back((
+                place.clone(),
+                n,
+                matches!(&act, Act::Review { .. }),
+            ));
+        }
         let name = format!("{act:?}");
         let name = name.split(['(', ' ', '{']).next().unwrap_or("");
         self.forge.doing = Some(crate::tr(name).into());
@@ -1016,10 +1023,26 @@ impl Desk {
         }
         if let Answer::Acted(n, result) = answer {
             let what = self.forge.doing.take().unwrap_or_default();
-            let was_reviewing = std::mem::take(&mut self.forge.pr.reviewing);
+            let matched_act = (self.forge.kind == Kind::Pr)
+                .then(|| {
+                    let pos = self
+                        .forge
+                        .pr
+                        .in_flight_acts
+                        .iter()
+                        .position(|(p, num, _)| {
+                            p == folder && n.is_none_or(|acted| acted == *num)
+                        })?;
+                    self.forge.pr.in_flight_acts.remove(pos)
+                })
+                .flatten();
             match result {
                 Ok(said) => {
-                    if was_reviewing {
+                    if let Some((act_place, act_n, true)) = matched_act
+                        && self.forge.chosen == Some(act_n)
+                        && self.forge.chosen_in.as_ref().or(self.forge.folder.as_ref())
+                            == Some(&act_place)
+                    {
                         self.forge.pr.lines.clear();
                         self.forge.pr.line_times.clear();
                     }

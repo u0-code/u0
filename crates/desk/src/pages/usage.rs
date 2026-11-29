@@ -337,6 +337,30 @@ impl Desk {
             self.pages.usage_host
         };
 
+        let mut project_items: Vec<ListItem> =
+            vec![ListItem::labeled("__all__", crate::tr("All projects"))];
+        let mut seen_folders: Vec<PathBuf> = Vec::new();
+        for p in self.projects() {
+            if host_filter.is_some_and(|h| p.host != h)
+                || p.folder.as_os_str().is_empty()
+                || self.is_scratch(&p)
+            {
+                continue;
+            }
+            if !seen_folders.contains(&p.folder) {
+                seen_folders.push(p.folder.clone());
+                project_items.push(ListItem::labeled(
+                    p.folder.to_string_lossy().into_owned(),
+                    self.project_name(&Place::new(p.host, p.folder)),
+                ));
+            }
+        }
+        let active_project = self
+            .pages
+            .usage_project
+            .as_ref()
+            .filter(|pf| seen_folders.contains(pf));
+
         // Filter sessions by selected project & machine.
         let matching_sessions: Vec<_> = self
             .sessions
@@ -344,11 +368,7 @@ impl Desk {
             .iter()
             .filter(|s| {
                 host_filter.is_none_or(|h| s.host == h)
-                    && self
-                        .pages
-                        .usage_project
-                        .as_ref()
-                        .is_none_or(|p| &s.meta.project == p)
+                    && active_project.is_none_or(|p| &s.meta.project == p)
             })
             .collect();
         let total_threads = matching_sessions.len();
@@ -603,22 +623,7 @@ impl Desk {
             switcher = switcher.item(ToggleGroupItem::new(key).child(crate::tr(label)));
         }
 
-        let mut project_items: Vec<ListItem> =
-            vec![ListItem::labeled("__all__", crate::tr("All projects"))];
-        let mut seen_folders: Vec<PathBuf> = Vec::new();
-        for p in self.projects() {
-            if p.folder.as_os_str().is_empty() || self.is_scratch(&p) {
-                continue;
-            }
-            if !seen_folders.contains(&p.folder) {
-                seen_folders.push(p.folder.clone());
-                project_items.push(ListItem::labeled(
-                    p.folder.to_string_lossy().into_owned(),
-                    self.project_name(&Place::new(p.host, p.folder)),
-                ));
-            }
-        }
-        let proj_val: SharedString = self.pages.usage_project.as_ref().map_or_else(
+        let proj_val: SharedString = active_project.map_or_else(
             || "__all__".into(),
             |p| p.to_string_lossy().into_owned().into(),
         );
@@ -987,7 +992,7 @@ impl Desk {
                             .child(crate::tr("Manage accounts"))
                             .on_click(move |_, window, cx| {
                                 desk_accts.update(cx, |this, cx| {
-                                    if let Some(h) = this.pages.usage_host {
+                                    if !in_settings && let Some(h) = this.pages.usage_host {
                                         this.set_settings_host(h);
                                     }
                                     this.open_tab(Tab::Agents, window, cx);
@@ -1105,57 +1110,96 @@ impl Desk {
         let q = query.trim();
         let parsed_q = crate::desk::rank::Query::new(q);
         let matches_q = |text: &str| crate::desk::rank::terms(&parsed_q, text, &[], true).is_some();
+        let show_stats = !in_settings
+            || q.is_empty()
+            || matches_q("tokens turns threads cache limit pauses summary")
+            || matches_q(&crate::tr("Tokens"))
+            || matches_q(&crate::tr("Turns"))
+            || matches_q(&crate::tr("Threads"))
+            || matches_q(&crate::tr("Paused by limits"));
         let show_daily = !in_settings
             || q.is_empty()
             || matches_q("daily tokens chart graph usage")
+            || matches_q(&crate::tr("Tokens per day"))
             || top_agents.iter().any(|(name, _, _)| matches_q(name));
         let show_limits = !in_settings
             || q.is_empty()
             || matches_q("subscription limits quota accounts pace")
+            || matches_q(&crate::tr("Subscription limits"))
+            || matches_q(&crate::tr("Manage accounts"))
             || limits
                 .iter()
                 .any(|((agent, label), _)| matches_q(&self.name_of(agent)) || matches_q(label));
         let show_models = !in_settings
             || q.is_empty()
             || matches_q("by model tokens input output cache")
+            || matches_q(&crate::tr("By model"))
             || model_rows
                 .iter()
                 .any(|((m, a), _)| matches_q(m) || matches_q(a));
+        let search_empty = in_settings
+            && !q.is_empty()
+            && !show_stats
+            && !show_daily
+            && !show_limits
+            && !show_models;
         let settings_banner = in_settings
             .then(|| self.carbon_settings_banner(super::Tab::Usage, cx))
             .flatten();
 
+        let page_id = if in_settings {
+            self.page_id("settings-usage")
+        } else {
+            SharedString::from("usage-workspace")
+        };
+        let scroll_id = if in_settings {
+            SharedString::from(format!("settings-page-scroll-{page_id}"))
+        } else {
+            SharedString::from("usage-workspace-scroll")
+        };
+
         div()
-            .id("usage-workspace")
+            .id(page_id.clone())
             .flex_1()
             .min_h_0()
-            .overflow_y_scrollbar()
+            .map(|d| {
+                if in_settings {
+                    d.pt(px(24.)).px(px(32.)).pb(px(48.))
+                } else {
+                    d
+                }
+            })
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(16.))
+                    .gap(px(if in_settings { 24. } else { 16. }))
                     .w_full()
                     .map(|d| {
                         if in_settings {
-                            d.max_w(px(720.)).mx_auto().pt(px(28.)).pb(px(48.)).px(px(32.))
+                            d.max_w(px(720.)).mx_auto()
                         } else {
                             d.max_w(px(1040.)).pt(px(28.)).pb(px(32.)).px(px(40.))
                         }
                     })
-                    .children(settings_banner)
-                    .child(
+                    .child(if in_settings {
+                        u0ui::t3::shell::WorkspacePageHeader::new(
+                            (gpui::ElementId::from(page_id), "head"),
+                            crate::tr("Usage"),
+                        )
+                        .settings(true)
+                        .description(crate::tr(
+                            "As each agent reported them; u0 adds no figures or prices.",
+                        ))
+                        .into_any_element()
+                    } else {
                         div()
                             .flex()
                             .flex_col()
                             .gap(px(6.))
                             .child(
                                 div()
-                                    .type_style(if in_settings {
-                                        TypeStyle::Heading03
-                                    } else {
-                                        TypeStyle::Heading04
-                                    })
+                                    .type_style(TypeStyle::Heading04)
                                     .text_color(theme::role(ColorRole::TextPrimary))
                                     .child(crate::tr("Usage")),
                             )
@@ -1166,21 +1210,50 @@ impl Desk {
                                     .child(crate::tr(
                                         "As each agent reported them; u0 adds no figures or prices.",
                                     )),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(div().flex_none().child(switcher))
-                            .child(div().w(px(168.)).flex_none().child(project_select))
-                            .when(!in_settings, |d| {
-                                d.child(div().w(px(168.)).flex_none().child(machine_select))
-                            }),
-                    )
+                            )
+                            .into_any_element()
+                    })
+                    .children(settings_banner)
+                    .when(!search_empty, |col| {
+                        col.child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(div().flex_none().child(switcher))
+                                .child(div().w(px(168.)).flex_none().child(project_select))
+                                .when(!in_settings, |d| {
+                                    d.child(div().w(px(168.)).flex_none().child(machine_select))
+                                }),
+                        )
+                    })
                     .map(|col| {
+                        if search_empty {
+                            use u0ui::components::empty::{
+                                Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle,
+                            };
+                            let media = EmptyMedia::new();
+                            let icon_color = media.icon_color();
+                            return col.child(
+                                Empty::new().child(
+                                    EmptyHeader::new()
+                                        .child(
+                                            media.child(
+                                                u0ui::icons::Icon::carbon(
+                                                    u0ui::icons::CarbonIcon::Search,
+                                                )
+                                                .size_length(px(32.))
+                                                .color(icon_color),
+                                            ),
+                                        )
+                                        .child(EmptyTitle::new(crate::tr("No matching settings")))
+                                        .child(EmptyDescription::new(crate::tr(
+                                            "Try another word, or clear the search.",
+                                        ))),
+                                ),
+                            );
+                        }
                         if empty {
                             return col.child(self.usage_nothing(cx));
                         }
@@ -1199,7 +1272,7 @@ impl Desk {
                                 .child(daily_card)
                                 .child(limits_card)
                         };
-                        col.child(stats)
+                        col.when(show_stats, |d| d.child(stats))
                             .when(!in_settings || show_daily || show_limits, |d| {
                                 d.child(charts_section)
                             })
@@ -1239,6 +1312,8 @@ impl Desk {
                             })
                     }),
             )
+            .overflow_y_scrollbar()
+            .id(scroll_id)
     }
 
     /// No agent said anything in the period: said so, and from a day,

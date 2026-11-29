@@ -205,7 +205,7 @@ impl Desk {
         &self,
         s: &Session,
         focused: bool,
-        left_inset: f32,
+        (left_inset, is_leftmost): (f32, bool),
         header_width: f32,
         right_shown: bool,
         window: &Window,
@@ -233,7 +233,7 @@ impl Desk {
                 BoxShadow::new(px(0.), px(-1.), theme::role(ColorRole::BorderInteractive)).inset(),
             ]);
         }
-        if left_inset > 20. && !self.left_shown {
+        if is_leftmost && !self.left_shown {
             bar = bar.child(Self::sidebar_folded(cx));
         }
         let narrow_head = header_width < 460.;
@@ -331,7 +331,7 @@ impl Desk {
         &self,
         faces: &Faces,
         s: &Session,
-        left_inset: f32,
+        left_pos: (f32, bool),
         pane_width: f32,
         right_shown: bool,
         window: &Window,
@@ -394,15 +394,7 @@ impl Desk {
             .min_w(px(0.))
             .h_full()
             .overflow_hidden()
-            .child(self.split_pane_header(
-                s,
-                false,
-                left_inset,
-                pane_width,
-                right_shown,
-                window,
-                cx,
-            ))
+            .child(self.split_pane_header(s, false, left_pos, pane_width, right_shown, window, cx))
             .child(
                 div()
                     .id("split-other-scroll")
@@ -497,7 +489,7 @@ impl Desk {
                     .child(self.split_pane_header(
                         cur,
                         true,
-                        first_inset,
+                        (first_inset, true),
                         pane_width,
                         right_shown,
                         window,
@@ -516,8 +508,16 @@ impl Desk {
         }
         let half = ((pane_width - 1.) / 2.).max(240.);
         let col = self.settings.width.column(half);
-        let focused_inset = if sp.other_left { 16. } else { first_inset };
-        let other_inset = if sp.other_left { first_inset } else { 16. };
+        let focused_pos = if sp.other_left {
+            (16., false)
+        } else {
+            (first_inset, true)
+        };
+        let other_pos = if sp.other_left {
+            (first_inset, true)
+        } else {
+            (16., false)
+        };
         let focused_pane = div()
             .relative()
             .flex()
@@ -530,7 +530,7 @@ impl Desk {
                 d.border_r_1()
                     .border_color(theme::role(ColorRole::BorderSubtle01))
             })
-            .child(self.split_pane_header(cur, true, focused_inset, half, right_shown, window, cx))
+            .child(self.split_pane_header(cur, true, focused_pos, half, right_shown, window, cx))
             .children(self.thread_banners(faces, cx))
             .children(
                 cur_guest
@@ -541,7 +541,7 @@ impl Desk {
             .child(self.composer(faces, col, window, cx))
             .children(self.drawer(faces, cell, window, cx));
         let other_pane = self
-            .split_other_pane(faces, other, other_inset, half, right_shown, window, cx)
+            .split_other_pane(faces, other, other_pos, half, right_shown, window, cx)
             .when(sp.other_left, |d| {
                 d.border_r_1()
                     .border_color(theme::role(ColorRole::BorderSubtle01))

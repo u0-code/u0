@@ -660,6 +660,11 @@ impl Desk {
                 }
             }
             Event::Held { folder, held } => {
+                for s in self.sessions.all.iter_mut().filter(|s| {
+                    s.host == host && (s.meta.folder == folder || s.meta.project == folder)
+                }) {
+                    s.scripts.clone_from(&held.scripts);
+                }
                 self.held.insert(at(folder), held);
             }
             Event::Placed { key, starts } => {

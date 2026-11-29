@@ -2366,7 +2366,6 @@ impl Desk {
                 self.call(on, Call::Secrets);
             }
             crate::pages::Tab::Usage => {
-                self.pages.usage_host = (self.machines.len() > 1).then_some(on);
                 self.read_used();
             }
             crate::pages::Tab::Diagnostics => {
@@ -2806,7 +2805,7 @@ impl Render for Desk {
             gpui::size(px(pane), window.viewport_size().height),
         );
         let cell = crate::thread::drawer::grid(window, &faces, self.settings.terminal_size);
-        let split_middle = (self.page == Page::Thread)
+        let split_middle = (self.page == Page::Thread && !whole)
             .then(|| {
                 self.split_middle(
                     &faces,

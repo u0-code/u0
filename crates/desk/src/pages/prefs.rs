@@ -419,14 +419,7 @@ impl Desk {
             Tab::Devices => self.devices_tab(query, faces, cx),
             Tab::Tasks => self.tasks_tab(query, faces, cx),
             Tab::Workflows => self.workflows_settings_tab(query, faces, cx),
-            Tab::Usage => div()
-                .id(self.page_id("settings-usage"))
-                .flex_1()
-                .min_h(px(0.))
-                .flex()
-                .flex_col()
-                .child(self.usage_page(true, query, cx))
-                .into_any_element(),
+            Tab::Usage => self.usage_page(true, query, cx).into_any_element(),
             Tab::Telemetry => self.telemetry_tab(query, faces, cx),
             Tab::Labs => self.labs_tab(query, faces, cx),
             Tab::About => self.about_tab(query, faces, cx),

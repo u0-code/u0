@@ -1337,34 +1337,35 @@ impl Desk {
             let has_saved_secret = self
                 .saved_hook(task_id)
                 .is_some_and(|old| old.signed && old.token == *token);
-            let initial_sec = if !draft.secret.is_empty() {
-                draft.secret.clone()
-            } else if has_saved_secret {
-                "••••••••".into()
+            let initial_sec = draft.secret.clone();
+            let sec_placeholder = if has_saved_secret {
+                SharedString::from("••••••••")
             } else {
-                String::new()
+                crate::tr("Its secret, as the sender has it")
             };
             out = out.child(
-                SecretField::new(SharedString::from(format!("ed-hook-secret-{task_id}")))
-                    .label(crate::tr("Secret, as the sender has it"))
-                    .level(LayerLevel::Two)
-                    .source(if has_saved_secret && draft.secret.is_empty() {
-                        SecretSource::Keychain
-                    } else {
-                        SecretSource::Plain
-                    })
-                    .sources([SecretSource::Plain, SecretSource::Keychain])
-                    .value(initial_sec)
-                    .placeholder(crate::tr("Its secret, as the sender has it"))
-                    .show_labels(crate::tr("Show value"), crate::tr("Hide value"))
-                    .on_change(move |val, _, cx| {
-                        let s = val.to_string();
-                        desk_sec.update(cx, |this, _| {
-                            if let Some(d) = &mut this.tasks.draft {
-                                d.secret = s;
-                            }
-                        });
-                    }),
+                SecretField::new(SharedString::from(format!(
+                    "ed-hook-secret-{task_id}-{token}"
+                )))
+                .label(crate::tr("Secret, as the sender has it"))
+                .level(LayerLevel::Two)
+                .source(if has_saved_secret && draft.secret.is_empty() {
+                    SecretSource::Keychain
+                } else {
+                    SecretSource::Plain
+                })
+                .sources([SecretSource::Plain, SecretSource::Keychain])
+                .value(initial_sec)
+                .placeholder(sec_placeholder)
+                .show_labels(crate::tr("Show value"), crate::tr("Hide value"))
+                .on_change(move |val, _, cx| {
+                    let s = val.to_string();
+                    desk_sec.update(cx, |this, _| {
+                        if let Some(d) = &mut this.tasks.draft {
+                            d.secret = s;
+                        }
+                    });
+                }),
             );
         } else {
             out = out.child(

@@ -333,7 +333,8 @@ impl Desk {
             ],
         };
         let desk = cx.entity();
-        let review = ReviewForm::new("pr-review")
+        let review_id = SharedString::from(format!("pr-review-{}-{}", d.item.number, d.item.url));
+        let review = ReviewForm::new(review_id)
             .flat(true)
             .texts(texts)
             .submit_label(if lines > 0 {
@@ -621,7 +622,6 @@ impl Desk {
                 lines,
             },
         };
-        self.forge.pr.reviewing = matches!(&act, Act::Review { .. });
         self.act_forge(act, cx);
     }
 
@@ -883,7 +883,8 @@ impl Desk {
                 })
                 .collect();
             let mut view = DiffView::new(SharedString::from(format!("pr-dfv-{fix}-{path}")))
-                .comment_label(crate::tr("Comment on this line"));
+                .comment_label(crate::tr("Comment on this line"))
+                .comment_added_only(true);
             let mut seen_annos = std::collections::HashSet::<u64>::new();
             for (hi, hunk) in hunks.iter().enumerate() {
                 for pass_new_only in [true, false] {
@@ -1242,7 +1243,16 @@ impl Desk {
                                 .size(ButtonSize::Sm)
                                 .icon(CarbonIcon::Code)
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.forge.pr.collapsed.remove(&target_file);
+                                    let clean = target_file
+                                        .split(':')
+                                        .next()
+                                        .unwrap_or(&target_file)
+                                        .trim_start_matches("./");
+                                    let suffix = format!("/{clean}");
+                                    this.forge
+                                        .pr
+                                        .collapsed
+                                        .retain(|p| p != clean && !p.ends_with(&suffix));
                                     this.forge.tab = Tab::Code;
                                     cx.notify();
                                 }))

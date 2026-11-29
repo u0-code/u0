@@ -82,10 +82,33 @@ fn disk_free(path: &Path) -> u64 {
 
 /// Measure each part of `home` and `kept`, what tidying it can reclaim, and
 /// how much free space remains on the disk.
+fn active_run_worktrees(home: &Path) -> Vec<PathBuf> {
+    crate::workflows::load_runs(home)
+        .map(|runs| {
+            runs.runs
+                .into_iter()
+                .filter(|r| !r.over())
+                .flat_map(|r| {
+                    r.worktree.into_iter().flat_map(|w| {
+                        std::iter::once(w.path).chain(w.repos.into_iter().map(|s| s.path))
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 pub fn report(home: &Path, kept: &Kept) -> StorageReport {
     let repos: Vec<PathBuf> = (kept.projects.iter())
         .flat_map(|f| git::project_repos(f))
         .collect();
+    let run_wts = active_run_worktrees(home);
+    let is_kept_wt = |wt_path: &Path| {
+        kept.worktrees
+            .iter()
+            .chain(run_wts.iter())
+            .any(|k| wt_path.starts_with(k) || k.starts_with(wt_path))
+    };
     let mut wt_total = 0u64;
     let mut wt_clean = 0u64;
     let mut wt_count = 0usize;
@@ -94,7 +117,7 @@ pub fn report(home: &Path, kept: &Kept) -> StorageReport {
             wt_count += 1;
             let bytes = size(&wt.path);
             wt_total += bytes;
-            if !kept.worktrees.iter().any(|k| wt.path.starts_with(k)) {
+            if !is_kept_wt(&wt.path) {
                 wt_clean += bytes;
             }
         }
@@ -259,10 +282,16 @@ pub fn tidy(home: &Path, what: Tidy, kept: &Kept) -> String {
             format!("{n} record{} removed", if n == 1 { "" } else { "s" })
         }
         Tidy::Worktrees => {
+            let run_wts = active_run_worktrees(home);
             let (mut gone, mut left) = (0, 0);
             for repo in &repos {
                 for wt in git::worktrees(repo, &kept.under) {
-                    if kept.worktrees.iter().any(|k| wt.path.starts_with(k)) {
+                    if kept
+                        .worktrees
+                        .iter()
+                        .chain(run_wts.iter())
+                        .any(|k| wt.path.starts_with(k) || k.starts_with(&wt.path))
+                    {
                         continue;
                     }
                     // `git worktree remove` keeps one with changes.

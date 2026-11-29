@@ -392,9 +392,17 @@ impl Desk {
     }
 
     fn kept_on(&self, host: crate::hub::Host) -> crate::tidy::Kept {
+        let under = self.worktree_folders(host);
         let there = || self.sessions.all.iter().filter(move |s| s.host == host);
         let mut worktrees: Vec<std::path::PathBuf> = there()
-            .filter_map(|s| s.meta.worktree.as_ref().map(|w| w.path.clone()))
+            .flat_map(|s| {
+                let from_meta = s.meta.worktree.as_ref().map(|w| w.path.clone());
+                let from_folder = under
+                    .iter()
+                    .any(|u| s.meta.folder.starts_with(u) && s.meta.folder != *u)
+                    .then(|| s.meta.folder.clone());
+                from_meta.into_iter().chain(from_folder)
+            })
             .collect();
         if host == self.flows_host() {
             worktrees.extend(
@@ -416,7 +424,7 @@ impl Desk {
                 .filter_map(|s| Some((s.meta.agent.clone(), s.meta.id.as_ref()?.0.to_string())))
                 .collect(),
             worktrees,
-            under: self.worktree_folders(host),
+            under,
             projects: self.settings_on(host).folders.clone(),
             uids: there()
                 .filter(|s| !s.turns.is_empty())

@@ -277,9 +277,12 @@ pub fn project_env(
         let Some(d) = dir else {
             return false;
         };
-        r.projects
-            .iter()
-            .any(|p| d.starts_with(p) || main_root.as_ref().is_some_and(|m| m.starts_with(p)))
+        r.projects.iter().any(|p| {
+            d.starts_with(p)
+                || main_root.as_ref().is_some_and(|m| {
+                    m.starts_with(p) || std::fs::canonicalize(p).is_ok_and(|cp| m.starts_with(&cp))
+                })
+        })
     };
     let mut out = BTreeMap::new();
     for r in refs.iter().filter(|r| ref_allowed(r)) {

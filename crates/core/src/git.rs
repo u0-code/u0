@@ -1529,6 +1529,14 @@ pub fn common_git_dir(dir: &Path) -> Option<PathBuf> {
 /// Resolve the main repository or multi-repo workspace root for `dir`
 /// without spawning `git` subprocesses.
 pub fn main_project_root(dir: &Path) -> Option<PathBuf> {
+    fn git_dir_owner(common: &Path) -> Option<PathBuf> {
+        common
+            .ancestors()
+            .find(|a| a.file_name().is_some_and(|n| n == ".git"))
+            .and_then(Path::parent)
+            .or_else(|| common.parent())
+            .map(Path::to_path_buf)
+    }
     fn first_subrepo(cur: &Path, depth: usize) -> Option<PathBuf> {
         for entry in std::fs::read_dir(cur).ok()?.flatten() {
             let p = entry.path();
@@ -1551,11 +1559,11 @@ pub fn main_project_root(dir: &Path) -> Option<PathBuf> {
         None
     }
     if let Some(common) = common_git_dir(dir) {
-        return common.parent().map(Path::to_path_buf);
+        return git_dir_owner(&common);
     }
     let sub = first_subrepo(dir, 2)?;
     let rel = sub.strip_prefix(dir).ok()?;
-    let mut main = common_git_dir(&sub)?.parent()?.to_path_buf();
+    let mut main = git_dir_owner(&common_git_dir(&sub)?)?;
     for _ in rel.components() {
         main = main.parent()?.to_path_buf();
     }

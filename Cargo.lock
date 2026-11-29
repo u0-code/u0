@@ -9863,9 +9863,9 @@ dependencies = [
 
 [[package]]
 name = "u0ui"
-version = "0.3.14"
+version = "0.3.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7388bf4d15ba69a09eebd6e2afa54070ec4abd2f3ed65d641f317922d355208f"
+checksum = "dc13bb8270b1a99fd5c94806d11c7a2e15838ddcb8cbc63edae63869771d4939"
 dependencies = [
  "chrono",
  "gpui-base",

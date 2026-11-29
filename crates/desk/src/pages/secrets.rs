@@ -181,7 +181,7 @@ impl Desk {
             ));
         }
 
-        for (ix, sr) in self.pages.secret_refs.iter().enumerate() {
+        for sr in &self.pages.secret_refs {
             let scope_label = if sr.projects.is_empty() {
                 crate::tr("All projects")
             } else if sr.projects.len() == 1 {
@@ -193,7 +193,8 @@ impl Desk {
             let remote_keychain_warn = !here && sr.source == SecretSource::Keychain;
             let val = match sr.source {
                 SecretSource::OnePassword => sr.reference.clone().unwrap_or_default(),
-                SecretSource::Keychain | SecretSource::Plain => String::new(),
+                SecretSource::Keychain => sr.reference.clone().unwrap_or_default(),
+                SecretSource::Plain => String::new(),
             };
             let placeholder: SharedString = match sr.source {
                 SecretSource::OnePassword => "op://Vault/Item/field".into(),
@@ -207,13 +208,16 @@ impl Desk {
             let (d_chg, d_src, d_rm) = (cx.entity(), cx.entity(), cx.entity());
             let (sr_c, sr_s, name_rm) = (sr.clone(), sr.clone(), sr.name.clone());
 
-            let mut field = SecretField::new(SharedString::from(format!("secret-field-{ix}")))
-                .level(LayerLevel::Two)
-                .value(val)
-                .placeholder(placeholder)
-                .source(to_ui_source(sr.source))
-                .sources(UiSecretSource::ALL)
-                .show_labels(crate::tr("Show value"), crate::tr("Hide value"));
+            let mut field = SecretField::new(SharedString::from(format!(
+                "secret-field-{}-{}-{:?}",
+                on.0, sr.name, sr.source
+            )))
+            .level(LayerLevel::Two)
+            .value(val)
+            .placeholder(placeholder)
+            .source(to_ui_source(sr.source))
+            .sources(UiSecretSource::ALL)
+            .show_labels(crate::tr("Show value"), crate::tr("Hide value"));
             if !offline {
                 field = field
                     .on_change(move |text, _, cx| {
@@ -230,8 +234,26 @@ impl Desk {
                                 updated.reference = Some(raw);
                                 None
                             }
-                            SecretSource::Keychain | SecretSource::Plain => {
+                            SecretSource::Keychain => {
                                 if raw.chars().all(|c| c == '•') || raw.starts_with("u0 / ") {
+                                    return;
+                                }
+                                if let Some((svc, acct)) = raw.split_once('/')
+                                    && !svc.trim().is_empty()
+                                    && !acct.trim().is_empty()
+                                {
+                                    if Some(raw.as_str()) == updated.reference.as_deref() {
+                                        return;
+                                    }
+                                    updated.reference = Some(raw);
+                                    None
+                                } else {
+                                    updated.reference = None;
+                                    Some(raw)
+                                }
+                            }
+                            SecretSource::Plain => {
+                                if raw.chars().all(|c| c == '•') {
                                     return;
                                 }
                                 Some(raw)
@@ -268,7 +290,7 @@ impl Desk {
             }
 
             ref_rows.push(whole_row(
-                SharedString::from(format!("secret-ref-{ix}")),
+                SharedString::from(format!("secret-ref-{}-{}", on.0, sr.name)),
                 format!("{} {} secret reference", sr.name, scope_label),
                 div()
                     .flex()
@@ -307,7 +329,10 @@ impl Desk {
                             )
                             .child(
                                 CarbonButton::new(
-                                    SharedString::from(format!("secret-ref-rm-{ix}")),
+                                    SharedString::from(format!(
+                                        "secret-ref-rm-{}-{}",
+                                        on.0, sr.name
+                                    )),
                                     crate::tr("Remove"),
                                 )
                                 .variant(ButtonVariant::Ghost)

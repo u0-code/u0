@@ -924,8 +924,8 @@ impl Desk {
                 let (a_c, v_c) = (agent.clone(), var.clone());
                 let (a_s, v_s) = (agent.clone(), var.clone());
                 let mut field = SecretField::new(SharedString::from(format!(
-                    "var-secret-{}-{id}-{n}",
-                    host.0
+                    "var-secret-{}-{id}-{var}-{:?}",
+                    host.0, source
                 )))
                 .level(LayerLevel::Two)
                 .source(source)
@@ -944,10 +944,12 @@ impl Desk {
                                 if txt.starts_with("op://") {
                                     this.settings_on_mut(host)
                                         .env
-                                        .entry(a)
+                                        .entry(a.clone())
                                         .or_default()
                                         .insert(v, Some(txt));
                                     this.save_settings_on(host);
+                                    this.let_go(host, &a);
+                                    this.look_here(host);
                                 } else if !txt.is_empty() && !txt.chars().all(|c| c == '•') {
                                     this.call(
                                         host,
@@ -956,6 +958,8 @@ impl Desk {
                                             value: Some(txt),
                                         },
                                     );
+                                    this.let_go(host, &a);
+                                    this.look_here(host);
                                 }
                             });
                         })

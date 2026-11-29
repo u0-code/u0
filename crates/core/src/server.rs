@@ -934,6 +934,30 @@ impl Server {
                 left_out,
                 key,
             } => {
+                if let crate::repo::GitAction::RemoveWorktree(wt) = &action {
+                    let run_uses =
+                        (self.shared.runs.lock().expect("runs").as_ref()).is_ok_and(|runs| {
+                            runs.runs.iter().any(|r| {
+                                !r.over()
+                                    && r.worktree.as_ref().is_some_and(|w| {
+                                        w.path.starts_with(&wt.path)
+                                            || wt.path.starts_with(&w.path)
+                                            || w.repos.iter().any(|s| {
+                                                s.path.starts_with(&wt.path)
+                                                    || wt.path.starts_with(&s.path)
+                                            })
+                                    })
+                            })
+                        });
+                    if run_uses {
+                        (self.shared.send)(Event::Git {
+                            key,
+                            action,
+                            result: Err("An active workflow run works in this worktree.".into()),
+                        });
+                        return;
+                    }
+                }
                 let (home, send) = (self.shared.home.clone(), self.shared.send.clone());
                 self.off(move || {
                     let own = crate::settings::Settings::load(&home).0.of(&dir);

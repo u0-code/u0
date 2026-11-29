@@ -1750,7 +1750,17 @@ impl Settings {
             return Some(pref);
         }
         let main = crate::git::main_project_root(project)?;
-        self.prefs_at(&main)
+        if let Some(pref) = self.prefs_at(&main) {
+            return Some(pref);
+        }
+        self.prefs
+            .iter()
+            .filter(|(k, _)| {
+                !k.as_os_str().is_empty()
+                    && std::fs::canonicalize(k).is_ok_and(|ck| main.starts_with(&ck))
+            })
+            .max_by_key(|(k, _)| k.as_os_str().len())
+            .map(|(_, v)| v)
     }
 
     /// Pure in-memory settings overlay for `project` (safe on the UI thread
@@ -1807,7 +1817,7 @@ impl Settings {
     /// key it changes that a project may hold becomes the project's own,
     /// and one back at everywhere's value follows everywhere's again.
     pub fn hold(&mut self, project: &Path, set: impl FnOnce(&mut Self)) {
-        let mut theirs = self.of(project);
+        let mut theirs = self.of_at(project);
         set(&mut theirs);
         let (all, mine) = (
             serde_json::to_value(&*self).expect("settings serialize"),
