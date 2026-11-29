@@ -316,6 +316,7 @@ pub struct Desk {
     /// session open in it then, the sessions in the order it lists them,
     /// and how many settled sessions it shows.
     pub side: Entity<gpui::component::tree::TreeState>,
+    pub sidebar_nav: gpui::FocusHandle,
     pub side_shape: String,
     pub side_current: Option<u64>,
     pub side_order: Vec<u64>,
@@ -538,7 +539,9 @@ impl Desk {
         .detach();
         let rename = cx.new(|cx| InputState::new(window, cx).placeholder(crate::tr("Name")));
         cx.subscribe(&rename, |this, input, e: &InputEvent, cx| {
-            if let InputEvent::PressEnter { .. } = e {
+            if matches!(e, InputEvent::PressEnter { .. } | InputEvent::Blur)
+                && this.renaming.is_some()
+            {
                 let text = input.read(cx).value().trim().to_owned();
                 this.finish_rename(&text, cx);
             }
@@ -691,6 +694,7 @@ impl Desk {
             expanded: HashSet::new(),
             closed: HashSet::new(),
             side: crate::sidebar::side_tree(window, cx),
+            sidebar_nav: cx.focus_handle(),
             side_shape: String::new(),
             side_current: None,
             side_order: Vec::new(),
@@ -2444,6 +2448,7 @@ impl Render for Desk {
                             left_shown,
                             over_left_w,
                             pane - over_left_w,
+                            window,
                             cx,
                         ))
                         .child(

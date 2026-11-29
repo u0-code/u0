@@ -52,7 +52,7 @@ impl Desk {
     ) -> Div {
         let projects = self.projects();
         let head = self.sidebar_head(lights, cx);
-        let nav = self.sidebar_nav(projects.is_empty(), cx);
+        let nav = self.sidebar_nav(projects.is_empty(), window, cx);
         let filter_bar = (!projects.is_empty()).then(|| self.sidebar_filter_bar(&projects, cx));
         let tag_bar = (!self.tag_filter.is_empty()).then(|| self.sidebar_tag_bar(cx));
         let store_banner = self.sidebar_banner(faces);
@@ -102,6 +102,7 @@ impl Desk {
         let foot = self.sidebar_foot(faces, cx);
 
         div()
+            .track_focus(&self.sidebar_nav)
             .relative()
             .flex()
             .flex_col()
@@ -233,21 +234,87 @@ impl Desk {
 
     /// Five-item section navigation bar (`sb-nav`): `Threads`, `Pull requests`,
     /// `Issues`, `Workflows`, `Usage`.
-    fn sidebar_nav(&self, empty: bool, cx: &mut Context<Self>) -> Div {
+    fn sidebar_nav(&self, empty: bool, window: &mut gpui::Window, cx: &mut Context<Self>) -> Div {
+        type NavAction = fn(&mut Desk, &mut gpui::Window, &mut Context<Desk>);
+
         let usage = !self.pages.open && self.page == Page::Usage;
         let flows = !self.pages.open && self.page == Page::Workflows;
         let prs = !self.pages.open && self.page == Page::Forge(crate::github::Kind::Pr);
         let issues = !self.pages.open && self.page == Page::Forge(crate::github::Kind::Issue);
         let threads = !self.pages.open && self.page == Page::Thread;
 
-        let tab =
-            |id: &'static str,
-             icon: CarbonIcon,
-             tip: SharedString,
-             current: bool,
-             on_click: fn(&mut Self, &mut gpui::Window, &mut Context<Self>)| {
+        let mut row = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(4.))
+            .px(px(12.))
+            .pt(px(0.))
+            .pb(px(8.))
+            .when(empty, |d| d.border_b_1().border_color(theme::border()));
+
+        let tabs: [(&'static str, CarbonIcon, SharedString, bool, NavAction); 5] = [
+            (
+                "nav-threads",
+                CarbonIcon::Chat,
+                crate::tr("Threads"),
+                threads,
+                |this, window, cx| {
+                    this.close_settings(window, cx);
+                    this.page = Page::Thread;
+                    cx.notify();
+                },
+            ),
+            (
+                "nav-prs",
+                CarbonIcon::PullRequest,
+                crate::keys::hint(cx, "Pull requests", "pull_requests").into(),
+                prs,
+                |this, window, cx| {
+                    this.close_settings(window, cx);
+                    this.open_forge(crate::github::Kind::Pr, window, cx);
+                },
+            ),
+            (
+                "nav-issues",
+                CarbonIcon::RadioButtonChecked,
+                crate::keys::hint(cx, "Issues", "issues").into(),
+                issues,
+                |this, window, cx| {
+                    this.close_settings(window, cx);
+                    this.open_forge(crate::github::Kind::Issue, window, cx);
+                },
+            ),
+            (
+                "nav-workflows",
+                CarbonIcon::Flow,
+                crate::tr("Workflows"),
+                flows,
+                |this, window, cx| {
+                    this.open_page(Page::Workflows, window, cx);
+                },
+            ),
+            (
+                "nav-usage",
+                CarbonIcon::ChartBar,
+                crate::keys::hint(cx, "Usage", "usage").into(),
+                usage,
+                |this, window, cx| {
+                    this.open_page(Page::Usage, window, cx);
+                },
+            ),
+        ];
+
+        for (id, icon, tip, current, on_click) in tabs {
+            let fh = window
+                .use_keyed_state((id, 0usize), cx, |_, cx| cx.focus_handle().tab_stop(true))
+                .read(cx)
+                .clone();
+            let focused = fh.is_focused(window) && u0ui::focus::focus_visible_mode(window);
+            row = row.child(
                 div()
                     .id(id)
+                    .track_focus(&fh)
                     .relative()
                     .flex()
                     .flex_1()
@@ -255,6 +322,7 @@ impl Desk {
                     .justify_center()
                     .h(px(32.))
                     .cursor_pointer()
+                    .when(current, |d| d.bg(theme::role(ColorRole::LayerSelected01)))
                     .hover(|s| s.bg(theme::role(ColorRole::LayerHover01)))
                     .when(current, |d| {
                         d.child(
@@ -267,73 +335,35 @@ impl Desk {
                                 .bg(theme::role(ColorRole::BorderInteractive)),
                         )
                     })
+                    .when(focused, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .border_2()
+                                .border_color(theme::role(ColorRole::Focus)),
+                        )
+                    })
                     .tooltip(ui::tip(tip))
                     .child(
                         CarbonGlyph::carbon(icon)
                             .size_length(px(16.))
                             .color(theme::role(ColorRole::IconPrimary)),
                     )
-                    .on_click(cx.listener(move |this, _, window, cx| on_click(this, window, cx)))
-            };
-
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(4.))
-            .px(px(12.))
-            .pt(px(0.))
-            .pb(px(8.))
-            .when(empty, |d| d.border_b_1().border_color(theme::border()))
-            .child(tab(
-                "nav-threads",
-                CarbonIcon::Chat,
-                crate::tr("Threads"),
-                threads,
-                |this, window, cx| {
-                    this.close_settings(window, cx);
-                    this.page = Page::Thread;
-                    cx.notify();
-                },
-            ))
-            .child(tab(
-                "nav-prs",
-                CarbonIcon::PullRequest,
-                crate::keys::hint(cx, "Pull requests", "pull_requests").into(),
-                prs,
-                |this, window, cx| {
-                    this.close_settings(window, cx);
-                    this.open_forge(crate::github::Kind::Pr, window, cx);
-                },
-            ))
-            .child(tab(
-                "nav-issues",
-                CarbonIcon::RadioButtonChecked,
-                crate::keys::hint(cx, "Issues", "issues").into(),
-                issues,
-                |this, window, cx| {
-                    this.close_settings(window, cx);
-                    this.open_forge(crate::github::Kind::Issue, window, cx);
-                },
-            ))
-            .child(tab(
-                "nav-workflows",
-                CarbonIcon::Flow,
-                crate::tr("Workflows"),
-                flows,
-                |this, window, cx| {
-                    this.open_page(Page::Workflows, window, cx);
-                },
-            ))
-            .child(tab(
-                "nav-usage",
-                CarbonIcon::ChartBar,
-                crate::keys::hint(cx, "Usage", "usage").into(),
-                usage,
-                |this, window, cx| {
-                    this.open_page(Page::Usage, window, cx);
-                },
-            ))
+                    .on_key_down(
+                        cx.listener(move |this, e: &gpui::KeyDownEvent, window, cx| {
+                            if !e.keystroke.modifiers.modified()
+                                && matches!(e.keystroke.key.as_str(), "enter" | "space")
+                            {
+                                on_click(this, window, cx);
+                                cx.stop_propagation();
+                            }
+                        }),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| on_click(this, window, cx))),
+            );
+        }
+        row
     }
 
     /// 36px `sb-filter` bar: `Projects` and `Tags` `FilterMenu`s (`u0ui`), plus

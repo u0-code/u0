@@ -1,13 +1,10 @@
 //! The bar over the middle: the session's title and its menu, the terminal
 //! and the right column.
 
-use gpui::component::{
-    Selectable as _, Sizable as _,
-    input::Input,
-    menu::{ContextMenuExt as _, PopupMenu},
-};
+use gpui::component::menu::{ContextMenuExt as _, PopupMenu};
 use gpui::{
-    AnyElement, Context, Div, Entity, FontWeight, MouseButton, SharedString, div, prelude::*, px,
+    AnyElement, Context, Div, Entity, FontWeight, MouseButton, SharedString, Window, div,
+    prelude::*, px,
 };
 use u0ui::{
     components::{
@@ -15,9 +12,10 @@ use u0ui::{
         menu::MenuItem,
     },
     icons::{CarbonIcon, Icon},
-    t3::shell::IconMenu,
+    patterns::{ComboButton, ComboButtonSize},
     tokens::{ColorRole, TypeStyle},
     typography::TypeStyled as _,
+    u0::fields,
 };
 
 use crate::{
@@ -36,6 +34,10 @@ const NARROW_BAR_WIDTH: f32 = 640.;
 
 impl Desk {
     /// The bar over the middle (`TitleBar` + thread/page header).
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "each argument names one distinct layout dimension of the window's top bar"
+    )]
     pub(crate) fn topbar(
         &self,
         faces: &Faces,
@@ -43,6 +45,7 @@ impl Desk {
         left_shown: bool,
         left_over_w: f32,
         bar_width: f32,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let no_projects = self.settings.folders.is_empty() && self.session().is_none();
@@ -88,43 +91,61 @@ impl Desk {
                         .guest_label
                         .clone()
                         .unwrap_or_else(|| crate::tr("This Mac").to_string());
-                    return bar
-                        .bg(theme::role(ColorRole::Layer01))
-                        .child(
-                            left.child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.))
-                                    .text_size(px(12.))
-                                    .text_color(theme::role(ColorRole::TextSecondary))
-                                    .child(
-                                        Icon::named("dns")
-                                            .size_length(px(16.))
-                                            .color(theme::role(ColorRole::IconSecondary))
-                                            .flex_none(),
-                                    )
-                                    .child(left_label),
-                            ),
-                        )
-                        .child(
-                            ui::text(faces, crate::tr_with("u0 on %{name}", &[("name", &on_mac)]))
+                    let aside_open = self.panes.right && self.session().is_some();
+                    left = left.child(
+                        div()
+                            .flex()
+                            .min_w(px(0.))
+                            .items_center()
+                            .gap(px(6.))
+                            .text_size(px(12.))
+                            .text_color(theme::role(ColorRole::TextSecondary))
+                            .child(
+                                Icon::named("dns")
+                                    .size_length(px(16.))
+                                    .color(theme::role(ColorRole::IconSecondary))
+                                    .flex_none(),
+                            )
+                            .child(div().min_w(px(0.)).truncate().child(left_label)),
+                    );
+                    right = right
+                        .when(!narrow, |r| {
+                            r.child(
+                                ui::text(
+                                    faces,
+                                    crate::tr_with("u0 on %{name}", &[("name", &on_mac)]),
+                                )
                                 .text_size(px(12.))
-                                .text_color(theme::role(ColorRole::TextHelper)),
-                        )
+                                .text_color(theme::role(ColorRole::TextHelper))
+                                .whitespace_nowrap(),
+                            )
+                        })
                         .child(
-                            ui::icon_button(
+                            Button::new(
                                 "toggle-aside",
-                                "panel-right",
                                 crate::keys::hint(
                                     cx,
                                     &crate::tr("Show or hide the right column"),
                                     "right_column",
                                 ),
                             )
-                            .selected(self.panes.right && self.session().is_some())
+                            .variant(if aside_open {
+                                ButtonVariant::Secondary
+                            } else {
+                                ButtonVariant::Ghost
+                            })
+                            .size(ButtonSize::Sm)
+                            .icon(CarbonIcon::RightPanelOpen)
+                            .icon_only(true)
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_aside(cx))),
                         );
+                    return self.around_box_inner(
+                        bar.bg(theme::role(ColorRole::Layer01)),
+                        left,
+                        right,
+                        narrow,
+                        cx,
+                    );
                 }
                 if no_projects {
                     left = left.child(
@@ -146,7 +167,7 @@ impl Desk {
                                 .child(crate::tr("New thread")),
                         );
                     } else {
-                        left = left.child(self.chat_header(s, narrow, cx));
+                        left = left.child(self.chat_header(s, narrow, window, cx));
                         if !narrow {
                             right = right
                                 .children(self.script_split_button(s, cx))
@@ -198,7 +219,10 @@ impl Desk {
         right: Div,
         cx: &mut Context<Self>,
     ) -> Div {
-        self.around_box_inner(bar, left, right, false, cx)
+        let bar_width = f32::from(self.column.size.width);
+        let narrow = bar_width > 0.
+            && (bar_width < NARROW_BAR_WIDTH || (self.settings.scale >= 200 && bar_width < 740.));
+        self.around_box_inner(bar, left, right, narrow, cx)
     }
 
     fn around_box_inner(
@@ -242,7 +266,13 @@ impl Desk {
     /// The thread's title, where it is (its project, branch and server)
     /// and its status, as one row (`ChatHeader`, inline); a click on the
     /// title renames it there, and right-clicking opens its menu.
-    fn chat_header(&self, s: &Session, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn chat_header(
+        &self,
+        s: &Session,
+        narrow: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         use u0ui::t3::review::{ChatHeader, HeaderEnvironment};
         use u0ui::t3::shell::{ConnectionStatus, MachineKind};
         let key = s.key;
@@ -250,7 +280,15 @@ impl Desk {
         if self.renaming.as_ref() == Some(&here) {
             return div()
                 .w(px(320.))
-                .child(Input::new(&self.rename).small())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(fields::line_input(
+                    &self.rename,
+                    false,
+                    fields::field_fill(false),
+                    Some(crate::tr("Name")),
+                    window,
+                    cx,
+                ))
                 .into_any_element();
         }
         let mut head = ChatHeader::new("chat-head", s.shown_title().to_owned())
@@ -266,7 +304,7 @@ impl Desk {
                 }
             });
         if let Some(b) = &s.branch {
-            head = head.branch(b.clone());
+            head = head.branch(middle_truncate_branch(b, 28));
         }
         if !narrow {
             head = head.project(self.project_name(&crate::desk::Place::project_of(s)));
@@ -325,7 +363,7 @@ impl Desk {
             .into_any_element()
     }
 
-    /// `.tb-run`: repository script / running dev server `SplitButton` on the
+    /// `.tb-run`: repository script / running dev server `ComboButton` on the
     /// right side of the top bar (`TerminalBrowser.dc.html:30-37, 114, 186`).
     fn script_split_button(&self, s: &Session, cx: &mut Context<Self>) -> Option<Div> {
         let dev_servers = self.dev_servers();
@@ -359,43 +397,15 @@ impl Desk {
                 .unwrap_or_default()
         };
 
-        let is_running = running_name.is_some();
         let main_action_desk = desk.clone();
         let main_target_url = running_dev.map(|d| (d.host, d.url.clone()));
         let main_script_name = running_name
             .clone()
             .or_else(|| s.scripts.first().map(|x| x.name.clone()));
 
-        let main_btn = div()
-            .id("tb-run-main")
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .h(px(32.))
-            .px(px(12.))
-            .font_family(faces_mono(cx))
-            .text_size(px(12.))
-            .text_color(theme::role(ColorRole::TextPrimary))
-            .cursor_pointer()
-            .hover(|st| st.bg(theme::role(ColorRole::LayerHover01)))
-            .when(is_running, |d| {
-                d.child(
-                    div()
-                        .size(px(8.))
-                        .rounded_full()
-                        .flex_none()
-                        .bg(theme::role(ColorRole::SupportSuccess)),
-                )
-            })
-            .when(!is_running, |d| {
-                d.child(
-                    Icon::carbon(CarbonIcon::Play)
-                        .size_length(px(14.))
-                        .color(theme::role(ColorRole::IconSecondary))
-                        .flex_none(),
-                )
-            })
-            .child(main_label)
+        let mut combo = ComboButton::new("tb-run", main_label)
+            .size(ComboButtonSize::Sm)
+            .menu_label(crate::tr("Scripts"))
             .on_click(move |_, window, cx| {
                 main_action_desk.update(cx, |this, cx| {
                     if let Some((host, url)) = &main_target_url {
@@ -424,11 +434,11 @@ impl Desk {
                 });
             });
 
-        let mut items: Vec<MenuItem> = Vec::new();
+        let mut has_items = false;
         if let Some(name) = &running_name {
             let d_restart = desk.clone();
             let restart_name = name.clone();
-            items.push(
+            combo = combo.item(
                 MenuItem::item(crate::tr_with("Restart %{name}", &[("name", name)]))
                     .icon(Icon::carbon(CarbonIcon::Restart))
                     .on_select(move |window, cx| {
@@ -443,7 +453,7 @@ impl Desk {
                     }),
             );
             let d_stop = desk.clone();
-            items.push(
+            combo = combo.item(
                 MenuItem::item(crate::tr_with("Stop %{name}", &[("name", name)]))
                     .icon(Icon::carbon(CarbonIcon::StopFilled))
                     .on_select(move |_, cx| {
@@ -455,32 +465,34 @@ impl Desk {
                         });
                     }),
             );
+            has_items = true;
         }
         let other_scripts: Vec<_> = s
             .scripts
             .iter()
             .filter(|x| running_name.as_deref() != Some(x.name.as_str()))
             .collect();
-        if !items.is_empty() && !other_scripts.is_empty() {
-            items.push(MenuItem::divider());
+        if has_items && !other_scripts.is_empty() {
+            combo = combo.item(MenuItem::divider());
         }
         for script in other_scripts {
             let d_run = desk.clone();
             let s_name = script.name.clone();
-            items.push(
+            combo = combo.item(
                 MenuItem::item(crate::tr_with("Run %{name}", &[("name", &script.name)]))
                     .icon(Icon::carbon(CarbonIcon::Play))
                     .on_select(move |window, cx| {
                         d_run.update(cx, |this, cx| this.run_script(&s_name, window, cx));
                     }),
             );
+            has_items = true;
         }
         if s.repo {
-            if !items.is_empty() {
-                items.push(MenuItem::divider());
+            if has_items {
+                combo = combo.item(MenuItem::divider());
             }
             let d_add = desk;
-            items.push(
+            combo = combo.item(
                 MenuItem::item(crate::tr("Add a script to u0.json…"))
                     .icon(Icon::carbon(CarbonIcon::DocumentAdd))
                     .on_select(move |window, cx| {
@@ -494,18 +506,9 @@ impl Desk {
 
         Some(
             div()
-                .flex()
                 .flex_none()
-                .items_center()
-                .gap(px(1.))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(main_btn)
-                .child(
-                    IconMenu::new("tb-run-menu", crate::tr("Scripts"))
-                        .variant(ButtonVariant::Ghost)
-                        .size(ButtonSize::Sm)
-                        .items(items),
-                ),
+                .child(combo),
         )
     }
 
@@ -601,6 +604,54 @@ impl Desk {
     }
 }
 
-fn faces_mono(cx: &gpui::App) -> SharedString {
-    crate::fonts::faces(cx).mono.clone()
+/// Middle-truncate long branch names (`feat/…/branch`) so both prefix and
+/// leaf remain readable inside `ChatHeader`.
+fn middle_truncate_branch(branch: &str, max_chars: usize) -> String {
+    let chars: Vec<char> = branch.chars().collect();
+    if chars.len() <= max_chars || max_chars < 5 {
+        return branch.to_owned();
+    }
+    if let Some((first, rest)) = branch.split_once('/')
+        && let Some((_, last)) = rest.rsplit_once('/')
+    {
+        let candidate = format!("{first}/…/{last}");
+        if candidate.chars().count() <= max_chars {
+            return candidate;
+        }
+        let budget = max_chars.saturating_sub(first.chars().count() + 3);
+        if budget >= 4 {
+            let tail: String = last
+                .chars()
+                .rev()
+                .take(budget)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            return format!("{first}/…/{tail}");
+        }
+    }
+    let head_len = (max_chars - 1) / 2;
+    let tail_len = max_chars - 1 - head_len;
+    let head: String = chars[..head_len].iter().collect();
+    let tail: String = chars[chars.len() - tail_len..].iter().collect();
+    format!("{head}…{tail}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::middle_truncate_branch;
+
+    #[test]
+    fn long_branch_names_middle_truncate_keeping_prefix_and_leaf() {
+        assert_eq!(middle_truncate_branch("main", 28), "main");
+        assert_eq!(
+            middle_truncate_branch("feat/design-system/topbar-align", 28),
+            "feat/…/topbar-align"
+        );
+        assert_eq!(
+            middle_truncate_branch("very-long-single-segment-branch-name", 20),
+            "very-long…ranch-name"
+        );
+    }
 }

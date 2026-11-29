@@ -3,31 +3,32 @@
 //! `ServerHeader` + `ProjectFolderHeader` groups, `Other Macs`, `Snoozed`
 //! and `Settled` shelves, keyboard navigation, and drag-and-drop.
 
-use std::f32::consts::FRAC_PI_2;
-use std::time::SystemTime;
+use std::{cell::Cell, rc::Rc, time::SystemTime};
 
 use gpui::component::{
-    Sizable as _,
-    input::Input,
     kbd::Kbd,
     menu::{ContextMenuExt as _, PopupMenu},
     tree::{TreeItem, TreeState},
 };
 use gpui::{
-    Anchor, AnyElement, BoxShadow, Context, DismissEvent, Div, Entity, Focusable as _,
+    Anchor, AnyElement, BoxShadow, Context, DismissEvent, Div, Entity, Focusable as _, Point,
     SharedString, Stateful, Window, anchored, deferred, div, point, prelude::*, px, radians,
 };
 use u0ui::{
     icons::{CarbonIcon, Icon as CarbonGlyph},
     t3::{
-        Spin, Status as T3Status, fmt_elapsed,
+        Spin, fmt_elapsed,
         shell::{
-            BadgeSize, ConnectionStatus, Count, EnvironmentBadge, FolderCounts, MachineKind,
-            ProjectFolderHeader, SidebarShelfHeader,
+            BadgeSize, ConnectionStatus, ConnectionStatusDot, EnvironmentBadge, FolderCounts,
+            MachineKind, ProjectFolderHeader, SidebarShelfHeader,
         },
     },
-    tokens::ColorRole,
-    u0::shell::{ServerHeader, ServerState},
+    tokens::{ColorRole, TypeStyle},
+    typography::TypeStyled as _,
+    u0::{
+        fields,
+        shell::{ServerHeader, ServerState},
+    },
 };
 
 use super::{Dragged, gist};
@@ -44,10 +45,15 @@ const PROJECT_CAP: usize = 10;
 const SETTLED: usize = 10;
 const SETTLED_MORE: usize = 25;
 
+type KbdMenu = (String, Point<gpui::Pixels>, Entity<PopupMenu>);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row {
     Server(Host),
     Project(Place),
+    ProjectMore(Place),
+    HiddenTags(Place),
+    HiddenProjects,
     Session(u64),
     Shelf(Shelf),
     More,
@@ -66,6 +72,9 @@ impl Row {
         match self {
             Self::Server(h) => format!("m:{}", h.0).into(),
             Self::Project(p) => format!("p:{}:{}", p.host.0, p.folder.display()).into(),
+            Self::ProjectMore(p) => format!("pmore:{}:{}", p.host.0, p.folder.display()).into(),
+            Self::HiddenTags(p) => format!("htags:{}:{}", p.host.0, p.folder.display()).into(),
+            Self::HiddenProjects => "hproj".into(),
             Self::Session(key) => format!("s:{key}").into(),
             Self::Shelf(Shelf::Pinned) => "h:pinned".into(),
             Self::Shelf(Shelf::NeedsYou) => "h:needs".into(),
@@ -82,11 +91,20 @@ impl Row {
                 let (n, path) = place.split_once(':')?;
                 Self::Project(Place::new(Host(n.parse().ok()?), path))
             }
+            Some(("pmore", place)) => {
+                let (n, path) = place.split_once(':')?;
+                Self::ProjectMore(Place::new(Host(n.parse().ok()?), path))
+            }
+            Some(("htags", place)) => {
+                let (n, path) = place.split_once(':')?;
+                Self::HiddenTags(Place::new(Host(n.parse().ok()?), path))
+            }
             Some(("s", key)) => Self::Session(key.parse().ok()?),
             Some(("h", "pinned")) => Self::Shelf(Shelf::Pinned),
             Some(("h", "needs")) => Self::Shelf(Shelf::NeedsYou),
             Some(("h", "snoozed")) => Self::Shelf(Shelf::Snoozed),
             Some(("h", "settled")) => Self::Shelf(Shelf::Settled),
+            _ if id == "hproj" => Self::HiddenProjects,
             _ if id == "more" => Self::More,
             _ => return None,
         })
@@ -300,6 +318,7 @@ struct MachineGroup<'a> {
     host: Host,
     name: &'a str,
     up: &'a Up,
+    version: Option<&'a str>,
     open: bool,
     projects: Vec<ProjectGroup<'a>>,
 }
@@ -320,6 +339,7 @@ struct MachineSlot<'a> {
     host: Host,
     name: &'a str,
     up: &'a Up,
+    version: Option<&'a str>,
 }
 
 struct SidebarSource<'a, 'b> {
@@ -445,7 +465,8 @@ fn project_sidebar<'a>(src: &SidebarSource<'a, '_>) -> SidebarProjection<'a> {
             host: m.host,
             name: m.name,
             up: m.up,
-            open: server_open,
+            version: m.version,
+            open: server_open && (m.host == Host::HERE || !projects.is_empty()),
             projects,
         });
     }
@@ -518,6 +539,24 @@ fn project_sidebar<'a>(src: &SidebarSource<'a, '_>) -> SidebarProjection<'a> {
 impl SidebarProjection<'_> {
     fn tree_items(&self) -> (Vec<TreeItem>, Vec<u64>) {
         let leaf = |s: &Session| TreeItem::new(Row::Session(s.key).id(), s.meta.title.clone());
+        let project_item = |p: &ProjectGroup<'_>| {
+            let mut children: Vec<TreeItem> = p.sessions.iter().map(|s| leaf(s)).collect();
+            if p.total > p.sessions.len() {
+                children.push(TreeItem::new(
+                    Row::ProjectMore(p.folder.clone()).id(),
+                    "Show more",
+                ));
+            }
+            if p.hidden_by_tag > 0 {
+                children.push(TreeItem::new(
+                    Row::HiddenTags(p.folder.clone()).id(),
+                    "Hidden by tags",
+                ));
+            }
+            TreeItem::new(Row::Project(p.folder.clone()).id(), p.name.clone())
+                .expanded(p.open)
+                .children(children)
+        };
         let mut order = Vec::new();
         let mut items = Vec::new();
 
@@ -539,24 +578,16 @@ impl SidebarProjection<'_> {
                 for m in &self.machines {
                     let mut under = Vec::with_capacity(m.projects.len());
                     for p in &m.projects {
-                        if p.open && (m.open || !self.multi_machine) {
+                        if p.open && m.open {
                             order.extend(p.sessions.iter().map(|s| s.key));
                         }
-                        under.push(
-                            TreeItem::new(Row::Project(p.folder.clone()).id(), p.name.clone())
-                                .expanded(p.open)
-                                .children(p.sessions.iter().map(|s| leaf(s))),
-                        );
+                        under.push(project_item(p));
                     }
-                    if self.multi_machine {
-                        items.push(
-                            TreeItem::new(Row::Server(m.host).id(), m.name.to_owned())
-                                .expanded(m.open)
-                                .children(under),
-                        );
-                    } else {
-                        items.extend(under);
-                    }
+                    items.push(
+                        TreeItem::new(Row::Server(m.host).id(), m.name.to_owned())
+                            .expanded(m.open)
+                            .children(under),
+                    );
                 }
             }
             ProjectGrouping::ByProject => {
@@ -565,16 +596,15 @@ impl SidebarProjection<'_> {
                         if p.open {
                             order.extend(p.sessions.iter().map(|s| s.key));
                         }
-                        items.push(
-                            TreeItem::new(Row::Project(p.folder.clone()).id(), p.name.clone())
-                                .expanded(p.open)
-                                .children(p.sessions.iter().map(|s| leaf(s))),
-                        );
+                        items.push(project_item(p));
                     }
                 }
                 for m in &self.machines {
                     if m.host != Host::HERE {
-                        items.push(TreeItem::new(Row::Server(m.host).id(), m.name.to_owned()));
+                        items.push(
+                            TreeItem::new(Row::Server(m.host).id(), m.name.to_owned())
+                                .expanded(false),
+                        );
                     }
                 }
             }
@@ -583,10 +613,17 @@ impl SidebarProjection<'_> {
                 items.extend(self.flat_sessions.iter().map(|s| leaf(s)));
                 for m in &self.machines {
                     if m.host != Host::HERE {
-                        items.push(TreeItem::new(Row::Server(m.host).id(), m.name.to_owned()));
+                        items.push(
+                            TreeItem::new(Row::Server(m.host).id(), m.name.to_owned())
+                                .expanded(false),
+                        );
                     }
                 }
             }
+        }
+
+        if self.hidden_projects > 0 {
+            items.push(TreeItem::new(Row::HiddenProjects.id(), "Hidden projects"));
         }
 
         for g in [&self.snoozed, &self.settled].into_iter().flatten() {
@@ -619,6 +656,10 @@ impl Desk {
                 host: m.host,
                 name: &m.name,
                 up: &m.up,
+                version: m
+                    .version
+                    .as_deref()
+                    .or_else(|| (m.host == Host::HERE).then_some(env!("CARGO_PKG_VERSION"))),
             })
             .collect();
         let ordered_projects = self
@@ -673,13 +714,26 @@ impl Desk {
                     .map(|e| e.item().id.clone())
             })
             .flatten();
-        let kbd_menu_state: Entity<Option<(String, Entity<PopupMenu>)>> =
+        let kbd_menu_state: Entity<Option<KbdMenu>> =
             window.use_keyed_state("sb-kbd-menu", cx, |_, _| None);
         let kbd_menu = kbd_menu_state.read(cx).clone();
-        let content =
-            self.render_grouped_list(faces, selected_id.as_deref(), kbd_menu.as_ref(), cx);
+        let selected_origin: Rc<Cell<Point<gpui::Pixels>>> = window
+            .use_keyed_state("sb-sel-origin", cx, |_, _| {
+                Rc::new(Cell::new(Point::default()))
+            })
+            .read(cx)
+            .clone();
+        let content = self.render_grouped_list(
+            faces,
+            selected_id.as_deref(),
+            kbd_menu.as_ref(),
+            &selected_origin,
+            window,
+            cx,
+        );
         let desk = cx.entity();
         let side_entity = self.side.clone();
+        let origin_for_menu = selected_origin;
 
         div()
             .id("sb-list")
@@ -703,6 +757,7 @@ impl Desk {
                                 Some(Row::Session(_) | Row::Project(_) | Row::Server(_))
                             )
                         {
+                            let pos = origin_for_menu.get();
                             let menu_desk = desk.clone();
                             let id_for_menu = row_id.clone();
                             let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
@@ -721,7 +776,7 @@ impl Desk {
                                 .detach();
                             menu.focus_handle(cx).focus(window, cx);
                             kbd_menu_state.update(cx, |m, cx| {
-                                *m = Some((row_id, menu));
+                                *m = Some((row_id, pos, menu));
                                 cx.notify();
                             });
                             cx.stop_propagation();
@@ -736,11 +791,17 @@ impl Desk {
             .children(content)
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "each argument carries one distinct piece of sidebar focus or menu state"
+    )]
     fn render_grouped_list(
         &self,
         faces: &Faces,
         selected_id: Option<&str>,
-        kbd_menu: Option<&(String, Entity<PopupMenu>)>,
+        kbd_menu: Option<&KbdMenu>,
+        selected_origin: &Rc<Cell<Point<gpui::Pixels>>>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let desk = cx.entity();
@@ -754,7 +815,7 @@ impl Desk {
             } else if tight {
                 4.
             } else {
-                8.
+                20.
             };
             groups.push(group.mt(px(mt)).flex_none().into_any_element());
         };
@@ -767,11 +828,26 @@ impl Desk {
         };
 
         if let Some(g) = &proj.needs_you {
+            let d = desk.clone();
             let kbd_head = selected_id == Some(Row::Shelf(Shelf::NeedsYou).id().as_ref());
-            let mut grp = div()
-                .flex()
-                .flex_col()
-                .child(self.needs_you_header(faces, g.total, g.open, kbd_head, &desk));
+            let mut grp = div().flex().flex_col().child(
+                div()
+                    .relative()
+                    .border_b_1()
+                    .border_color(theme::role(ColorRole::BorderSubtle00))
+                    .child(
+                        SidebarShelfHeader::new(
+                            "sb-shelf-needs",
+                            crate::tr("Needs you").to_uppercase(),
+                        )
+                        .count(g.total)
+                        .expanded(g.open)
+                        .on_toggle(move |_, cx| {
+                            d.update(cx, |this, cx| this.toggle_shelf(Shelf::NeedsYou, cx));
+                        }),
+                    )
+                    .children(kbd_ring(kbd_head)),
+            );
             if g.open {
                 for s in &g.shown {
                     let place = Place::project_of(s);
@@ -783,8 +859,17 @@ impl Desk {
                     let why = lists::needs_you_why(s).unwrap_or_default();
                     let meta = format!("{where_name} · {why}");
                     let kbd = selected_id == Some(Row::Session(s.key).id().as_ref());
-                    grp =
-                        grp.child(self.thread_item(faces, s, Some(meta), kbd, kbd_menu, &desk, cx));
+                    grp = grp.child(self.thread_item(
+                        faces,
+                        s,
+                        Some(meta),
+                        kbd,
+                        kbd_menu,
+                        selected_origin,
+                        &desk,
+                        window,
+                        cx,
+                    ));
                 }
             }
             push_group(&mut groups, false, grp);
@@ -796,13 +881,18 @@ impl Desk {
             let mut grp = div().flex().flex_col().child(
                 div()
                     .relative()
+                    .border_b_1()
+                    .border_color(theme::role(ColorRole::BorderSubtle00))
                     .child(
-                        SidebarShelfHeader::new("sb-shelf-pinned", crate::tr("Pinned"))
-                            .count(g.total)
-                            .expanded(g.open)
-                            .on_toggle(move |_, cx| {
-                                d.update(cx, |this, cx| this.toggle_shelf(Shelf::Pinned, cx));
-                            }),
+                        SidebarShelfHeader::new(
+                            "sb-shelf-pinned",
+                            crate::tr("Pinned").to_uppercase(),
+                        )
+                        .count(g.total)
+                        .expanded(g.open)
+                        .on_toggle(move |_, cx| {
+                            d.update(cx, |this, cx| this.toggle_shelf(Shelf::Pinned, cx));
+                        }),
                     )
                     .children(kbd_ring(kbd_head)),
             );
@@ -810,7 +900,17 @@ impl Desk {
                 for s in &g.shown {
                     let kbd = selected_id == Some(Row::Session(s.key).id().as_ref());
                     let meta = Some(self.pinned_meta_line(s));
-                    grp = grp.child(self.thread_item(faces, s, meta, kbd, kbd_menu, &desk, cx));
+                    grp = grp.child(self.thread_item(
+                        faces,
+                        s,
+                        meta,
+                        kbd,
+                        kbd_menu,
+                        selected_origin,
+                        &desk,
+                        window,
+                        cx,
+                    ));
                 }
             }
             push_group(&mut groups, false, grp);
@@ -818,6 +918,7 @@ impl Desk {
 
         let mut render_project =
             |groups: &mut Vec<AnyElement>,
+             tight: bool,
              p: &ProjectGroup<'_>,
              badge: Option<EnvironmentBadge>| {
                 let drop_group = SharedString::from(format!(
@@ -841,7 +942,17 @@ impl Desk {
                         drop_desk.update(cx, |this, cx| this.dropped(d.key, &onto, cx));
                     })
                     .child(self.project_header(
-                        faces, &p.folder, p.counts, p.open, badge, kbd_proj, kbd_menu, &desk, cx,
+                        faces,
+                        &p.folder,
+                        p.counts,
+                        p.open,
+                        badge,
+                        kbd_proj,
+                        kbd_menu,
+                        selected_origin,
+                        &desk,
+                        window,
+                        cx,
                     ))
                     .when(dragging, |g| {
                         g.child(
@@ -910,7 +1021,17 @@ impl Desk {
                     }
                     for s in &p.sessions {
                         let kbd = selected_id == Some(Row::Session(s.key).id().as_ref());
-                        grp = grp.child(self.thread_item(faces, s, None, kbd, kbd_menu, &desk, cx));
+                        grp = grp.child(self.thread_item(
+                            faces,
+                            s,
+                            None,
+                            kbd,
+                            kbd_menu,
+                            selected_origin,
+                            &desk,
+                            window,
+                            cx,
+                        ));
                     }
                     grp =
                         grp.children(self.project_note(faces, &p.folder, p.sessions.len(), &desk));
@@ -918,6 +1039,8 @@ impl Desk {
                         let rest = p.total - p.sessions.len();
                         let expand_desk = desk.clone();
                         let expand_key = proj_all_key(&p.folder);
+                        let kbd_more =
+                            selected_id == Some(Row::ProjectMore(p.folder.clone()).id().as_ref());
                         grp = grp.child(
                             div()
                                 .id(SharedString::from(format!(
@@ -925,6 +1048,7 @@ impl Desk {
                                     p.folder.host.0,
                                     p.folder.folder.display()
                                 )))
+                                .relative()
                                 .flex()
                                 .items_center()
                                 .h(px(32.))
@@ -945,7 +1069,8 @@ impl Desk {
                                     )
                                     .text_size(px(crate::style::CAPTION))
                                     .text_color(theme::role(ColorRole::LinkPrimary)),
-                                ),
+                                )
+                                .children(kbd_ring(kbd_more)),
                         );
                     }
                     if !self.tag_filter.is_empty() && p.hidden_by_tag > 0 {
@@ -956,6 +1081,8 @@ impl Desk {
                             .collect::<Vec<_>>()
                             .join(", ");
                         let clear_desk = desk.clone();
+                        let kbd_htags =
+                            selected_id == Some(Row::HiddenTags(p.folder.clone()).id().as_ref());
                         grp = grp.child(
                             div()
                                 .id(SharedString::from(format!(
@@ -963,6 +1090,7 @@ impl Desk {
                                     p.folder.host.0,
                                     p.folder.folder.display()
                                 )))
+                                .relative()
                                 .flex()
                                 .items_center()
                                 .gap(px(4.))
@@ -970,6 +1098,7 @@ impl Desk {
                                 .pl(px(36.))
                                 .pr(px(12.))
                                 .cursor_pointer()
+                                .hover(|s| s.bg(theme::role(ColorRole::LayerHover01)))
                                 .on_click(move |_, _, cx| {
                                     clear_desk.update(cx, |d, cx| d.set_tag_filter(Vec::new(), cx));
                                 })
@@ -991,11 +1120,12 @@ impl Desk {
                                     ui::text(faces, crate::tr("Clear"))
                                         .text_size(px(crate::style::CAPTION))
                                         .text_color(theme::role(ColorRole::LinkPrimary)),
-                                ),
+                                )
+                                .children(kbd_ring(kbd_htags)),
                         );
                     }
                 }
-                push_group(groups, false, div().child(grp));
+                push_group(groups, tight, div().child(grp));
             };
 
         let other_macs_header = |has_before: bool| {
@@ -1016,23 +1146,30 @@ impl Desk {
             ProjectGrouping::ByMachine => {
                 let mut others_shown = false;
                 for m in &proj.machines {
-                    if proj.multi_machine {
-                        if m.host != Host::HERE && !others_shown {
-                            others_shown = true;
-                            let has_before = !groups.is_empty();
-                            push_group(&mut groups, false, other_macs_header(has_before));
-                        }
-                        let kbd_srv = selected_id == Some(Row::Server(m.host).id().as_ref());
-                        let server_head = self.render_server_header(
-                            m.host, m.name, m.up, m.open, kbd_srv, kbd_menu, &desk,
-                        );
-                        push_group(&mut groups, others_shown, server_head);
-                        if !m.open {
-                            continue;
-                        }
+                    if m.host != Host::HERE && !others_shown {
+                        others_shown = true;
+                        let has_before = !groups.is_empty();
+                        push_group(&mut groups, false, other_macs_header(has_before));
                     }
-                    for p in &m.projects {
-                        render_project(&mut groups, p, None);
+                    let kbd_srv = selected_id == Some(Row::Server(m.host).id().as_ref());
+                    let server_head = self.render_server_header(
+                        faces,
+                        m.host,
+                        m.name,
+                        m.up,
+                        m.version,
+                        m.open,
+                        kbd_srv,
+                        kbd_menu,
+                        selected_origin,
+                        &desk,
+                    );
+                    push_group(&mut groups, others_shown, server_head);
+                    if !m.open {
+                        continue;
+                    }
+                    for (ix, p) in m.projects.iter().enumerate() {
+                        render_project(&mut groups, ix == 0, p, None);
                     }
                 }
             }
@@ -1041,7 +1178,7 @@ impl Desk {
                     for p in &m.projects {
                         let badge = (proj.multi_machine && m.host != Host::HERE)
                             .then(|| env_badge_for(m.host, m.name, m.up));
-                        render_project(&mut groups, p, badge);
+                        render_project(&mut groups, false, p, badge);
                     }
                 }
                 if proj.multi_machine {
@@ -1056,7 +1193,16 @@ impl Desk {
                         for m in remotes {
                             let kbd_srv = selected_id == Some(Row::Server(m.host).id().as_ref());
                             let server_head = self.render_server_header(
-                                m.host, m.name, m.up, true, kbd_srv, kbd_menu, &desk,
+                                faces,
+                                m.host,
+                                m.name,
+                                m.up,
+                                m.version,
+                                false,
+                                kbd_srv,
+                                kbd_menu,
+                                selected_origin,
+                                &desk,
                             );
                             push_group(&mut groups, true, server_head);
                         }
@@ -1069,7 +1215,17 @@ impl Desk {
                     for s in &proj.flat_sessions {
                         let kbd = selected_id == Some(Row::Session(s.key).id().as_ref());
                         let meta = Some(self.pinned_meta_line(s));
-                        grp = grp.child(self.thread_item(faces, s, meta, kbd, kbd_menu, &desk, cx));
+                        grp = grp.child(self.thread_item(
+                            faces,
+                            s,
+                            meta,
+                            kbd,
+                            kbd_menu,
+                            selected_origin,
+                            &desk,
+                            window,
+                            cx,
+                        ));
                     }
                     push_group(&mut groups, false, grp);
                 }
@@ -1085,7 +1241,16 @@ impl Desk {
                         for m in remotes {
                             let kbd_srv = selected_id == Some(Row::Server(m.host).id().as_ref());
                             let server_head = self.render_server_header(
-                                m.host, m.name, m.up, true, kbd_srv, kbd_menu, &desk,
+                                faces,
+                                m.host,
+                                m.name,
+                                m.up,
+                                m.version,
+                                false,
+                                kbd_srv,
+                                kbd_menu,
+                                selected_origin,
+                                &desk,
                             );
                             push_group(&mut groups, true, server_head);
                         }
@@ -1097,18 +1262,21 @@ impl Desk {
         // What the Projects filter keeps out is said, with the way to see it.
         if proj.hidden_projects > 0 {
             let clear = desk.clone();
+            let kbd_hproj = selected_id == Some(Row::HiddenProjects.id().as_ref());
             push_group(
                 &mut groups,
                 true,
                 div().child(
                     div()
                         .id("hidden-projects")
+                        .relative()
                         .flex()
                         .items_center()
                         .h(px(32.))
                         .pl(px(36.))
                         .pr(px(12.))
                         .cursor_pointer()
+                        .hover(|s| s.bg(theme::role(ColorRole::LayerHover01)))
                         .on_click(move |_, _, cx| {
                             clear.update(cx, |d, cx| {
                                 d.filter.clear();
@@ -1133,7 +1301,8 @@ impl Desk {
                             ui::text(faces, crate::tr("Clear"))
                                 .text_size(px(crate::style::CAPTION))
                                 .text_color(theme::role(ColorRole::LinkPrimary)),
-                        ),
+                        )
+                        .children(kbd_ring(kbd_hproj)),
                 ),
             );
         }
@@ -1189,7 +1358,17 @@ impl Desk {
                         })
                         .flatten();
                     let kbd = selected_id == Some(Row::Session(s.key).id().as_ref());
-                    grp = grp.child(self.thread_item(faces, s, meta, kbd, kbd_menu, &desk, cx));
+                    grp = grp.child(self.thread_item(
+                        faces,
+                        s,
+                        meta,
+                        kbd,
+                        kbd_menu,
+                        selected_origin,
+                        &desk,
+                        window,
+                        cx,
+                    ));
                 }
                 if g.total > g.shown.len() {
                     let rest = (g.total - g.shown.len()).min(SETTLED_MORE);
@@ -1293,59 +1472,21 @@ impl Desk {
         )
     }
 
-    fn needs_you_header(
-        &self,
-        faces: &Faces,
-        count: usize,
-        open: bool,
-        kbd_selected: bool,
-        desk: &Entity<Self>,
-    ) -> Stateful<Div> {
-        let _ = self;
-        let desk = desk.clone();
-        div()
-            .id("sb-needs-head")
-            .relative()
-            .flex()
-            .items_center()
-            .h(px(32.))
-            .px(px(8.))
-            .cursor_pointer()
-            .hover(|s| s.bg(theme::role(ColorRole::LayerHover01)))
-            .on_click(move |_, _, cx| {
-                desk.update(cx, |this, cx| this.toggle_shelf(Shelf::NeedsYou, cx));
-            })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .px(px(4.))
-                    .child(
-                        CarbonGlyph::carbon(CarbonIcon::ChevronDown)
-                            .size_length(px(14.))
-                            .color(theme::text())
-                            .rotate(radians(if open { 0. } else { -FRAC_PI_2 })),
-                    )
-                    .child(
-                        ui::text(faces, crate::tr("Needs you"))
-                            .text_size(px(crate::style::CAPTION))
-                            .weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(theme::text()),
-                    )
-                    .child(Count::new(count).status(T3Status::NeedsYou)),
-            )
-            .children(kbd_ring(kbd_selected))
-    }
-
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "each argument names one distinct fact of the server header row"
+    )]
     fn render_server_header(
         &self,
+        faces: &Faces,
         host: Host,
         name: &str,
         up: &Up,
+        version: Option<&str>,
         open: bool,
         kbd_selected: bool,
-        kbd_menu: Option<&(String, Entity<PopupMenu>)>,
+        kbd_menu: Option<&KbdMenu>,
+        selected_origin: &Rc<Cell<Point<gpui::Pixels>>>,
         desk: &Entity<Self>,
     ) -> Div {
         let _ = self;
@@ -1362,33 +1503,130 @@ impl Desk {
         let (toggle_desk, reach_desk, menu_desk) = (desk.clone(), desk.clone(), desk.clone());
         let id_str = Row::Server(host).id();
         let menu_open = kbd_menu
-            .filter(|(id, _)| id == id_str.as_ref())
-            .map(|(_, m)| m.clone());
-        let mut header = ServerHeader::new(
-            SharedString::from(format!("sb-server-{}", host.0)),
-            name.to_uppercase(),
-        )
-        .kind(machine_kind(host, name))
-        .state(state)
-        .state_label(label)
-        .expanded(open)
-        .reach_label(crate::tr("Reach it again"))
-        .on_toggle(move |_, cx| {
-            toggle_desk.update(cx, |d, cx| d.toggle_server_open(host, cx));
-        })
-        .on_reach(move |_, cx| {
-            reach_desk.update(cx, |d, cx| d.reach_again(host, cx));
-        });
-        if let Some(reason) = why {
-            header = header.reason(reason);
-        }
+            .filter(|(id, _, _)| id == id_str.as_ref())
+            .map(|(_, pos, m)| (*pos, m.clone()));
+
+        let body: AnyElement = if let Some(reason) = why {
+            // `AppSidebar.dc.html`: offline and turned-away servers keep a
+            // single-line `.sb-mrow` header (full detail in tooltip) and a
+            // compact inline `"Reach %{name} again"` link row directly below.
+            let kind = machine_kind(host, name);
+            let tip = if reason.trim().is_empty() {
+                format!("{name} · {label}")
+            } else {
+                format!("{name} · {label} · {reason}")
+            };
+            let reach_text = crate::tr_with("Reach %{name} again", &[("name", &name)]);
+            div()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .id(SharedString::from(format!("sb-server-{}", host.0)))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .h(px(32.))
+                        .px(px(12.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme::role(ColorRole::LayerHover01)))
+                        .tooltip(ui::tip(tip))
+                        .on_click(move |_, _, cx| {
+                            toggle_desk.update(cx, |d, cx| d.toggle_server_open(host, cx));
+                        })
+                        .child(
+                            CarbonGlyph::carbon(CarbonIcon::ChevronDown)
+                                .size_length(px(14.))
+                                .color(theme::role(ColorRole::IconSecondary))
+                                .rotate(radians(if open {
+                                    0.
+                                } else {
+                                    -std::f32::consts::FRAC_PI_2
+                                }))
+                                .flex_none(),
+                        )
+                        .child(
+                            kind.icon()
+                                .size_length(px(16.))
+                                .color(theme::role(ColorRole::IconSecondary))
+                                .flex_none(),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .type_style(TypeStyle::Label01)
+                                .weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(theme::role(ColorRole::TextSecondary))
+                                .child(name.to_uppercase()),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .gap(px(4.))
+                                .type_style(TypeStyle::Label01)
+                                .text_color(theme::role(ColorRole::TextSecondary))
+                                .child(
+                                    ConnectionStatusDot::new(state.connection())
+                                        .id(SharedString::from(format!("sb-sdot-{}", host.0)))
+                                        .label(label.clone()),
+                                )
+                                .child(label),
+                        ),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("sb-reach-{}", host.0)))
+                        .flex()
+                        .items_center()
+                        .h(px(24.))
+                        .pl(px(38.))
+                        .pr(px(12.))
+                        .cursor_pointer()
+                        .on_click(move |_, _, cx| {
+                            reach_desk.update(cx, |d, cx| d.reach_again(host, cx));
+                        })
+                        .child(
+                            ui::text(faces, reach_text)
+                                .min_w(px(0.))
+                                .truncate()
+                                .text_size(px(crate::style::CAPTION))
+                                .line_height(px(crate::style::caption_line()))
+                                .text_color(theme::role(ColorRole::LinkPrimary))
+                                .hover(gpui::Styled::underline),
+                        ),
+                )
+                .into_any_element()
+        } else {
+            let mut header = ServerHeader::new(
+                SharedString::from(format!("sb-server-{}", host.0)),
+                name.to_uppercase(),
+            )
+            .kind(machine_kind(host, name))
+            .state(state)
+            .state_label(label)
+            .expanded(open)
+            .on_toggle(move |_, cx| {
+                toggle_desk.update(cx, |d, cx| d.toggle_server_open(host, cx));
+            });
+            if let Some(v) = version {
+                header = header.version(v.to_owned());
+            }
+            header.into_any_element()
+        };
+
         div().child(
             div()
                 .relative()
-                .child(header)
+                .child(body)
+                .children(kbd_anchor(kbd_selected, selected_origin))
                 .children(kbd_ring(kbd_selected))
-                .children(menu_open.map(|m| {
-                    deferred(anchored().anchor(Anchor::TopLeft).child(m)).with_priority(1)
+                .children(menu_open.map(|(pos, m)| {
+                    deferred(anchored().position(pos).anchor(Anchor::TopLeft).child(m))
+                        .with_priority(1)
                 }))
                 .context_menu(move |menu, window, cx| {
                     Desk::side_menu(&menu_desk, &id_str, menu, window, cx)
@@ -1408,9 +1646,11 @@ impl Desk {
         open: bool,
         badge: Option<EnvironmentBadge>,
         kbd_selected: bool,
-        kbd_menu: Option<&(String, Entity<PopupMenu>)>,
+        kbd_menu: Option<&KbdMenu>,
+        selected_origin: &Rc<Cell<Point<gpui::Pixels>>>,
         desk: &Entity<Self>,
-        _cx: &mut Context<Self>,
+        window: &Window,
+        cx: &mut Context<Self>,
     ) -> Div {
         if matches!(&self.renaming, Some(Renaming::Project(f)) if f == folder) {
             return div()
@@ -1419,7 +1659,7 @@ impl Desk {
                 .h(px(32.))
                 .pl(px(36.))
                 .pr(px(8.))
-                .child(self.rename_field());
+                .child(self.rename_field(window, cx));
         }
 
         let project_name = self.project_name(folder);
@@ -1430,8 +1670,8 @@ impl Desk {
         ));
         let row_id = Row::Project(folder.clone()).id();
         let menu_open = kbd_menu
-            .filter(|(id, _)| id == row_id.as_ref())
-            .map(|(_, m)| m.clone());
+            .filter(|(id, _, _)| id == row_id.as_ref())
+            .map(|(_, pos, m)| (*pos, m.clone()));
         let (toggle_desk, add_desk, menu_desk) = (desk.clone(), desk.clone(), desk.clone());
         let (toggle_folder, add_folder) = (folder.clone(), folder.clone());
         let new_tip = crate::tr_with("New thread in %{name}", &[("name", &project_name)]);
@@ -1476,9 +1716,11 @@ impl Desk {
                 div()
                     .relative()
                     .child(header)
+                    .children(kbd_anchor(kbd_selected, selected_origin))
                     .children(kbd_ring(kbd_selected))
-                    .children(menu_open.map(|m| {
-                        deferred(anchored().anchor(Anchor::TopLeft).child(m)).with_priority(1)
+                    .children(menu_open.map(|(pos, m)| {
+                        deferred(anchored().position(pos).anchor(Anchor::TopLeft).child(m))
+                            .with_priority(1)
                     }))
                     .context_menu(move |menu, window, cx| {
                         Desk::side_menu(&menu_desk, &row_id, menu, window, cx)
@@ -1520,9 +1762,11 @@ impl Desk {
         s: &Session,
         meta_override: Option<String>,
         kbd_selected: bool,
-        kbd_menu: Option<&(String, Entity<PopupMenu>)>,
+        kbd_menu: Option<&KbdMenu>,
+        selected_origin: &Rc<Cell<Point<gpui::Pixels>>>,
         desk: &Entity<Self>,
-        _cx: &mut Context<Self>,
+        window: &Window,
+        cx: &mut Context<Self>,
     ) -> Div {
         let key = s.key;
         let row_id = Row::Session(key).id();
@@ -1533,7 +1777,7 @@ impl Desk {
                 .h(px(32.))
                 .pl(px(36.))
                 .pr(px(8.))
-                .child(self.rename_field());
+                .child(self.rename_field(window, cx));
         }
 
         let active = self.current == Some(key);
@@ -1549,13 +1793,9 @@ impl Desk {
         } else {
             theme::faint()
         };
-        let agent_name = self.agent_short_name(&s.meta.agent);
-        let meta_rest = meta_override.unwrap_or_else(|| self.thread_meta_line(s));
-        let meta_text = if meta_rest.is_empty() {
-            agent_name
-        } else {
-            format!("{agent_name} · {meta_rest}")
-        };
+        // `AppSidebar.dc.html:33-38`: the agent is its 12px logo at the head
+        // of the meta line, never its name.
+        let meta_text = meta_override.unwrap_or_else(|| self.thread_meta_line(s));
 
         let title_str = s.shown_title().to_owned();
         let title_color = if highlighted || unread {
@@ -1632,8 +1872,8 @@ impl Desk {
             (desk.clone(), desk.clone(), desk.clone(), desk.clone());
         let (over, up, up_out) = (desk.clone(), desk.clone(), desk.clone());
         let menu_open = kbd_menu
-            .filter(|(id, _)| id == row_id.as_ref())
-            .map(|(_, m)| m.clone());
+            .filter(|(id, _, _)| id == row_id.as_ref())
+            .map(|(_, pos, m)| (*pos, m.clone()));
 
         div().child(
             div()
@@ -1662,9 +1902,11 @@ impl Desk {
                 .when(!highlighted, |d| {
                     d.hover(|st| st.bg(theme::role(ColorRole::LayerHover01)))
                 })
+                .children(kbd_anchor(kbd_selected, selected_origin))
                 .children(kbd_ring(kbd_selected))
-                .children(menu_open.map(|m| {
-                    deferred(anchored().anchor(Anchor::TopLeft).child(m)).with_priority(1)
+                .children(menu_open.map(|(pos, m)| {
+                    deferred(anchored().position(pos).anchor(Anchor::TopLeft).child(m))
+                        .with_priority(1)
                 }))
                 .tooltip(ui::tip(tip))
                 .child(
@@ -1689,18 +1931,20 @@ impl Desk {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(4.))
+                                .gap(px(6.))
                                 .min_w(px(0.))
                                 .min_h(px(crate::style::caption_line()))
-                                .child(ui::mark(faces, &self.mark_of(&s.meta.agent), 14.))
-                                .child(
-                                    ui::text(faces, meta_text)
-                                        .min_w(px(0.))
-                                        .truncate()
-                                        .text_size(px(crate::style::CAPTION))
-                                        .line_height(px(crate::style::caption_line()))
-                                        .text_color(meta_color),
-                                ),
+                                .child(ui::mark(faces, &self.mark_of(&s.meta.agent), 12.))
+                                .when(!meta_text.is_empty(), |d| {
+                                    d.child(
+                                        ui::text(faces, meta_text)
+                                            .min_w(px(0.))
+                                            .truncate()
+                                            .text_size(px(crate::style::CAPTION))
+                                            .line_height(px(crate::style::caption_line()))
+                                            .text_color(meta_color),
+                                    )
+                                }),
                         ),
                 )
                 .child(
@@ -1761,14 +2005,6 @@ impl Desk {
                     Desk::side_menu(&menu_desk, &row_id, menu, window, cx)
                 }),
         )
-    }
-
-    fn agent_short_name(&self, id: &str) -> String {
-        let name = self.name_of(id);
-        match name.as_str() {
-            "Claude Code" => "Claude".into(),
-            _ => name,
-        }
     }
 
     fn pinned_meta_line(&self, s: &Session) -> String {
@@ -1856,7 +2092,12 @@ impl Desk {
                 f.settled = None;
                 f.snoozed = None;
             }),
-            Row::Server(_) | Row::Shelf(Shelf::Snoozed | Shelf::NeedsYou) | Row::More => {}
+            Row::Server(_)
+            | Row::ProjectMore(_)
+            | Row::HiddenTags(_)
+            | Row::HiddenProjects
+            | Row::Shelf(Shelf::Snoozed | Shelf::NeedsYou)
+            | Row::More => {}
         }
     }
 
@@ -1905,6 +2146,14 @@ impl Desk {
             }
             "enter" | "space" => match row {
                 Some(Row::Session(key)) => self.show(key, window, cx),
+                Some(Row::ProjectMore(folder)) => {
+                    self.expanded.insert(proj_all_key(&folder));
+                }
+                Some(Row::HiddenTags(_)) => self.set_tag_filter(Vec::new(), cx),
+                Some(Row::HiddenProjects) => self.filter.clear(),
+                Some(Row::More) => {
+                    self.settled_shown = self.settled_shown.max(SETTLED) + SETTLED_MORE;
+                }
                 Some(r) if is_folder => self.side_folded(&r.id(), !is_open, cx),
                 _ => return false,
             },
@@ -1983,26 +2232,31 @@ impl Desk {
         cx.notify();
     }
 
-    pub(crate) fn rename_field(&self) -> gpui::Div {
-        div()
-            .flex_1()
-            .min_w(px(0.))
-            .h(px(28.))
-            .px(px(6.))
-            .flex()
-            .items_center()
-            .bg(theme::role(ColorRole::Field01))
-            .border_b_1()
-            .border_color(theme::role(ColorRole::BorderStrong01))
-            .shadow(vec![BoxShadow {
-                color: theme::role(ColorRole::Focus),
-                offset: point(px(0.), px(0.)),
-                blur_radius: px(0.),
-                spread_radius: px(2.),
-                inset: true,
-            }])
-            .child(Input::new(&self.rename).appearance(false).xsmall())
+    pub(crate) fn rename_field(&self, window: &Window, cx: &gpui::App) -> gpui::Div {
+        fields::line_input(
+            &self.rename,
+            false,
+            fields::field_fill(false),
+            Some(crate::tr("Name")),
+            window,
+            cx,
+        )
     }
+}
+
+fn kbd_anchor(on: bool, origin: &Rc<Cell<Point<gpui::Pixels>>>) -> Option<AnyElement> {
+    on.then(|| {
+        let cell = origin.clone();
+        gpui::canvas(
+            move |bounds, _, _| {
+                cell.set(point(bounds.origin.x + px(12.), bounds.bottom_left().y));
+            },
+            |_, (), _, _| (),
+        )
+        .absolute()
+        .inset_0()
+        .into_any_element()
+    })
 }
 
 fn tree_len(tree: &TreeState) -> usize {
@@ -2151,7 +2405,7 @@ pub(crate) fn glyph(g: Glyph, key: u64) -> AnyElement {
             .into_any_element(),
         Glyph::Done => carbon(
             CarbonIcon::CheckmarkFilled,
-            theme::role(ColorRole::SupportSuccess),
+            theme::role(ColorRole::IconSecondary),
         ),
         Glyph::New => carbon(CarbonIcon::Chat, theme::role(ColorRole::IconSecondary)),
     }
@@ -2203,6 +2457,9 @@ mod tests {
         for row in [
             Row::Server(Host(3)),
             Row::Project(Place::new(Host(2), "/a/b: c")),
+            Row::ProjectMore(Place::new(Host(2), "/a/b: c")),
+            Row::HiddenTags(Place::new(Host(2), "/a/b: c")),
+            Row::HiddenProjects,
             Row::Session(42),
             Row::Shelf(Shelf::Pinned),
             Row::Shelf(Shelf::NeedsYou),
@@ -2283,19 +2540,22 @@ mod tests {
                     host: Host::HERE,
                     name: "This Mac",
                     up: &Up::On,
+                    version: Some("0.1.0"),
                 },
                 MachineSlot {
                     host: Host(1),
                     name: "build-box",
                     up: &Up::On,
+                    version: Some("0.1.0"),
                 },
                 MachineSlot {
                     host: Host(2),
                     name: "empty-mac",
                     up: &lost,
+                    version: None,
                 },
             ],
-            ordered_projects: vec![(local, "app".into()), (remote, "api".into())],
+            ordered_projects: vec![(local.clone(), "app".into()), (remote, "api".into())],
             grouping: ProjectGrouping::ByMachine,
             filter: &[],
             tag_filter: &tag_filter,
@@ -2314,6 +2574,8 @@ mod tests {
         assert_eq!(hosts, vec![Host::HERE, Host(1), Host(2)]);
         assert_eq!(proj.machines[1].projects.len(), 1);
         assert_eq!(proj.machines[2].projects.len(), 0);
+        // Remote server with 0 visible projects stays collapsed (`open == false`).
+        assert!(!proj.machines[2].open);
         // Tag filter hides `local_filtered` (key 4) while counting it as hidden_by_tag.
         assert_eq!(proj.machines[0].projects[0].hidden_by_tag, 1);
 
@@ -2321,9 +2583,38 @@ mod tests {
         assert_eq!(order, vec![2, 1, 3, 5]);
         let tree_ids: Vec<&str> = tree.iter().map(|i| i.id.as_ref()).collect();
         assert_eq!(tree_ids, vec!["h:needs", "h:pinned", "m:0", "m:1", "m:2"]);
-        // Server m:1 has project /remote/api once with session 5; m:2 has 0 projects.
+        // Local project has session 3 + HiddenTags row in tree.
+        assert_eq!(tree[2].children[0].children.len(), 2);
+        // Server m:1 has project /remote/api once with session 5; m:2 has 0 projects and is collapsed.
         assert_eq!(tree[3].children.len(), 1);
         assert_eq!(tree[3].children[0].children.len(), 1);
         assert_eq!(tree[4].children.len(), 0);
+        assert!(!tree[4].is_expanded());
+
+        // Single-machine ByMachine still renders `THIS MAC` (`m:0`).
+        let single = project_sidebar(&SidebarSource {
+            sessions: &sessions[..3],
+            machines: vec![MachineSlot {
+                host: Host::HERE,
+                name: "This Mac",
+                up: &Up::On,
+                version: Some("0.1.0"),
+            }],
+            ordered_projects: vec![(local, "app".into())],
+            grouping: ProjectGrouping::ByMachine,
+            filter: &[],
+            tag_filter: &[],
+            expanded: &expanded,
+            closed: &closed,
+            settled_shown: SETTLED,
+            secs: 0,
+            listed_under: &listed_under,
+            listed_now: &listed_now,
+            on_top: &on_top,
+            before: &before,
+        });
+        let (single_tree, _) = single.tree_items();
+        let single_ids: Vec<&str> = single_tree.iter().map(|i| i.id.as_ref()).collect();
+        assert_eq!(single_ids, vec!["h:needs", "h:pinned", "m:0"]);
     }
 }

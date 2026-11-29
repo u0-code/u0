@@ -128,15 +128,29 @@ pub fn menu_glyph(name: &str) -> Icon {
 }
 
 /// A menu item that destroys, such as Delete: its words and icon in the
-/// danger colour, as Carbon's danger menu item; what it does is the
-/// caller's `on_click`.
-pub fn danger_item(label: SharedString, icon: &str) -> gpui::component::menu::PopupMenuItem {
-    let red = theme::role(u0ui::tokens::ColorRole::TextError);
+/// danger colour, as Carbon's danger menu item (`TextDisabled` when `disabled`);
+/// what it does is the caller's `on_click`.
+pub fn danger_item(
+    label: SharedString,
+    icon: &str,
+    disabled: bool,
+) -> gpui::component::menu::PopupMenuItem {
+    let fg = theme::role(if disabled {
+        u0ui::tokens::ColorRole::TextDisabled
+    } else {
+        u0ui::tokens::ColorRole::TextError
+    });
+    let glyph_color = theme::role(if disabled {
+        u0ui::tokens::ColorRole::IconDisabled
+    } else {
+        u0ui::tokens::ColorRole::TextError
+    });
     let said = label.clone();
     gpui::component::menu::PopupMenuItem::element(move |_, _| {
-        div().text_color(red).child(said.clone())
+        div().text_color(fg).child(said.clone())
     })
-    .icon(menu_glyph(icon).text_color(red))
+    .icon(menu_glyph(icon).text_color(glyph_color))
+    .disabled(disabled)
     .accessibility_label(label)
 }
 

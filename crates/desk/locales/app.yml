@@ -33301,3 +33301,13 @@ _version: 2
   pt-BR: "mais recentes primeiro"
   ru: "сначала новые"
   sv: "nyaste först"
+"Archive (%{n})":
+  zh-CN: "归档 (%{n})"
+  de: "Archivieren (%{n})"
+  es: "Archivar (%{n})"
+  fr: "Archiver (%{n})"
+  ja: "アーカイブ (%{n})"
+  ko: "보관 (%{n})"
+  pt-BR: "Arquivar (%{n})"
+  ru: "В архив (%{n})"
+  sv: "Arkivera (%{n})"

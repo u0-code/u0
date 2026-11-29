@@ -342,8 +342,7 @@ fn thread_menu(menu: PopupMenu, f: &Facts, here: bool, desk: &Entity<Desk>, cx: 
         ))
         .item({
             let del = on(|d, key, window, cx| d.ask_delete(vec![key], window, cx));
-            ui::danger_item(crate::tr("Delete…"), "trash")
-                .disabled(f.busy)
+            ui::danger_item(crate::tr("Delete…"), "trash", f.busy)
                 .on_click(move |_, window, cx| del(window, cx))
         })
 }
@@ -381,16 +380,22 @@ fn chosen_menu(
             move |menu, _, cx| snooze_items(menu, &snooze, &keys, cx),
         )
         .separator()
-        .item(item(
-            crate::tr_with("Delete (%{n})", &[("n", &n)]),
-            "trash",
-            move |window, cx| {
+        .item(each("Archive (%{n})", "archive", |d, keys, cx| {
+            d.undoable(lists::Undone::Archive, &keys, cx);
+        }))
+        .item(
+            ui::danger_item(
+                crate::tr_with("Delete (%{n})", &[("n", &n)]),
+                "trash",
+                false,
+            )
+            .on_click(move |_, window, cx| {
                 gone.update(cx, |d, cx| {
                     let keys = std::mem::take(&mut d.chosen).into_iter().collect();
                     d.ask_delete(keys, window, cx);
                 });
-            },
-        ))
+            }),
+        )
 }
 
 fn project_menu(
@@ -490,7 +495,7 @@ fn project_menu(
             on(|d, f, _, cx| d.archive_project(f, cx)),
         ))
         .item(
-            ui::danger_item(crate::tr("Remove from u0"), "trash")
+            ui::danger_item(crate::tr("Remove from u0"), "trash", false)
                 .on_click(move |_, window, cx| remove_click(window, cx)),
         )
 }
@@ -525,6 +530,6 @@ pub(super) fn snooze_items(
     let (desk, keys) = (desk.clone(), keys.to_vec());
     menu.separator()
         .item(item(crate::tr("Custom…"), "clock", move |window, cx| {
-            desk.update(cx, |d, cx| d.snooze_page(keys.clone(), window, cx));
+            desk.update(cx, |d, cx| d.open_snooze_dialog(keys.clone(), window, cx));
         }))
 }
