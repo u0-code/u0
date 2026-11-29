@@ -230,6 +230,9 @@ impl Desk {
     }
 
     pub(crate) fn worktree_removed(&self, s: &Session) -> bool {
+        if s.meta.flags.archived && s.meta.worktree.is_some() {
+            return false;
+        }
         let removed_msg = crate::tr("Its worktree was removed. Start a new thread to go on.");
         matches!(
             &s.state,

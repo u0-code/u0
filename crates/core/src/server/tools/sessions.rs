@@ -162,6 +162,7 @@ impl Tools {
         // Read again as it is now, once you allowed it: what changed in it
         // while the card was open stays.
         let mut changed = None;
+        let mut to_restore = Vec::new();
         self.shared.change_index(|index| {
             let pinned = (index.sessions.iter().filter_map(|m| m.flags.pinned)).max();
             let Some(kept) = (index.sessions.iter_mut())
@@ -169,10 +170,19 @@ impl Tools {
             else {
                 return;
             };
+            let was_archived = kept.flags.archived;
             *kept = ask.apply(kept.clone(), pinned.unwrap_or(0));
+            if was_archived
+                && !kept.flags.archived
+                && let Some(wt) = kept.worktree.as_ref()
+                && !wt.path.exists()
+            {
+                to_restore.push(wt.clone());
+            }
             changed = Some(kept.clone());
         });
         let now = changed.ok_or("u0 keeps no such thread now")?;
+        self.shared.restore_worktrees(to_restore);
         let told = format!("“{}” is organised.", now.title);
         (self.shared.send)(Event::Organized(Box::new(now)));
         Ok(told)

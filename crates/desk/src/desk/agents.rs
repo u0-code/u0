@@ -102,7 +102,16 @@ impl Desk {
         let vars = (self.settings_on_mut(host).env)
             .entry(id.to_owned())
             .or_default();
-        vars.insert(name, stored);
+        let was_keychain = matches!(vars.insert(name.clone(), stored), Some(None));
+        if was_keychain && (!secret || is_op) {
+            self.call(
+                host,
+                Call::Secret {
+                    account: crate::secrets::env_account(id, &name),
+                    value: None,
+                },
+            );
+        }
         for input in [&self.pages.var_name, &self.pages.var_value] {
             input.update(cx, |i, cx| i.set_value("", window, cx));
         }

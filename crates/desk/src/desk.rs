@@ -2371,6 +2371,12 @@ impl Desk {
                 self.pages.secret_refs.clear();
                 self.pages.secrets_error = None;
                 self.pages.secrets_adding = false;
+                self.pages.secret_new_op = false;
+                (self.pages.secret_new_name).update(cx, |i, cx| i.set_value("", window, cx));
+                (self.pages.secret_new_val).update(cx, |i, cx| {
+                    i.set_value("", window, cx);
+                    i.set_masked(true, window, cx);
+                });
                 self.call(on, Call::Secrets);
             }
             crate::pages::Tab::Usage => {

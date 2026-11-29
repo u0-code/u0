@@ -173,6 +173,21 @@ impl Shared {
         }
     }
 
+    /// Check out tidied worktrees again when their archived sessions are restored.
+    pub(super) fn restore_worktrees(&self, to_restore: Vec<git::Worktree>) {
+        if to_restore.is_empty() {
+            return;
+        }
+        let send = self.send.clone();
+        acp::runtime().spawn_blocking(move || {
+            for wt in to_restore {
+                if git::restore_worktree(&wt).is_ok() {
+                    send(repo::look(0, wt.path));
+                }
+            }
+        });
+    }
+
     /// The agent `id`, while it runs.
     fn running(&self, id: &str) -> Option<Arc<Agent>> {
         self.agents.lock().expect("agents").get(id).cloned()
@@ -622,16 +637,7 @@ impl Server {
                         }
                     }
                 });
-                if !to_restore.is_empty() {
-                    let send = self.shared.send.clone();
-                    acp::runtime().spawn_blocking(move || {
-                        for wt in to_restore {
-                            if git::restore_worktree(&wt).is_ok() {
-                                send(repo::look(0, wt.path));
-                            }
-                        }
-                    });
-                }
+                self.shared.restore_worktrees(to_restore);
             }
             Call::Forget {
                 agent,

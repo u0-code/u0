@@ -1124,8 +1124,7 @@ impl Desk {
                     .on_open_terminal(move |window, cx| {
                         desk_term.update(cx, |this, cx| {
                             this.focus_session(key, window, cx);
-                            this.drawer.open = true;
-                            cx.notify();
+                            this.reveal_terminals(cx);
                         });
                     })
                     .on_work_locally(move |window, cx| {

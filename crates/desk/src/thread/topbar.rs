@@ -475,9 +475,8 @@ impl Desk {
                         this.open_address(*host, printed.clone(), to, cx);
                     } else if let Some(id) = running_id {
                         this.drawer.on = Some(id);
-                        this.drawer.open = true;
+                        this.reveal_terminals(cx);
                         window.focus(&this.drawer.focus, cx);
-                        cx.notify();
                     } else if let Some(name) = &main_script_name {
                         this.run_script(name, window, cx);
                     }
@@ -563,7 +562,7 @@ impl Desk {
                     .icon(Icon::carbon(CarbonIcon::DocumentAdd))
                     .on_select(move |window, cx| {
                         d_add.update(cx, |this, cx| {
-                            this.drawer.open = true;
+                            this.reveal_terminals(cx);
                             this.write_script(None, window, cx);
                         });
                     }),
@@ -602,8 +601,7 @@ impl Desk {
     /// The terminal and the right column, each lit while it shows: the top
     /// bar's, and the side chat's Inspecting bar's.
     pub(crate) fn layout_controls(&self, cx: &mut Context<Self>) -> Div {
-        let terminal_open =
-            self.drawer.open && self.session().is_some() && self.guest_machine().is_none();
+        let terminal_open = self.terminal_shown();
         let right_open = self.panes.right && self.session().is_some();
         div()
             .flex()

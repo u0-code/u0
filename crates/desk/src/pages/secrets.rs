@@ -435,9 +435,12 @@ impl Desk {
                                     .label(crate::tr("1Password op:// reference"))
                                     .checked(self.pages.secret_new_op)
                                     .disabled(offline)
-                                    .on_checked_change(move |checked, _, cx| {
+                                    .on_checked_change(move |checked, window, cx| {
                                         d_op.update(cx, |this, cx| {
                                             this.pages.secret_new_op = checked;
+                                            this.pages.secret_new_val.update(cx, |i, cx| {
+                                                i.set_masked(!checked, window, cx);
+                                            });
                                             cx.notify();
                                         });
                                     }),
@@ -450,9 +453,23 @@ impl Desk {
                                         CarbonButton::new("secret-new-cancel", crate::tr("Cancel"))
                                             .variant(ButtonVariant::Ghost)
                                             .size(ButtonSize::Sm)
-                                            .on_click(move |_, _, cx| {
+                                            .on_click(move |_, window, cx| {
                                                 d_cancel.update(cx, |this, cx| {
                                                     this.pages.secrets_adding = false;
+                                                    this.pages.secret_new_op = false;
+                                                    this.pages.secret_new_name.update(
+                                                        cx,
+                                                        |i, cx| {
+                                                            i.set_value("", window, cx);
+                                                        },
+                                                    );
+                                                    this.pages.secret_new_val.update(
+                                                        cx,
+                                                        |i, cx| {
+                                                            i.set_value("", window, cx);
+                                                            i.set_masked(true, window, cx);
+                                                        },
+                                                    );
                                                     cx.notify();
                                                 });
                                             }),
@@ -509,6 +526,7 @@ impl Desk {
                                                             },
                                                         );
                                                         this.pages.secrets_adding = false;
+                                                        this.pages.secret_new_op = false;
                                                         this.pages.secret_new_name.update(
                                                             cx,
                                                             |i, cx| {
@@ -519,6 +537,7 @@ impl Desk {
                                                             cx,
                                                             |i, cx| {
                                                                 i.set_value("", window, cx);
+                                                                i.set_masked(true, window, cx);
                                                             },
                                                         );
                                                     }

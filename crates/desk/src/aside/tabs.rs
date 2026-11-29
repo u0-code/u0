@@ -555,7 +555,7 @@ impl Desk {
                     !unsaved,
                 )
             }
-            Surface::Terminal => (crate::tr("Terminal").into(), SurfaceKind::Terminal, false),
+            Surface::Terminal => (crate::tr("Terminal").into(), SurfaceKind::Terminal, true),
             Surface::Preview => (crate::tr("Preview").into(), SurfaceKind::Browser, true),
             Surface::Devices => (crate::tr("Devices").into(), SurfaceKind::Device, false),
             Surface::PullRequest => (

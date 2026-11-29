@@ -606,7 +606,15 @@ impl Desk {
                 summaries,
                 scripts,
             } => self.looked(
-                host, key, &folder, missing, branch, repo, repos, summaries, scripts,
+                host,
+                key,
+                &folder,
+                missing,
+                branch.as_deref(),
+                repo,
+                &repos,
+                &summaries,
+                &scripts,
             ),
             Event::TermOpened { id, result } => self.terminal_opened(id, result),
             Event::TermOutput { id, bytes } => {

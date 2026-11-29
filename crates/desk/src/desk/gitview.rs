@@ -151,25 +151,28 @@ impl Desk {
         key: u64,
         folder: &std::path::Path,
         missing: bool,
-        branch: Option<String>,
+        branch: Option<&str>,
         repo: bool,
-        repos: Vec<PathBuf>,
-        summaries: Vec<crate::git::RepoSummary>,
-        scripts: Vec<crate::scripts::Script>,
+        repos: &[PathBuf],
+        summaries: &[crate::git::RepoSummary],
+        scripts: &[crate::scripts::Script],
     ) {
         let place = super::Place::new(host, folder.to_path_buf());
         let entry = self.held.entry(place).or_default();
         entry.missing = missing;
         entry.repo = repo;
-        entry.repos.clone_from(&repos);
-        entry.scripts.clone_from(&scripts);
+        entry.repos.clear();
+        entry.repos.extend_from_slice(repos);
+        entry.scripts.clear();
+        entry.scripts.extend_from_slice(scripts);
         for s in self
             .sessions
             .all
             .iter_mut()
             .filter(|s| s.host == host && s.meta.folder == folder)
         {
-            s.scripts.clone_from(&scripts);
+            s.scripts.clear();
+            s.scripts.extend_from_slice(scripts);
         }
         let visible_worktrees: Vec<u64> = [self.current, self.split.map(|sp| sp.other)]
             .into_iter()
@@ -189,67 +192,82 @@ impl Desk {
             self.look(wk);
         }
         let under = self.worktree_folders(host);
-        let Some(s) = self
-            .sessions
-            .at_mut(key)
-            .filter(|s| s.host == host && s.meta.folder == folder)
-        else {
-            return;
-        };
-        if !missing || branch.is_some() {
-            s.branch = branch;
-        }
-        s.scripts = scripts;
-        s.holds(repo, repos);
-        s.git.summaries = summaries;
-        s.sync_branch();
         let removed_msg = crate::tr("Its worktree was removed. Start a new thread to go on.");
-        if missing
-            && !s.meta.flags.archived
-            && (s.meta.worktree.is_some() || s.meta.folder != s.meta.project)
-            && !matches!(
-                s.state,
-                State::Working | State::Opening | State::Draft | State::Broken(_)
-            )
-        {
-            s.set_total(None);
-            s.state = State::Broken(removed_msg.into());
-        } else if !missing
-            && matches!(
-                &s.state,
-                State::Broken(why)
-                    if why.contains("worktree was removed") || why == removed_msg.as_ref()
-            )
-        {
-            s.state = State::Closed;
-        }
-        let git = s.git_dir().is_some();
-        if s.state == State::Draft {
-            if git {
-                self.refresh_diffs(key);
-                if self.current == Some(key) {
-                    self.refresh_git(key);
-                }
+        let target_keys: Vec<u64> = if key == 0 {
+            self.sessions
+                .all
+                .iter()
+                .filter(|s| s.host == host && s.meta.folder == folder)
+                .map(|s| s.key)
+                .collect()
+        } else {
+            self.sessions
+                .at(key)
+                .filter(|s| s.host == host && s.meta.folder == folder)
+                .map(|s| vec![s.key])
+                .unwrap_or_default()
+        };
+        let mut need_save = false;
+        let mut refresh_keys = Vec::new();
+        for tk in target_keys {
+            let Some(s) = self.sessions.at_mut(tk) else {
+                continue;
+            };
+            if !missing || branch.is_some() {
+                s.branch = branch.map(str::to_owned);
             }
-            return;
+            s.scripts.clear();
+            s.scripts.extend_from_slice(scripts);
+            s.holds(repo, repos.to_vec());
+            s.git.summaries.clear();
+            s.git.summaries.extend_from_slice(summaries);
+            s.sync_branch();
+            if missing
+                && !s.meta.flags.archived
+                && (s.meta.worktree.is_some() || s.meta.folder != s.meta.project)
+                && !matches!(
+                    s.state,
+                    State::Working | State::Opening | State::Draft | State::Broken(_)
+                )
+            {
+                s.set_total(None);
+                s.state = State::Broken(removed_msg.clone().into());
+            } else if !missing
+                && matches!(
+                    &s.state,
+                    State::Broken(why)
+                        if why.contains("worktree was removed") || why == removed_msg.as_ref()
+                )
+            {
+                s.state = State::Closed;
+            }
+            let git = s.git_dir().is_some();
+            if s.state != State::Draft
+                && s.meta.worktree.is_none()
+                && under.iter().any(|u| s.meta.folder.starts_with(u))
+                && let Some(br) = s.branch.clone()
+            {
+                s.meta.worktree = Some(crate::git::Worktree {
+                    repo: s.meta.project.clone(),
+                    path: s.meta.folder.clone(),
+                    branch: br,
+                    repos: Vec::new(),
+                });
+                need_save = true;
+            }
+            let is_visible =
+                self.current == Some(tk) || self.split.is_some_and(|sp| sp.other == tk);
+            if git && (tk == key || is_visible) {
+                refresh_keys.push(tk);
+            }
         }
-        // A session in one of u0's worktrees works there again.
-        if s.meta.worktree.is_none()
-            && under.iter().any(|u| s.meta.folder.starts_with(u))
-            && let Some(branch) = s.branch.clone()
-        {
-            s.meta.worktree = Some(crate::git::Worktree {
-                repo: s.meta.project.clone(),
-                path: s.meta.folder.clone(),
-                branch,
-                repos: Vec::new(),
-            });
+        if need_save {
             self.save_index();
         }
-        if git {
-            self.refresh_diffs(key);
-            if self.current == Some(key) {
-                self.refresh_git(key);
+        for tk in refresh_keys {
+            self.refresh_diffs(tk);
+            if self.current == Some(tk) {
+                self.refresh_git(tk);
             }
         }
     }

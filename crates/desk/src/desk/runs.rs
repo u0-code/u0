@@ -498,6 +498,7 @@ impl Desk {
         }
         let id = self.open_terminal_in(key, &dir, first, cx);
         if id.is_some() {
+            self.reveal_terminals(cx);
             window.focus(&self.drawer.focus, cx);
         }
         id
@@ -555,11 +556,26 @@ impl Desk {
         }
     }
 
+    /// Whether a terminal surface (bottom drawer or right-column `Terminal` tab) is currently visible.
+    pub(crate) fn terminal_shown(&self) -> bool {
+        self.session().is_some()
+            && self.guest_machine().is_none()
+            && (self.terminals_beside() || (self.drawer.open && !self.panes.whole))
+    }
+
+    /// Ensure the terminal / script-editor view is visible on screen (un-maximizing a non-`Terminal` right column if needed).
+    pub(crate) fn reveal_terminals(&mut self, cx: &mut Context<Self>) {
+        if !self.terminals_beside() {
+            self.panes.whole = false;
+            self.drawer.open = true;
+        }
+        cx.notify();
+    }
+
     /// Open or close the drawer (⌘J); opened with no terminal beside the
     /// session, it opens one.
     pub fn toggle_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let was_shown =
-            self.drawer.open && self.session().is_some() && self.guest_machine().is_none();
+        let was_shown = self.terminal_shown();
         if !was_shown {
             self.ensure_thread_session(window, cx);
         }
@@ -569,15 +585,22 @@ impl Desk {
         if self.is_read_only_host(host) {
             return;
         }
-        self.drawer.open = !was_shown;
-        if self.drawer.open {
+        if was_shown {
+            if self.terminals_beside() {
+                self.close_shown(cx);
+            }
+            self.drawer.open = false;
+            if self.has_writable_composer() {
+                window.focus(&self.composer.input.focus_handle(cx), cx);
+            }
+        } else {
+            self.panes.whole = false;
+            self.drawer.open = true;
             if self.session_terminals().is_empty() {
                 self.open_terminal(None, window, cx);
             } else {
                 window.focus(&self.drawer.focus, cx);
             }
-        } else if self.has_writable_composer() {
-            window.focus(&self.composer.input.focus_handle(cx), cx);
         }
         cx.notify();
     }
