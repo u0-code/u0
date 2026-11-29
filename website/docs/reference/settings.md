@@ -288,6 +288,7 @@ writes for you (titles, branch names, commit messages, pull requests):
 | `channel` | `"stable"`, `"nightly"` | `"stable"` | Which builds u0 updates to. |
 | `log_days` | number | `14` | Days of u0's log kept in `<home>/logs/`. **About › Keep logs**. |
 | `telemetry` | `0`–`3` or `null` | `null` | How much u0 tells its makers. `null` until you choose, as u0 first opens. See [telemetry](../first-run.md#telemetry). |
+| `welcomed` | bool | `false` | Whether the first-run welcome setup has been completed. **About › Open welcome page** resets it. |
 | `editor` | command or `null` | `null` | The editor files open in, by its command. `null`: the first one found. **General › Files**. |
 
 ## Kept by the window

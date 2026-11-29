@@ -258,6 +258,7 @@ u0 把设置保存在其主目录（`~/.u0`，或 `U0_HOME`）中的 `settings.j
 | `channel` | `"stable"`、`"nightly"` | `"stable"` | u0 更新到哪类构建。 |
 | `log_days` | 数字 | `14` | u0 的日志在 `<home>/logs/` 中保留的天数。**关于 › 保留日志**。 |
 | `telemetry` | `0`–`3` 或 `null` | `null` | u0 向其开发者报告多少信息。在 u0 首次打开、你做出选择之前为 `null`。见[遥测](../first-run.md#telemetry)。 |
+| `welcomed` | bool | `false` | 首次启动欢迎设置是否已完成。**关于 › 打开欢迎页面** 会将其重置。 |
 | `editor` | 命令或 `null` | `null` | 用来打开文件的编辑器，以其命令指定。`null`：找到的第一个编辑器。**通用 › 文件**。 |
 
 ## 由窗口保存 {#kept-by-the-window}
