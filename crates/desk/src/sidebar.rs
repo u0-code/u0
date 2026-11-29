@@ -589,7 +589,7 @@ impl Desk {
             .filter(|&k| {
                 self.sessions
                     .at(k)
-                    .is_some_and(|s| !self.is_read_only_host(s.host))
+                    .is_some_and(|s| self.can_organize_session(s))
             })
             .collect();
         let archive_keys: Vec<u64> = settle_keys
@@ -597,10 +597,11 @@ impl Desk {
             .copied()
             .filter(|&k| {
                 self.sessions.at(k).is_some_and(|s| {
-                    !matches!(
-                        s.state,
-                        crate::session::State::Working | crate::session::State::Opening
-                    )
+                    !s.meta.flags.archived
+                        && !matches!(
+                            s.state,
+                            crate::session::State::Working | crate::session::State::Opening
+                        )
                 })
             })
             .collect();

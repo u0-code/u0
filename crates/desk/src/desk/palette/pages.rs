@@ -384,7 +384,7 @@ impl Desk {
                 let target = target_key
                     .and_then(|k| self.sessions.at(k))
                     .or_else(|| self.session());
-                let Some(s) = target.filter(|s| !self.is_read_only_host(s.host)) else {
+                let Some(s) = target.filter(|s| self.can_organize_session(s)) else {
                     return Some(vec![(String::new(), Vec::new())]);
                 };
                 let key = s.key;
@@ -420,7 +420,7 @@ impl Desk {
                 return narrowed(rows, typed);
             }
             Sub::Link => {
-                let Some(s) = self.session().filter(|s| !self.is_read_only_host(s.host)) else {
+                let Some(s) = self.session().filter(|s| self.can_organize_session(s)) else {
                     return Some(vec![(String::new(), Vec::new())]);
                 };
                 let linked = s.meta.links.clone();

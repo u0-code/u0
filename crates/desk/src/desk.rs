@@ -1225,13 +1225,8 @@ impl Desk {
             self.put_line(&unsent, window, cx);
             self.drop_queue_edit(cx);
             self.swap_drafts(self.current, key);
-            self.review.scope = crate::git::Scope::All;
-            self.review.committing = false;
-            self.review.commenting = None;
-            self.review.comments.clear();
-            self.review.comment_times.clear();
-            self.review.confirm_drop_stash = None;
-            self.review.selected_file = None;
+            self.reset_review_draft();
+            self.review.pending_clear_message = false;
             self.review
                 .message
                 .update(cx, |m, cx| m.set_value("", window, cx));
@@ -1482,7 +1477,7 @@ impl Desk {
             self.unkeep(s.host, s.meta.agent.clone(), id, keep_out);
         }
         // Its checkpoints go with it.
-        if s.repo {
+        if s.checkpoints() {
             let (dir, uid) = (
                 s.meta
                     .worktree
@@ -2535,6 +2530,11 @@ impl Render for Desk {
         }
         if let Some((session, dictated)) = self.composer.pending_dictated.take() {
             self.deliver_dictated(session, &dictated, window, cx);
+        }
+        if std::mem::take(&mut self.review.pending_clear_message) {
+            self.review
+                .message
+                .update(cx, |m, cx| m.set_value("", window, cx));
         }
         // Speech recognition ready for the composer's speech button.
         self.speech(window, cx);

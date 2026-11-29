@@ -512,13 +512,20 @@ impl Desk {
     }
 
     /// The folder the sidebar lists `p`'s sessions under: Scratch for a
-    /// scratch session's, else its own.
+    /// scratch session's, a parent multi-repo workspace for one of its
+    /// repositories, else its own.
     pub fn listed_under(&self, p: &Place) -> Place {
         if self.is_scratch(p) {
-            Place::new(p.host, self.scratch_dir(p.host))
-        } else {
-            p.clone()
+            return Place::new(p.host, self.scratch_dir(p.host));
         }
+        if let Some((parent, _)) = self
+            .held
+            .iter()
+            .find(|(q, h)| q.host == p.host && !h.repo && h.repos.contains(&p.folder))
+        {
+            return parent.clone();
+        }
+        p.clone()
     }
 
     /// Begin a session in a folder of its own, with no project yet, on the

@@ -516,8 +516,16 @@ impl Desk {
             Event::Repos(Err(_)) => {}
             Event::Diffed { key, scope, result } => {
                 if let Some(s) = self.sessions.at_mut(key) {
+                    let prefix = s.subrepo_prefix();
                     match result {
-                        Ok(files) => s.git.scoped = Some((scope, files)),
+                        Ok(mut files) => {
+                            if let Some(pre) = prefix {
+                                for f in &mut files {
+                                    f.path = format!("{pre}{}", f.path);
+                                }
+                            }
+                            s.git.scoped = Some((scope, files));
+                        }
                         Err(why) => {
                             s.git.scoped = Some((scope, Vec::new()));
                             self.trouble(crate::tr("Couldn't read the changes"), Some(why), None);

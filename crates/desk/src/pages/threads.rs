@@ -17,7 +17,7 @@ use u0ui::{
 
 use super::{
     Tab,
-    srow::{SGroup, SRow, carbon_page, whole_row},
+    srow::{SGroup, SRow, carbon_page},
 };
 use crate::{
     desk::{Desk, Place},
@@ -587,17 +587,16 @@ impl Desk {
             );
         }
         if out.is_empty() {
-            out.push(whole_row(
-                "threads-overrides-empty",
-                "overrides",
+            out.push(
                 SRow::new(
                     "threads-overrides-none",
                     crate::tr("No project overrides thread settings"),
                 )
                 .description(crate::tr(
                     "Pick a project above to give it its own settling or limit rules.",
-                )),
-            ));
+                ))
+                .into_search_row(),
+            );
         }
         out
     }

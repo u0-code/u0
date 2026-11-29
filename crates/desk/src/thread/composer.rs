@@ -217,7 +217,7 @@ impl Desk {
         });
 
         let dictate: AnyElement = {
-            let active = self.dictation.is_some();
+            let active = self.current_dictation().is_some();
             let desk_mic = cx.entity();
             CarbonButton::new(
                 "composer-mic",
@@ -233,7 +233,7 @@ impl Desk {
             .icon_only(true)
             .on_click(move |_, window, cx| {
                 desk_mic.update(cx, |this, cx| {
-                    if this.dictation.is_some() {
+                    if this.current_dictation().is_some() {
                         this.finish_dictation(cx);
                     } else {
                         this.start_composer_dictation(false, window, cx);
@@ -344,7 +344,7 @@ impl Desk {
     /// tidying punctuation and names, or `.tc-dict--failed` when recognition fails.
     fn dictation_row(&self, cx: &mut Context<Self>) -> Option<VoiceInputPill> {
         let speech_slot = self.speech.as_ref()?;
-        if self.dictation.is_none() {
+        let Some(d) = self.current_dictation() else {
             let failed = speech_slot.error.clone()?;
             let desk_dismiss = cx.entity();
             return Some(
@@ -367,11 +367,9 @@ impl Desk {
                         desk_dismiss.update(cx, Desk::dismiss_dictation_error);
                     }),
             );
-        }
+        };
 
         let speech = &speech_slot.state;
-
-        let d = self.dictation.as_ref()?;
         let listening = speech.read(cx).status() == SpeechStatus::Recording;
         let state = if d.cleaning.is_some() {
             VoiceState::Cleaning
@@ -892,7 +890,7 @@ impl Desk {
             answer: crate::tr("Send"),
             submitting: crate::tr("Sending…"),
         };
-        let disabled = empty || over || has_offers || self.dictation.is_some();
+        let disabled = empty || over || has_offers || self.current_dictation().is_some();
         if working {
             let desk_send = cx.entity();
             let desk_stop = cx.entity();

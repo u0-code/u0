@@ -21,7 +21,7 @@ use u0ui::{
     u0::panels::{ChangedFile, CommitComposer, CommitComposerTexts},
 };
 
-use super::diff::{file_status_of, files_of};
+use super::diff::file_status_of;
 use crate::{
     desk::{Desk, Popup},
     fonts::Faces,
@@ -338,7 +338,7 @@ impl Desk {
         }
         let key = s.key;
         let desk = cx.entity();
-        let work_files = files_of(s, &Scope::All).unwrap_or_default();
+        let work_files = s.repo_total().unwrap_or_default();
         let all_paths: Rc<Vec<String>> =
             Rc::new(work_files.iter().map(|f| f.path.clone()).collect());
         let files: Vec<ChangedFile> = work_files
@@ -907,9 +907,10 @@ impl Desk {
         });
 
         let conflict_files: Option<String> = {
-            let list: Vec<String> = files_of(s, &Scope::All)
+            let list: Vec<String> = s
+                .repo_total()
                 .unwrap_or_default()
-                .iter()
+                .into_iter()
                 .filter(|f| f.patch.contains("<<<<<<<") || f.patch.contains("======="))
                 .map(|f| f.path.clone())
                 .collect();

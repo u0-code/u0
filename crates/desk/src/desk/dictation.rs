@@ -133,6 +133,13 @@ impl Desk {
         self.guest_machine().is_none() && self.has_writable_composer()
     }
 
+    /// Active dictation belonging to the session currently on screen.
+    pub(crate) fn current_dictation(&self) -> Option<&Dictation> {
+        self.dictation
+            .as_ref()
+            .filter(|d| d.session.is_none() || d.session == self.current)
+    }
+
     /// Start dictating into the active thread composer (`held` when started by
     /// the keyboard shortcut so push-to-talk release detection applies).
     pub(crate) fn start_composer_dictation(
@@ -143,6 +150,14 @@ impl Desk {
     ) {
         if !self.composer_shows_dictation() {
             return;
+        }
+        if let Some(prev) = self.dictation.take() {
+            if let Some(s) = &self.speech {
+                s.state.update(cx, SpeechState::cancel);
+            }
+            if let Some(heard) = prev.cleaning {
+                self.deliver_dictated(prev.session, &heard, window, cx);
+            }
         }
         self.ensure_thread_session(window, cx);
         let composer = gpui::Focusable::focus_handle(self.composer.input.read(cx), cx);
@@ -161,7 +176,7 @@ impl Desk {
     /// the field that has the keys.
     pub(crate) fn dictate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let composer = gpui::Focusable::focus_handle(self.composer.input.read(cx), cx);
-        match &mut self.dictation {
+        match self.current_dictation() {
             // A key held down repeats; only a new press finishes.
             Some(d) if d.held => {}
             Some(_) => self.finish_dictation(cx),
@@ -187,7 +202,7 @@ impl Desk {
             VoiceKey::Auto => d.since.elapsed() >= HOLD,
             VoiceKey::Toggle => false,
         };
-        if was_held && hold {
+        if was_held && hold && d.cleaning.is_none() {
             self.finish_dictation(cx);
         }
     }
@@ -215,17 +230,20 @@ impl Desk {
         cx.notify();
     }
 
-    /// Stop listening: what was heard goes in once it ends. Asked again,
-    /// or before it listened, it is let go.
+    /// Stop listening: what was heard goes in once it ends. Asked again
+    /// while the writer cleans it up, what was heard goes in as it was;
+    /// asked before it listened, it is let go.
     pub(crate) fn finish_dictation(&mut self, cx: &mut Context<Self>) {
         let Some(speech) = self.speech.as_ref().map(|s| s.state.clone()) else {
             return;
         };
         if speech.read(cx).status() == SpeechStatus::Recording {
             speech.update(cx, SpeechState::stop);
-        } else {
+        } else if let Some(d) = self.dictation.take() {
             speech.update(cx, SpeechState::cancel);
-            self.dictation = None;
+            if let Some(heard) = d.cleaning {
+                self.queue_dictated(d.session, &heard);
+            }
         }
         cx.notify();
     }

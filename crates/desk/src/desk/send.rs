@@ -261,9 +261,17 @@ impl Desk {
             }
             if worktree {
                 let from = self.sessions.at(key).and_then(|s| s.begin.clone());
+                let wt_dir = match &from {
+                    Some(crate::session::Begin::Pr(..)) => self
+                        .sessions
+                        .at(key)
+                        .and_then(crate::session::Session::git_dir)
+                        .unwrap_or(folder),
+                    _ => folder,
+                };
                 // In a folder of repositories, a worktree of each.
                 let call = Call::MakeWorktree {
-                    dir: folder,
+                    dir: wt_dir,
                     about: text,
                     from,
                     key,

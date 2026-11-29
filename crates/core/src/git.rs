@@ -593,7 +593,9 @@ pub fn submodules(wt: &Worktree, how: crate::settings::Submodules) {
 /// so that a push goes to the pull request), under
 /// `under/<repo>/pr-<number>`.
 pub fn pr_worktree(dir: &Path, number: u64, under: &Path) -> Result<Worktree, String> {
-    let repo = root(dir).ok_or("the folder is not in a git repository")?;
+    let repo = root(dir)
+        .or_else(|| repos(dir).into_iter().next())
+        .ok_or("the folder is not in a git repository")?;
     let name = repo
         .file_name()
         .map_or_else(|| "repo".to_owned(), |n| n.to_string_lossy().into_owned());
@@ -714,6 +716,28 @@ pub fn uncommitted(
     since: Option<&str>,
     no_spacing: bool,
 ) -> Result<Vec<FileDiff>, String> {
+    if root(dir).is_none() {
+        let held = repos(dir);
+        if held.is_empty() {
+            return Err("the folder holds no git repository".into());
+        }
+        let mut all = Vec::new();
+        for repo in held {
+            let place = repo
+                .strip_prefix(dir)
+                .unwrap_or(&repo)
+                .to_string_lossy()
+                .into_owned();
+            let now = snapshot(&repo, "uncommitted")?;
+            let base = match since.and_then(|s| points(s).find(|(_, p)| *p == place)) {
+                Some((c, _)) => c.to_owned(),
+                None => git(&repo, &["rev-parse", "--verify", "--quiet", "HEAD"], None)
+                    .unwrap_or_else(|_| EMPTY_TREE.to_owned()),
+            };
+            all.extend(diff_in(&repo, &base, &now, no_spacing, &place)?);
+        }
+        return Ok(all);
+    }
     let now = snapshot(dir, "uncommitted")?;
     let base = match since {
         Some(c) => c.to_owned(),
@@ -1428,8 +1452,14 @@ pub fn checkpoint_owners(dir: &Path) -> Vec<String> {
 }
 
 /// Take away the checkpoints u0 kept for the session `uid` in the
-/// repository at `dir`.
+/// repository (or folder of repositories) at `dir`.
 pub fn drop_checkpoints(dir: &Path, uid: &str) {
+    if root(dir).is_none() {
+        for repo in repos(dir) {
+            drop_checkpoints(&repo, uid);
+        }
+        return;
+    }
     let prefix = format!("{REFS}/{uid}/");
     if let Ok(refs) = git(dir, &["for-each-ref", "--format=%(refname)", &prefix], None) {
         for r in refs.lines() {
@@ -1482,6 +1512,13 @@ pub fn pull(dir: &Path) -> Result<String, String> {
 /// where `origin` has it, only where it moves straight on (t3code's auto
 /// pull). Nothing to fetch from is no failure.
 pub fn refresh(dir: &Path, pull: bool) -> Result<(), String> {
+    if root(dir).is_none() {
+        let mut out = Ok(());
+        for repo in repos(dir) {
+            out = out.and(refresh(&repo, pull));
+        }
+        return out;
+    }
     if git(dir, &["remote", "get-url", "origin"], None).is_err() {
         return Ok(());
     }

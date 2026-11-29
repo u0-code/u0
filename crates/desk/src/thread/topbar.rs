@@ -304,7 +304,7 @@ impl Desk {
             .inline(true)
             .layout(None)
             .rename_label(crate::tr("Rename thread"));
-        if !self.is_read_only_host(s.host) {
+        if self.can_organize_session(s) {
             let desk = cx.entity();
             head = head.on_rename(move |window, cx| {
                 desk.update(cx, |this, cx| {
@@ -550,7 +550,7 @@ impl Desk {
     /// Commit the files the thread's folder changed, as many as there are,
     /// in the right column's Diff tab; none while nothing changed.
     fn commit_button(s: &Session, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let n = s.total().filter(|f| !f.is_empty())?.len();
+        let n = s.repo_total().filter(|f| !f.is_empty())?.len();
         let label = if n == 1 {
             crate::tr("Commit 1 file")
         } else {

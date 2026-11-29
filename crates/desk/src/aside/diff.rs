@@ -835,14 +835,11 @@ impl Desk {
 
     /// Show `path`'s changes: the Diff tab, its file open and in view.
     pub fn reveal_in_diff(&mut self, path: &Path, cx: &mut Context<Self>) {
-        let Some(base) = self
-            .session()
-            .map(|s| s.git_dir().unwrap_or_else(|| s.meta.folder.clone()))
-        else {
+        let Some(folder) = self.session().map(|s| s.meta.folder.clone()) else {
             return;
         };
         let named = path
-            .strip_prefix(&base)
+            .strip_prefix(&folder)
             .unwrap_or(path)
             .display()
             .to_string();
@@ -1447,7 +1444,7 @@ impl Desk {
         let (ahead, behind, origin) = s.git.upstream;
         let gh = s.host != crate::hub::Host::HERE || self.on_path.contains(&"gh");
         let idle = !matches!(s.state, State::Working | State::Opening);
-        let file_count = files_of(s, &Scope::All).map_or(0, |f| f.len());
+        let file_count = s.repo_total().map_or(0, |f| f.len());
         let clean = file_count == 0;
         let has_repo = s.git_dir().is_some();
         let place = crate::desk::Place::project_of(s);

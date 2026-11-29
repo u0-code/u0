@@ -393,7 +393,16 @@ impl Desk {
         }
         let (host, dir) = (s.host, s.git_dir().unwrap_or_else(|| s.meta.folder.clone()));
         let prefix = self.branch_prefix(s);
-        let left_out: Vec<String> = s.git.left_out.iter().cloned().collect();
+        let sub_prefix = s.subrepo_prefix();
+        let left_out: Vec<String> = s
+            .git
+            .left_out
+            .iter()
+            .filter_map(|p| match &sub_prefix {
+                Some(pre) => p.strip_prefix(pre).map(str::to_owned),
+                None => Some(p.clone()),
+            })
+            .collect();
         if let Some(s) = self.sessions.at_mut(key) {
             s.git.step = Some(crate::tr("Working").into());
             s.git.left_out.clear();

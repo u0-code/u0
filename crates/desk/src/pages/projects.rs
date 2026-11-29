@@ -454,7 +454,11 @@ impl Desk {
             whole_row("proj-header-card", name.clone(), header_card),
             agent_row.into_search_row(),
         ];
-        if self.held.get(folder).is_some_and(|h| h.repo) {
+        if self
+            .held
+            .get(folder)
+            .is_some_and(|h| h.repo || !h.repos.is_empty())
+        {
             let worktree = self.settings_in(Some(folder)).worktree;
             let (desk, dir) = (cx.entity(), folder.clone());
             settings_rows.push(

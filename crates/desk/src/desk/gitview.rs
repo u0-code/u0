@@ -42,6 +42,8 @@ pub struct Review {
     pub selected_file: Option<String>,
     /// Stash index awaiting Carbon `AlertDialog` confirmation before dropping.
     pub confirm_drop_stash: Option<usize>,
+    /// Deferred clear of `message` when `clean_split` runs without `Window`.
+    pub pending_clear_message: bool,
     /// Last time `Call::ReadPr` was requested for each session key.
     pub pr_checked_at: RefCell<BTreeMap<u64, SystemTime>>,
     /// Sessions whose usage has already been requested when `Details` opened.
@@ -86,6 +88,7 @@ impl Review {
             reveal: None,
             selected_file: None,
             confirm_drop_stash: None,
+            pending_clear_message: false,
             pr_checked_at: RefCell::new(BTreeMap::new()),
             used_asked: RefCell::new(HashSet::new()),
         }
@@ -93,6 +96,17 @@ impl Review {
 }
 
 impl Desk {
+    /// Clear ephemeral per-session diff/commit state when leaving a session.
+    pub(crate) fn reset_review_draft(&mut self) {
+        self.review.scope = Scope::All;
+        self.review.committing = false;
+        self.review.commenting = None;
+        self.review.comments.clear();
+        self.review.comment_times.clear();
+        self.review.confirm_drop_stash = None;
+        self.review.selected_file = None;
+        self.review.pending_clear_message = true;
+    }
     /// Read again what git says where the session `key` works: its commits
     /// and branches, and its pull request.
     pub(crate) fn refresh_git(&self, key: u64) {
@@ -247,7 +261,7 @@ impl Desk {
         let no_spacing = self.settings.no_spacing;
         // Once a turn is checkpointed, what it shows is what changed since.
         let call = Call::Uncommitted {
-            dir: dir.clone(),
+            dir: s.meta.folder.clone(),
             key,
             since: s.first().map(str::to_owned),
             no_spacing,
@@ -499,20 +513,15 @@ impl Desk {
         if !self.can_write_in_thread() {
             return;
         }
-        let Some((folder, git_dir)) = self.session().map(|s| (s.meta.folder.clone(), s.git_dir()))
-        else {
+        let Some(folder) = self.session().map(|s| s.meta.folder.clone()) else {
             return;
         };
         self.review.comment_times.clear();
         let mut text = String::new();
         for (path, line, said) in std::mem::take(&mut self.review.comments) {
-            let full = match (&git_dir, path.is_relative()) {
-                (Some(dir), true) => dir.join(&path),
-                _ => path,
-            };
-            let path = full
+            let path = path
                 .strip_prefix(&folder)
-                .unwrap_or(&full)
+                .unwrap_or(&path)
                 .display()
                 .to_string();
             let _ = writeln!(text, "- {path}:{line} — {said}");

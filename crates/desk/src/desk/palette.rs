@@ -1301,15 +1301,12 @@ impl Desk {
     /// The open pull requests and issues of the project on screen, to
     /// begin a session from.
     fn github_rows(&self) -> Vec<(&'static str, Vec<Row>)> {
-        let Some((project, repo)) = self
+        let Some(repo) = self
             .session()
             .filter(|s| !self.is_read_only_host(s.host))
             .map(|s| {
-                let project = super::Place::project_of(s);
-                let repo = self
-                    .session_forge_place(s)
-                    .unwrap_or_else(|| project.clone());
-                (project, repo)
+                self.session_forge_place(s)
+                    .unwrap_or_else(|| super::Place::project_of(s))
             })
         else {
             return Vec::new();
@@ -1323,7 +1320,7 @@ impl Desk {
                 Row::new(
                     "branch",
                     format!("#{n} {title}"),
-                    Act::FromPr(project.clone(), n, title),
+                    Act::FromPr(repo.clone(), n, title),
                 )
                 .sub(crate::tr("A thread on its branch"))
             })
@@ -1334,7 +1331,7 @@ impl Desk {
                 Row::new(
                     "alert",
                     format!("#{n} {title}"),
-                    Act::FromIssue(project.clone(), n, title),
+                    Act::FromIssue(repo.clone(), n, title),
                 )
                 .sub(crate::tr("A thread about it"))
             })
@@ -1402,7 +1399,7 @@ impl Desk {
             Act::Make(name, publish) => self.create_project(self.palette.on, &name, publish, cx),
 
             Act::Key("dictate") => {
-                if self.dictation.is_some() {
+                if self.current_dictation().is_some() {
                     self.finish_dictation(cx);
                 } else {
                     self.start_composer_dictation(false, window, cx);

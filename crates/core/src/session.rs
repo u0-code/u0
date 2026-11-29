@@ -859,6 +859,30 @@ impl Session {
         }
     }
 
+    /// In a folder of repositories (`!self.repo`), the selected repository's
+    /// folder prefix (`"alpha/"`) relative to `self.meta.folder`.
+    pub fn subrepo_prefix(&self) -> Option<String> {
+        if self.repo {
+            return None;
+        }
+        let dir = self.git_dir()?;
+        let rel = dir.strip_prefix(&self.meta.folder).ok()?;
+        (!rel.as_os_str().is_empty()).then(|| format!("{}/", rel.display()))
+    }
+
+    /// Changed files in `self.total()` belonging to `self.git_dir()`.
+    pub fn repo_total(&self) -> Option<Vec<&crate::git::FileDiff>> {
+        self.git_dir()?;
+        let total = self.total()?;
+        let prefix = self.subrepo_prefix();
+        Some(
+            total
+                .iter()
+                .filter(|f| prefix.as_ref().is_none_or(|pre| f.path.starts_with(pre)))
+                .collect(),
+        )
+    }
+
     /// Whether its turns are checkpointed: its folder is in a repository,
     /// or holds some (each checkpointed, `git::checkpoint`).
     pub fn checkpoints(&self) -> bool {

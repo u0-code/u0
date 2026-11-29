@@ -135,6 +135,7 @@ impl Desk {
     /// Keep `split` and `current` valid when session `gone` is archived or
     /// forgotten, isolating composer drafts and loading any promoted pane.
     pub(crate) fn clean_split(&mut self, gone: u64) {
+        self.chosen.remove(&gone);
         let was_current = self.current == Some(gone);
         let kept = self.sessions.at(gone).is_some();
         let (next_split, next_cur) = Split::without(self.split, self.current, gone);
@@ -153,6 +154,12 @@ impl Desk {
         if !was_current {
             return;
         }
+        if let Some((session, dictated)) = self.composer.pending_dictated.take() {
+            let target = session.unwrap_or(gone);
+            if let Some(s) = self.sessions.at_mut(target) {
+                crate::desk::dictation::append_dictated(&mut s.meta.unsent, &dictated);
+            }
+        }
         if let Some(other) = next_cur.filter(|&k| k != gone) {
             self.swap_drafts(kept.then_some(gone), other);
             let unsent = self
@@ -161,8 +168,7 @@ impl Desk {
                 .map(|s| s.meta.unsent.clone())
                 .unwrap_or_default();
             self.composer.pending_line = Some(unsent);
-            self.review.scope = crate::git::Scope::All;
-            self.review.committing = false;
+            self.reset_review_draft();
             self.current = Some(other);
             self.refresh_git(other);
             self.look(other);
@@ -190,8 +196,7 @@ impl Desk {
             self.composer.previewing_chip = None;
             self.composer.viewing_attached = None;
             self.composer.pending_line = Some(String::new());
-            self.review.scope = crate::git::Scope::All;
-            self.review.committing = false;
+            self.reset_review_draft();
             self.current = None;
         }
     }
@@ -381,8 +386,6 @@ impl Desk {
             crate::tr("Read-only · suggesting a message is coming later").to_string()
         } else if self.worktree_removed(s) {
             crate::tr("Read only · its worktree was removed").to_string()
-        } else if s.meta.flags.archived {
-            crate::tr("Archived. Restore it to write in it again.").to_string()
         } else if let Some(up) = s.parent {
             let parent = self
                 .sessions
@@ -394,6 +397,8 @@ impl Desk {
                 &[("parent", &parent)],
             )
             .to_string()
+        } else if s.meta.flags.archived {
+            crate::tr("Archived. Restore it to write in it again.").to_string()
         } else if s.meta.unsent.trim().is_empty() {
             crate::tr_with("Reply to %{name}…", &[("name", &agent_name)]).to_string()
         } else {

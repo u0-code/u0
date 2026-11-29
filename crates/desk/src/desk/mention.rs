@@ -847,13 +847,13 @@ impl Desk {
         self.put_line(&line, window, cx);
         if !matches!(offer, Offer::Command { .. }) {
             if let Offer::Pr { number, .. } = &offer
-                && let Some(s) = self.session()
+                && let Some(place) = self.session().and_then(|s| self.session_forge_place(s))
             {
                 let call = crate::proto::Call::PrText {
-                    dir: s.meta.project.clone(),
+                    dir: place.folder,
                     number: *number,
                 };
-                self.call(s.host, call);
+                self.call(place.host, call);
             }
             self.composer.mentions.push(Mention {
                 token,
