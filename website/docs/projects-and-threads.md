@@ -65,8 +65,37 @@ of each, so the list and a thread show at once. A thread with a record
 is resumed with the agent when you write; one without (begun elsewhere)
 is loaded from the agent and recorded from then on.
 
-A thread begun in a terminal shows in its project (within a minute while
-u0 runs, as each agent is asked again) and can be taken over: open it, and its history
+### Bringing threads in
+
+Adding a folder does not bring in every thread your agents kept there.
+Each agent on the project's server is asked for the threads it keeps in
+that folder (one not running is started to be asked), and **Bring in
+threads** lists them by agent, newest first:
+
+- None is ticked at first, but a thread **Running in a terminal**.
+  **Last 7 days**, **All** and **None** tick those shown; **Search
+  titles** narrows them. Threads older than 30 days fold under one line
+  per agent (**Show**).
+- An agent that cannot list says why in its group: **Not installed on** its server
+  (with **Install**), **Signed out, so its threads can't be listed**
+  (with **Sign in**), or what it said. Its threads come in later.
+- **Bring in *n*** puts the ticked ones in the sidebar. The rest, and
+  all of them on **Skip, archive all** or Esc, are archived: in
+  **Settings › Archive** under **Not brought in**, where **Restore**
+  brings one in. Nothing of the agent's is deleted.
+- Where the agents find none, the project is added empty, and says **No
+  threads here yet · New thread**.
+
+Under the project, one line says what was archived as it was added
+(**19 older threads archived · Review**). A thread begun outside u0 later (in
+a terminal, within a minute while u0 runs, as each agent is asked
+again) is archived the same way, and the line says **3 new from a
+terminal · Review**. **Review**, the project's menu (**Bring in
+threads…**), the palette (⌘K) and the project's page in **Settings ›
+Projects** open the dialog again, with **New** and **Archived** tabs:
+**Leave archived** keeps the rest where they are.
+
+A thread brought in can be taken over: open it, and its history
 shows as the agent loads it; once loaded, write in it as in any other.
 Where the agent's CLI says which threads it runs (Claude Code does), a
 thread still open in another process, such as a terminal, shows a
@@ -150,7 +179,8 @@ if the thread alone uses its worktree, u0 asks whether to delete the
 worktree too.
 
 Archived threads and projects are in **Settings › Archive**, with
-**Restore** and **Delete**.
+**Restore** and **Delete**; threads left out as their project was added
+can be filtered under **Not brought in**.
 
 ### Done for now
 

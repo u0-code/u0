@@ -415,16 +415,21 @@ impl Desk {
     }
 
     /// Make `p` a project on its server, listed with the agents' sessions
-    /// in it.
+    /// in it; one new offers the threads they keep there to bring in.
     pub(crate) fn adopt(&mut self, p: &Place) {
+        let new = !self.settings_on(p.host).folders.contains(&p.folder);
         self.settings_on_mut(p.host).used(&p.folder);
         self.save_settings_on(p.host);
         let agents: Vec<String> = (self.slots.iter())
             .filter(|s| s.host == p.host)
             .map(|s| s.entry.id.clone())
             .collect();
-        for agent in agents {
-            self.list_sessions(p.host, &agent);
+        if new {
+            self.bring_from(p, agents);
+        } else {
+            for agent in agents {
+                let _ = self.list_sessions(p.host, &agent);
+            }
         }
         self.page = super::Page::Thread;
         self.current = None;

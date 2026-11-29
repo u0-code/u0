@@ -66,6 +66,7 @@ enum Act {
     Delete,
     PinProject(super::Place),
     ProjectSettings(super::Place),
+    BringIn(super::Place),
     Look(crate::settings::Look),
     /// The sessions in `Palette::snoozing`, out of the way until then.
     Snooze(super::Later),
@@ -688,6 +689,30 @@ impl Desk {
             crate::tr("Copy version"),
             Act::CopyVersion,
         ));
+        if let Some(project) = self.chosen_project().or_else(|| {
+            self.projects()
+                .into_iter()
+                .find(|p| !self.prefs(p).archived)
+        }) {
+            let name = self.project_name(&project);
+            let new = self.found_in(&project, crate::store::Found::New).len();
+            rows.push(
+                Row::new(
+                    "download",
+                    crate::tr("Bring in threads…"),
+                    Act::BringIn(project),
+                )
+                .sub(if new > 0 {
+                    crate::tr_with(
+                        "%{name} · %{n} new from a terminal",
+                        &[("name", &name), ("n", &new)],
+                    )
+                    .to_string()
+                } else {
+                    name
+                }),
+            );
+        }
         if let Some(project) = self.chosen_project() {
             let pinned = self.prefs(&project).pinned;
             let name = self.project_name(&project);
@@ -1196,6 +1221,7 @@ impl Desk {
             }
             Act::PinProject(folder) => self.toggle_project_pin(&folder, cx),
             Act::ProjectSettings(folder) => self.project_settings(&folder, window, cx),
+            Act::BringIn(folder) => self.bring_threads(&folder, window, cx),
             Act::Look(look) => {
                 self.settings.look = look;
                 self.save_settings();

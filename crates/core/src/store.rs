@@ -163,6 +163,30 @@ pub struct Flags {
     /// read back.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub failed: bool,
+    /// Found in its agent's list, never begun or brought in here: archived
+    /// as it was found. Bringing it in, or restoring it, clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub found: Option<Found>,
+}
+
+impl Flags {
+    /// Archive it, or restore it: one restored is brought in, found or not.
+    pub fn archive(&mut self, archived: bool) {
+        self.archived = archived;
+        if !archived {
+            self.found = None;
+        }
+    }
+}
+
+/// A session found in its agent's list and not brought in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Found {
+    /// Not looked at yet: its project's sidebar says so.
+    New,
+    /// Left out when it was offered.
+    Left,
 }
 
 /// One line of a session's record.

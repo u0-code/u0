@@ -222,11 +222,13 @@ crates/desk/src/
                 viewed, ~/.u0/viewed.json; lines commented; its guide), links (the u0:// links and folders
                 macOS opens u0 with), looks (themes chosen, made, removed),
                 tasks (the scheduled tasks, the one written, a task's turn),
-                flows (the workflows and their runs)
+                flows (the workflows and their runs), bring (the threads a
+                project's agents keep, offered to bring in as it is added
+                and later)
   sidebar.rs, thread.rs, aside.rs, pages.rs   what is drawn
   sidebar/      its list (gpui-kit's Tree): pinned, projects, the shelves
   thread/       the thread as a list (lines), folds, cards, a subagent's card
-                (subagent), the composer and what
+                (subagent), the Bring in threads dialog (bring), the composer and what
                 waits beside it (later), what an agent asks for (form), the model
                 picker (picker) and the mode menu (modes), the start,
                 the drawer, the top bar; calls read (kinds);
@@ -470,7 +472,10 @@ telemetry/      the Cloudflare Worker the batches go to (D1), deployed with `cf 
   tags, whether its last turn failed) and a record of each
   (`transcripts/<agent>/<id>.jsonl`), so the list and a thread show at
   once. A session with a record is resumed (`session/resume`); one
-  without is loaded (`session/load`), and recorded as it comes.
+  without is loaded (`session/load`), and recorded as it comes. One an
+  agent lists that the index has not seen is put in it archived, marked
+  found (`Flags::found`, `Session::listed`): offered as its project is
+  added, and later from its menu, until you bring it in (restored).
 - The server writes `sessions.json` and the records, and nothing else
   does: the desk reads the index once (`Call::Watch`), sends each meta
   that changed (`Call::Keep`), and asks for a record back (`Call::Read`).

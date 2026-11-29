@@ -375,6 +375,44 @@ mod tests {
     }
 
     #[test]
+    fn a_thread_listed_that_u0_has_not_seen_is_archived_as_found_and_one_it_has_stays_as_it_is() {
+        let mut sessions = two();
+        let info = |id: &str| -> SessionInfo {
+            serde_json::from_value(serde_json::json!({
+                "sessionId": id, "cwd": "/p", "title": "From a terminal",
+                "updatedAt": "2026-11-20T10:00:00Z"
+            }))
+            .unwrap()
+        };
+        sessions.listed(
+            Host::HERE,
+            "a",
+            vec![("/p".into(), info("s1")), ("/p".into(), info("t1"))],
+            &[],
+        );
+        let known = sessions.at(1).unwrap();
+        assert!(
+            !known.meta.flags.archived,
+            "a thread begun here stays in the sidebar"
+        );
+        assert_eq!(known.meta.flags.found, None);
+        let found = sessions
+            .by_id(Host::HERE, "a", &SessionId::new("t1"))
+            .unwrap();
+        assert!(
+            found.meta.flags.archived,
+            "found, it is archived until brought in"
+        );
+        assert_eq!(found.meta.flags.found, Some(store::Found::New));
+        found.meta.flags.archive(false);
+        assert!(!found.meta.flags.archived);
+        assert_eq!(
+            found.meta.flags.found, None,
+            "brought in, it is found no longer"
+        );
+    }
+
+    #[test]
     fn a_project_finds_its_one_draft_whatever_its_agent_and_not_a_thread_sent() {
         let mut sessions = two();
         let here = |s: &Session| s.meta.project == std::path::Path::new("/p");

@@ -10,6 +10,7 @@ use gpui::component::{
 };
 use gpui::{App, Context, Entity, SharedString, Window, div, prelude::*, px};
 use u0ui::{
+    components::{Badge, BadgeSize, BadgeVariant},
     icons::{CarbonIcon, Icon as CarbonGlyph},
     tokens::ColorRole,
 };
@@ -25,7 +26,9 @@ use crate::{
 enum Plan {
     Session(Facts),
     Chosen(Vec<u64>),
-    Project(Place, bool),
+    /// A project: its display name, whether it is pinned, and how many
+    /// threads were found in it since.
+    Project(Place, String, bool, usize),
     Server(Host),
 }
 
@@ -65,8 +68,10 @@ impl Desk {
                     None => return menu,
                 },
                 Some(Row::Project(folder)) => {
+                    let name = d.project_name(&folder);
                     let pinned = d.prefs(&folder).pinned;
-                    Plan::Project(folder, pinned)
+                    let new = d.found_in(&folder, store::Found::New).len();
+                    Plan::Project(folder, name, pinned, new)
                 }
                 Some(Row::Server(host)) => Plan::Server(host),
                 _ => return menu,
@@ -75,7 +80,9 @@ impl Desk {
         match plan {
             Plan::Session(f) => thread_menu(menu, &f, false, desk, cx),
             Plan::Chosen(keys) => chosen_menu(menu, &keys, desk, window, cx),
-            Plan::Project(folder, pinned) => project_menu(menu, &folder, pinned, desk),
+            Plan::Project(folder, name, pinned, new) => {
+                project_menu(menu, &folder, &name, pinned, new, desk)
+            }
             Plan::Server(host) => server_menu(menu, host, desk),
         }
     }
@@ -386,31 +393,106 @@ fn chosen_menu(
         ))
 }
 
-fn project_menu(menu: PopupMenu, folder: &Place, pinned: bool, desk: &Entity<Desk>) -> PopupMenu {
+fn project_menu(
+    menu: PopupMenu,
+    folder: &Place,
+    name: &str,
+    pinned: bool,
+    new: usize,
+    desk: &Entity<Desk>,
+) -> PopupMenu {
     let on = |f: fn(&mut Desk, &Place, &mut Window, &mut Context<Desk>)| {
         let (desk, folder) = (desk.clone(), folder.clone());
         move |window: &mut Window, cx: &mut App| desk.update(cx, |d, cx| f(d, &folder, window, cx))
     };
-    menu.item(item(
-        crate::tr("New thread"),
-        "square-pen",
-        on(|d, f, window, cx| d.new_in(f.clone(), window, cx)),
-    ))
-    .item(copy_item("Copy path", folder.folder.display().to_string()))
-    .item(item(
-        crate::tr(if pinned {
-            "Unpin project"
-        } else {
-            "Pin project"
-        }),
-        "pin",
-        on(|d, f, _, cx| d.toggle_project_pin(f, cx)),
-    ))
-    .item(item(
-        crate::tr("Project settings"),
-        "settings",
-        on(Desk::project_settings),
-    ))
+    let bring_label = crate::tr("Bring in threads…");
+    let bring_a11y = bring_label.clone();
+    let bring_badge = (new > 0).then(|| crate::tr_with("%{n} new", &[("n", &new)]));
+    let bring_click = on(Desk::bring_threads);
+    let local = folder.host == Host::HERE;
+    let reveal_path = folder.folder.clone();
+    let remove_click = on(Desk::ask_remove_project);
+
+    menu.min_w(px(272.))
+        .item(shortcut_item(
+            crate::tr_with("New thread in %{name}", &[("name", &name)]),
+            CarbonIcon::Edit,
+            String::new(),
+            false,
+            on(|d, f, window, cx| d.new_in(f.clone(), window, cx)),
+        ))
+        .item(
+            PopupMenuItem::element(move |_, _| {
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .w_full()
+                    .gap(px(12.))
+                    .text_color(theme::role(ColorRole::TextPrimary))
+                    .child(div().min_w(px(0.)).truncate().child(bring_label.clone()))
+                    .when_some(bring_badge.clone(), |d, badge| {
+                        d.child(
+                            Badge::new(badge)
+                                .variant(BadgeVariant::Blue)
+                                .size(BadgeSize::Sm),
+                        )
+                    })
+            })
+            .icon(carbon_menu_icon(CarbonIcon::Download).text_color(theme::muted()))
+            .accessibility_label(bring_a11y)
+            .on_click(move |_, window, cx| bring_click(window, cx)),
+        )
+        .separator()
+        .item(shortcut_item(
+            crate::tr("Rename"),
+            CarbonIcon::Edit,
+            String::new(),
+            false,
+            on(|d, f, window, cx| d.begin_rename(Renaming::Project(f.clone()), window, cx)),
+        ))
+        .item(shortcut_item(
+            crate::tr(if pinned {
+                "Unpin project"
+            } else {
+                "Pin project"
+            }),
+            CarbonIcon::Pin,
+            String::new(),
+            false,
+            on(|d, f, _, cx| d.toggle_project_pin(f, cx)),
+        ))
+        .item(shortcut_item(
+            crate::tr("Show in Finder"),
+            CarbonIcon::Folder,
+            String::new(),
+            !local,
+            move |_, cx| {
+                if local {
+                    cx.reveal_path(&reveal_path);
+                }
+            },
+        ))
+        .item(copy_item("Copy path", folder.folder.display().to_string()))
+        .item(shortcut_item(
+            crate::tr("Project settings"),
+            CarbonIcon::Settings,
+            String::new(),
+            false,
+            on(Desk::project_settings),
+        ))
+        .separator()
+        .item(shortcut_item(
+            crate::tr("Archive project"),
+            CarbonIcon::Archive,
+            String::new(),
+            false,
+            on(|d, f, _, cx| d.archive_project(f, cx)),
+        ))
+        .item(
+            ui::danger_item(crate::tr("Remove from u0"), "trash")
+                .on_click(move |_, window, cx| remove_click(window, cx)),
+        )
 }
 
 fn server_menu(menu: PopupMenu, host: Host, desk: &Entity<Desk>) -> PopupMenu {

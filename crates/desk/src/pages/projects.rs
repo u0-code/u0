@@ -380,12 +380,15 @@ impl Desk {
                     .gap(px(8.))
                     .child(
                         CarbonButton::new("proj-bring-in", crate::tr("Bring in threads…"))
-                            .variant(ButtonVariant::Ghost)
+                            .variant(ButtonVariant::Tertiary)
                             .size(ButtonSize::Sm)
-                            .on_click(move |_, window, cx| {
-                                desk_bring.update(cx, |this, cx| {
-                                    this.pick_settings_tab(super::Tab::Archive, window, cx);
-                                });
+                            .on_click({
+                                let p = folder.clone();
+                                move |_, window, cx| {
+                                    desk_bring.update(cx, |this, cx| {
+                                        this.bring_threads(&p, window, cx);
+                                    });
+                                }
                             }),
                     )
                     .child(Self::icon_dropdown(folder, cx))

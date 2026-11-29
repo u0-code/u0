@@ -612,11 +612,15 @@ impl Desk {
             Event::Started { agent, result } => {
                 self.started(host, &agent, result);
                 self.install_due(host, cx);
+                self.offer_bringing(window, cx);
             }
             Event::Opened { key, result } => self.opened(key, result),
             Event::Listed { agent, result } => {
+                let why = result.as_ref().err().cloned();
                 let settled = self.listed(host, &agent, result);
+                self.answered(host, &agent, why);
                 self.on_settle(&settled, cx);
+                self.offer_bringing(window, cx);
             }
             Event::Running { agent, sessions } => {
                 self.sessions.running(host, &agent, &sessions);
@@ -914,13 +918,16 @@ impl Desk {
                 for (.., w) in now {
                     self.do_waiting(w);
                 }
-                self.list_sessions(host, agent);
+                if !self.list_sessions(host, agent) {
+                    self.answered(host, agent, None);
+                }
                 self.probe_agent(host, agent);
             }
             Err(f) => {
                 if let Some(slot) = self.slot_mut(host, agent) {
                     slot.stage = Stage::Failed(f.message.clone());
                 }
+                self.answered(host, agent, Some(f.message.clone()));
                 self.sessions.started(host, agent, Some(&f.message));
             }
         }

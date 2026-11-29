@@ -146,7 +146,7 @@ impl Desk {
         };
         let key = s.key;
         s.meta.flags.pinned = meta.flags.pinned;
-        s.meta.flags.archived = meta.flags.archived;
+        s.meta.flags.archive(meta.flags.archived);
         (s.meta.title, s.meta.renamed) = (meta.title.clone(), meta.renamed);
         s.meta.tags.clone_from(&meta.tags);
         if meta.flags.archived && self.current == Some(key) {
@@ -384,7 +384,7 @@ impl Desk {
     }
 
     pub fn restore(&mut self, key: u64, cx: &mut Context<Self>) {
-        self.mark(key, cx, |f| f.archived = false);
+        self.mark(key, cx, |f| f.archive(false));
     }
 
     /// Ask before deleting the sessions `keys`, in t3code's words, if you

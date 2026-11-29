@@ -34,6 +34,7 @@ use tokio::sync::mpsc;
 
 mod agents;
 pub(crate) mod banners;
+pub(crate) mod bring;
 pub(crate) mod dictation;
 pub(crate) mod forge;
 mod gitview;
@@ -294,6 +295,8 @@ pub struct Desk {
     pub split: Option<crate::thread::Split>,
     /// Modal dialog state for thread actions (`Dialogs`).
     pub dialogs: crate::thread::ThreadDialogs,
+    /// Threads offered to be brought in, as a project is added and later.
+    pub bringing: bring::Bringing,
     /// First-run setup and empty-projects state (`Welcome`, `NoProjects`).
     pub onboarding: crate::thread::Onboarding,
     pub page: Page,
@@ -603,6 +606,7 @@ impl Desk {
 
         let pages = crate::pages::Pages::new(&settings, window, cx);
         let dialogs = crate::thread::ThreadDialogs::new(window, cx);
+        let bringing = bring::Bringing::new(window, cx);
         let onboarding = crate::thread::Onboarding::new(window, cx);
         let registry = registry::kept(&home).unwrap_or_default();
         let (keys_yours, keys_refused) = crate::keys::yours(&home);
@@ -673,6 +677,7 @@ impl Desk {
             current: None,
             split: None,
             dialogs,
+            bringing,
             onboarding,
             page: Page::Thread,
             popup: Popup::Closed,

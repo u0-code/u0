@@ -78,7 +78,7 @@ impl Organize {
             _ => {}
         }
         if let Some(archive) = self.archive {
-            meta.flags.archived = archive;
+            meta.flags.archive(archive);
         }
         if let Some(title) = self.title {
             (meta.title, meta.renamed) = (title, true);

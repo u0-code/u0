@@ -349,16 +349,16 @@ impl Desk {
     }
 
     /// Ask `agent` on `host`, if it is running and can list them, for the
-    /// sessions it keeps in the projects there.
-    pub(crate) fn list_sessions(&self, host: Host, agent: &str) {
+    /// sessions it keeps in the projects there: whether it was asked.
+    pub(crate) fn list_sessions(&self, host: Host, agent: &str) -> bool {
         let Some(slot) = self.slot(host, agent) else {
-            return;
+            return false;
         };
         let Some(caps) = slot.caps().filter(|_| slot.running()) else {
-            return;
+            return false;
         };
         if caps.session_capabilities.list.is_none() {
-            return;
+            return false;
         }
         self.call(
             host,
@@ -368,13 +368,14 @@ impl Desk {
                 under: self.worktree_folders(host),
             },
         );
+        true
     }
 
     /// Ask each agent running for its sessions again: one begun since in
     /// a terminal shows, to be taken over, and which run there is known.
     pub(crate) fn relist(&self) {
         for slot in self.slots.iter().filter(|s| s.running()) {
-            self.list_sessions(slot.host, &slot.entry.id);
+            let _ = self.list_sessions(slot.host, &slot.entry.id);
         }
     }
 

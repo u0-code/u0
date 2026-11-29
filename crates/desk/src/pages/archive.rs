@@ -32,7 +32,6 @@ use crate::{
     desk::{Desk, Place, projects::project_icon},
     fonts::Faces,
     hub::Host,
-    session::State,
     theme, ui, when,
 };
 
@@ -52,16 +51,16 @@ impl Desk {
                     && s.beside.is_none()
                     && !s.is_draft()
                     && !self.deleting(s.key)
-                    && (s.meta.flags.archived || s.state == State::Closed)
+                    && s.meta.flags.archived
             })
             .collect();
         let by_you_count = all_archived
             .iter()
-            .filter(|s| s.meta.flags.archived)
+            .filter(|s| s.meta.flags.found.is_none())
             .count();
         let not_brought_count = all_archived
             .iter()
-            .filter(|s| !s.meta.flags.archived && s.state == State::Closed)
+            .filter(|s| s.meta.flags.found.is_some())
             .count();
 
         let mut archived_projects: Vec<(Host, Place, crate::settings::Prefs)> = Vec::new();
@@ -105,8 +104,8 @@ impl Desk {
                 .iter()
                 .copied()
                 .filter(|s| match self.pages.archive_filter {
-                    1 => s.meta.flags.archived,
-                    2 => !s.meta.flags.archived && s.state == State::Closed,
+                    1 => s.meta.flags.found.is_none(),
+                    2 => s.meta.flags.found.is_some(),
                     _ => true,
                 })
                 .collect();
@@ -179,10 +178,10 @@ impl Desk {
                             || "—".to_owned(),
                             |p| format!("#{} {}", p.number, p.state),
                         );
-                        let archived_label = if s.meta.flags.archived {
-                            when::ago(s.meta.updated, now)
-                        } else {
+                        let archived_label = if s.meta.flags.found.is_some() {
                             crate::tr("Not brought in").to_string()
+                        } else {
+                            when::ago(s.meta.updated, now)
                         };
                         DataTableRow::new(s.key.to_string())
                             .cell("thread", s.meta.title.clone())

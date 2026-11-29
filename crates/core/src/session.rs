@@ -736,9 +736,12 @@ pub fn image_of(block: &ContentBlock) -> Option<std::sync::Arc<Picture>> {
 }
 
 impl Session {
-    /// A session its agent listed, in `project`: closed until opened.
+    /// A session its agent listed, in `project`, never seen here: closed
+    /// until opened, and archived as found until you bring it in.
     pub fn listed(key: u64, agent: &str, info: SessionInfo, project: PathBuf) -> Self {
         let mut s = Self::new(key, agent, info.cwd);
+        s.meta.flags.archived = true;
+        s.meta.flags.found = Some(store::Found::New);
         s.meta.project = project;
         s.meta.id = Some(info.session_id);
         if let Some(title) = info.title.filter(|t| !t.trim().is_empty()) {

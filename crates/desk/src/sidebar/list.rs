@@ -912,6 +912,8 @@ impl Desk {
                         let kbd = selected_id == Some(Row::Session(s.key).id().as_ref());
                         grp = grp.child(self.thread_item(faces, s, None, kbd, kbd_menu, &desk, cx));
                     }
+                    grp =
+                        grp.children(self.project_note(faces, &p.folder, p.sessions.len(), &desk));
                     if p.total > p.sessions.len() {
                         let rest = p.total - p.sessions.len();
                         let expand_desk = desk.clone();
@@ -1224,6 +1226,71 @@ impl Desk {
         }
 
         groups
+    }
+
+    /// One quiet `.sb-pnote` line under a project's threads (`SidebarStates`
+    /// cells 9–11): what was archived as it was added, or found since, with
+    /// **Review** to bring them in; a moved folder; or, with none, **New thread**.
+    fn project_note(
+        &self,
+        faces: &Faces,
+        folder: &Place,
+        shown: usize,
+        desk: &Entity<Self>,
+    ) -> Option<gpui::Stateful<Div>> {
+        let (words, act) = self.bring_note(folder, shown)?;
+        let note_id = SharedString::from(format!(
+            "pnote-{}-{}",
+            folder.host.0,
+            folder.folder.display()
+        ));
+        let link = act.map(|act| {
+            let (d, p) = (desk.clone(), folder.clone());
+            div()
+                .id(SharedString::from(format!(
+                    "pnote-act-{}-{}",
+                    folder.host.0,
+                    folder.folder.display()
+                )))
+                .flex_none()
+                .cursor_pointer()
+                .text_color(theme::role(ColorRole::LinkPrimary))
+                .hover(gpui::Styled::underline)
+                .on_click(move |_, window, cx| {
+                    d.update(cx, |d, cx| match act {
+                        crate::desk::bring::NoteAct::Review => d.bring_threads(&p, window, cx),
+                        crate::desk::bring::NoteAct::NewThread => d.new_in(p.clone(), window, cx),
+                    });
+                })
+                .child(crate::tr(match act {
+                    crate::desk::bring::NoteAct::Review => "Review",
+                    crate::desk::bring::NoteAct::NewThread => "New thread",
+                }))
+        });
+        let text = if link.is_some() {
+            format!("{words} ·")
+        } else {
+            words
+        };
+        Some(
+            div()
+                .id(note_id)
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .h(px(28.))
+                .pl(px(38.))
+                .pr(px(12.))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_size(px(crate::style::CAPTION))
+                .line_height(px(crate::style::caption_line()))
+                .font_family(faces.ui.clone())
+                .text_color(theme::role(ColorRole::TextHelper))
+                .hover(|s| s.text_color(theme::role(ColorRole::TextSecondary)))
+                .child(div().min_w(px(0.)).truncate().child(text))
+                .children(link),
+        )
     }
 
     fn needs_you_header(
