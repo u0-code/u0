@@ -167,6 +167,7 @@ impl Desk {
                 .unwrap_or_default();
             self.composer.pending_line = Some(unsent);
             self.reset_review_draft();
+            self.drawer.writing = None;
             self.current = Some(other);
             self.refresh_git(other);
             self.look(other);
@@ -192,6 +193,7 @@ impl Desk {
             self.composer.viewing_attached = None;
             self.composer.pending_line = Some(String::new());
             self.reset_review_draft();
+            self.drawer.writing = None;
             self.current = None;
         }
     }

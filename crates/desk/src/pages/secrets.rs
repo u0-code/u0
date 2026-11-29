@@ -8,9 +8,11 @@ use u0ui::{
         alert::AlertVariant,
         button::{Button as CarbonButton, ButtonSize, ButtonVariant},
         checkbox::Checkbox,
+        dropdown_menu::{DropdownMenu, DropdownMenuKind, DropdownMenuSize},
         empty::{Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle},
         form::FieldSize,
         input::Input as CarbonInput,
+        menu::MenuItem,
     },
     icons::{CarbonIcon, Icon as CarbonGlyph},
     t3::timeline::{SecretField as CardSecretField, SecretRequestCard, SecretTexts},
@@ -233,15 +235,7 @@ impl Desk {
                                 if raw.chars().all(|c| c == '•') {
                                     return;
                                 }
-                                let default_ref =
-                                    format!("u0 / {}", crate::secrets::ref_account(&updated.name));
-                                if raw == default_ref {
-                                    if updated.reference.is_none() {
-                                        return;
-                                    }
-                                    updated.reference = None;
-                                    None
-                                } else if let Some((svc, acct)) = raw.split_once('/')
+                                if let Some((svc, acct)) = raw.split_once('/')
                                     && !svc.trim().is_empty()
                                     && !acct.trim().is_empty()
                                 {
@@ -313,6 +307,7 @@ impl Desk {
                     });
             }
 
+            let projects_menu = self.secret_projects_menu(on, sr, offline, cx);
             ref_rows.push(whole_row(
                 SharedString::from(format!("secret-ref-{}-{}", on.0, sr.name)),
                 format!("{} {} secret reference", sr.name, scope_label),
@@ -340,6 +335,7 @@ impl Desk {
                                     .text_size(px(12.))
                                     .text_color(theme::text2()),
                             )
+                            .child(projects_menu)
                             .child(
                                 CarbonButton::new(
                                     SharedString::from(format!(
@@ -618,5 +614,105 @@ impl Desk {
             query,
             faces,
         )
+    }
+
+    fn secret_projects_menu(
+        &self,
+        on: Host,
+        sr: &SecretRef,
+        offline: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut candidates: Vec<std::path::PathBuf> = (self.edited().folders.iter())
+            .filter(|f| {
+                let place = crate::desk::Place::new(on, (*f).clone());
+                !self.prefs(&place).archived && !self.is_scratch(&place)
+            })
+            .cloned()
+            .collect();
+        for existing in &sr.projects {
+            if !candidates.contains(existing) {
+                candidates.push(existing.clone());
+            }
+        }
+
+        let all_checked = sr.projects.is_empty();
+        let d_all = cx.entity();
+        let sr_all = sr.clone();
+        let mut all_item = MenuItem::item(crate::tr("All projects"))
+            .disabled(offline)
+            .on_select(move |_, cx| {
+                if all_checked {
+                    return;
+                }
+                let mut updated = sr_all.clone();
+                updated.projects.clear();
+                d_all.update(cx, |this, cx| {
+                    this.call(
+                        on,
+                        Call::SetSecretRef {
+                            entry: updated,
+                            value: None,
+                        },
+                    );
+                    cx.notify();
+                });
+            });
+        if all_checked {
+            all_item = all_item.icon(CarbonIcon::Checkmark);
+        }
+
+        let mut menu = DropdownMenu::new(SharedString::from(format!(
+            "secret-ref-projects-{}-{}",
+            on.0, sr.name
+        )))
+        .kind(DropdownMenuKind::Ghost)
+        .size(DropdownMenuSize::Sm)
+        .label(crate::tr("Change projects"))
+        .item(all_item);
+
+        if !candidates.is_empty() {
+            menu = menu.item(MenuItem::divider());
+            for folder in candidates {
+                let is_in = sr.projects.contains(&folder);
+                let sole_checked = is_in && sr.projects.len() == 1;
+                let label = self.project_name(&crate::desk::Place::new(on, folder.clone()));
+                let d_proj = cx.entity();
+                let sr_proj = sr.clone();
+                let mut item = MenuItem::item(label)
+                    .disabled(offline || sole_checked)
+                    .on_select(move |_, cx| {
+                        let mut updated = sr_proj.clone();
+                        if is_in {
+                            updated.projects.retain(|p| p != &folder);
+                        } else {
+                            updated.projects.push(folder.clone());
+                        }
+                        d_proj.update(cx, |this, cx| {
+                            this.call(
+                                on,
+                                Call::SetSecretRef {
+                                    entry: updated,
+                                    value: None,
+                                },
+                            );
+                            cx.notify();
+                        });
+                    });
+                if is_in {
+                    item = item.icon(CarbonIcon::Checkmark);
+                }
+                menu = menu.item(item);
+            }
+        }
+
+        div()
+            .relative()
+            .when(offline, |d| d.opacity(0.5))
+            .child(menu)
+            .when(offline, |d| {
+                d.child(div().absolute().inset_0().cursor_not_allowed().occlude())
+            })
+            .into_any_element()
     }
 }

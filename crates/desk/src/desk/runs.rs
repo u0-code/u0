@@ -115,6 +115,7 @@ impl Drawer {
     reason = "the script's own switches, as it is written"
 )]
 pub struct Writing {
+    pub key: u64,
     pub at: Option<usize>,
     pub worktree: bool,
     pub wait: bool,
@@ -849,9 +850,18 @@ impl Desk {
     /// Begin writing a script in the drawer: the one at `at` of the
     /// repository on screen, or a new one.
     pub fn write_script(&mut self, at: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        let script = at
-            .and_then(|n| self.session()?.scripts.get(n).cloned())
-            .unwrap_or_default();
+        let Some((key, script)) = self
+            .session()
+            .filter(|s| !s.meta.folder.as_os_str().is_empty())
+            .map(|s| {
+                let sc = at
+                    .and_then(|n| s.scripts.get(n).cloned())
+                    .unwrap_or_default();
+                (s.key, sc)
+            })
+        else {
+            return;
+        };
         self.drawer
             .name
             .update(cx, |i, cx| i.set_value(&script.name, window, cx));
@@ -863,6 +873,7 @@ impl Desk {
             .preview
             .update(cx, |i, cx| i.set_value(&preview, window, cx));
         self.drawer.writing = Some(Writing {
+            key,
             at,
             worktree: script.worktree,
             wait: script.wait,
@@ -876,11 +887,16 @@ impl Desk {
     /// Keep the script being written in `u0.json`, or (`keep` false)
     /// take it away.
     pub fn save_script(&mut self, keep: bool, cx: &mut Context<Self>) {
-        let (Some(w), Some((host, key, dir))) = (
-            self.drawer.writing,
-            self.session()
-                .map(|s| (s.host, s.key, s.meta.folder.clone())),
-        ) else {
+        let Some(w) = self.drawer.writing else {
+            return;
+        };
+        let Some((host, key, dir)) = self
+            .session()
+            .filter(|s| s.key == w.key && !s.meta.folder.as_os_str().is_empty())
+            .map(|s| (s.host, s.key, s.meta.folder.clone()))
+        else {
+            self.drawer.writing = None;
+            cx.notify();
             return;
         };
         let preview = self.drawer.preview.read(cx).value().trim().to_owned();

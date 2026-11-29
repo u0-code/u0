@@ -232,6 +232,8 @@ pub struct Pages {
     pub(super) proj_adding_action: bool,
     pub(super) proj_action_name: Entity<InputState>,
     pub(super) proj_action_cmd: Entity<InputState>,
+    pub(super) proj_sent_secrets:
+        std::collections::BTreeMap<(u16, std::path::PathBuf, String), String>,
     pub(super) confirm_remove_project: Option<crate::desk::Place>,
     /// Open state of `AlertDialog` confirmations inside Settings tabs.
     pub(super) confirm_reset_keys: bool,
@@ -642,6 +644,7 @@ impl Pages {
             ),
             pending_about: None,
             pending_link_prompt: None,
+            proj_sent_secrets: std::collections::BTreeMap::new(),
         }
     }
 }

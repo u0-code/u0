@@ -304,7 +304,10 @@ impl Desk {
     /// The script being written: its name and command, where it runs, and
     /// Save, Delete (a script already kept) and Cancel.
     fn script_form(&self, faces: &Faces, cx: &mut Context<Self>) -> Option<Div> {
-        let w = self.drawer.writing?;
+        let w = self
+            .drawer
+            .writing
+            .filter(|w| Some(w.key) == self.current)?;
         let field = |id: &'static str, input: &Entity<InputState>, width: f32| {
             div().w(px(width)).font_family(faces.mono.clone()).child(
                 CarbonInput::new(id, input)

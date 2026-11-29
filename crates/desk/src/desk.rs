@@ -1265,6 +1265,7 @@ impl Desk {
             self.drop_queue_edit(cx);
             self.swap_drafts(self.current, key);
             self.reset_review_draft();
+            self.drawer.writing = None;
             self.review.pending_clear_message = false;
             self.review
                 .message
@@ -2358,6 +2359,13 @@ impl Desk {
                 self.pages.device_list.clear();
                 self.call(on, Call::Devices);
             }
+            crate::pages::Tab::Projects => {
+                self.pages.secret_providers.clear();
+                self.pages.secret_refs.clear();
+                self.pages.secrets_error = None;
+                self.pages.proj_sent_secrets.clear();
+                self.call(on, Call::Secrets);
+            }
             crate::pages::Tab::Secrets => {
                 self.pages.secret_providers.clear();
                 self.pages.secret_refs.clear();
@@ -2444,6 +2452,7 @@ impl Desk {
         self.pages.secret_refs.clear();
         self.pages.secrets_error = None;
         self.pages.secrets_adding = false;
+        self.pages.proj_sent_secrets.clear();
         self.pages.sizes = crate::tidy::StorageReport::default();
         self.pages.tidied = None;
         self.pages.processes = Default::default();
@@ -3236,9 +3245,6 @@ impl Desk {
                         d.composer.noting = None;
                         d.composer.previewing_chip = None;
                         d.composer.viewing_attached = None;
-                        if let Some(s) = d.sessions.at_mut(key) {
-                            s.attached.clear();
-                        }
                         d.write_prompt(Some(prompt), window, cx);
                         cx.notify();
                     });

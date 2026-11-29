@@ -171,14 +171,21 @@ impl Desk {
         {
             s.scripts.clone_from(&scripts);
         }
-        let worktree_keys: Vec<u64> = self
-            .sessions
-            .all
-            .iter()
-            .filter(|s| s.host == host && s.meta.project == folder && s.meta.folder != folder)
-            .map(|s| s.key)
+        let visible_worktrees: Vec<u64> = [self.current, self.split.map(|sp| sp.other)]
+            .into_iter()
+            .flatten()
+            .filter(|&wk| {
+                wk != key
+                    && self.sessions.at(wk).is_some_and(|s| {
+                        s.host == host
+                            && !s.meta.flags.archived
+                            && s.parent.is_none()
+                            && s.meta.project == folder
+                            && s.meta.folder != folder
+                    })
+            })
             .collect();
-        for wk in worktree_keys {
+        for wk in visible_worktrees {
             self.look(wk);
         }
         let under = self.worktree_folders(host);
@@ -196,7 +203,9 @@ impl Desk {
         s.holds(repo, repos);
         s.git.summaries = summaries;
         s.sync_branch();
+        let removed_msg = crate::tr("Its worktree was removed. Start a new thread to go on.");
         if missing
+            && !s.meta.flags.archived
             && (s.meta.worktree.is_some() || s.meta.folder != s.meta.project)
             && !matches!(
                 s.state,
@@ -204,9 +213,15 @@ impl Desk {
             )
         {
             s.set_total(None);
-            s.state = State::Broken(
-                crate::tr("Its worktree was removed. Start a new thread to go on.").into(),
-            );
+            s.state = State::Broken(removed_msg.into());
+        } else if !missing
+            && matches!(
+                &s.state,
+                State::Broken(why)
+                    if why.contains("worktree was removed") || why == removed_msg.as_ref()
+            )
+        {
+            s.state = State::Closed;
         }
         let git = s.git_dir().is_some();
         if s.state == State::Draft {

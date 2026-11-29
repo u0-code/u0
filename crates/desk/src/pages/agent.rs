@@ -941,26 +941,53 @@ impl Desk {
                         .on_change(move |text, _, cx| {
                             let (a, v) = (a_c.clone(), v_c.clone());
                             let txt = text.to_string();
-                            desk_c.update(cx, |this, _| {
-                                if txt.starts_with("op://") {
-                                    this.settings_on_mut(host)
+                            desk_c.update(cx, |this, _| match source {
+                                SecretSource::OnePassword => {
+                                    if !txt.starts_with("op://") {
+                                        return;
+                                    }
+                                    let vars = this
+                                        .settings_on_mut(host)
                                         .env
                                         .entry(a.clone())
-                                        .or_default()
-                                        .insert(v, Some(txt));
+                                        .or_default();
+                                    if vars.get(&v).and_then(Option::as_deref) == Some(txt.as_str())
+                                    {
+                                        return;
+                                    }
+                                    vars.insert(v, Some(txt));
                                     this.save_settings_on(host);
                                     this.let_go(host, &a);
                                     this.look_here(host);
-                                } else if !txt.is_empty() && !txt.chars().all(|c| c == '•') {
-                                    this.call(
-                                        host,
-                                        Call::Secret {
-                                            account: crate::secrets::env_account(&a, &v),
-                                            value: Some(txt),
-                                        },
-                                    );
-                                    this.let_go(host, &a);
-                                    this.look_here(host);
+                                }
+                                SecretSource::Plain | SecretSource::Keychain => {
+                                    if txt.starts_with("op://") {
+                                        this.call(
+                                            host,
+                                            Call::Secret {
+                                                account: crate::secrets::env_account(&a, &v),
+                                                value: None,
+                                            },
+                                        );
+                                        this.settings_on_mut(host)
+                                            .env
+                                            .entry(a.clone())
+                                            .or_default()
+                                            .insert(v, Some(txt));
+                                        this.save_settings_on(host);
+                                        this.let_go(host, &a);
+                                        this.look_here(host);
+                                    } else if !txt.is_empty() && !txt.chars().all(|c| c == '•') {
+                                        this.call(
+                                            host,
+                                            Call::Secret {
+                                                account: crate::secrets::env_account(&a, &v),
+                                                value: Some(txt),
+                                            },
+                                        );
+                                        this.let_go(host, &a);
+                                        this.look_here(host);
+                                    }
                                 }
                             });
                         })
@@ -1143,6 +1170,8 @@ impl Desk {
                 .child(
                     div().flex_1().min_w(px(0.)).child(
                         CarbonInput::new("agent-var-value", &self.pages.var_value)
+                            .placeholder(crate::tr("value, or op://vault/item/field"))
+                            .password(self.pages.var_secret)
                             .layer(LayerLevel::Two)
                             .size(FieldSize::Sm)
                             .disabled(held),
@@ -1153,9 +1182,12 @@ impl Desk {
                         .label(crate::tr("Secret"))
                         .checked(self.pages.var_secret)
                         .disabled(held)
-                        .on_checked_change(move |on, _, cx| {
+                        .on_checked_change(move |on, window, cx| {
                             desk.update(cx, |this, cx| {
                                 this.pages.var_secret = on;
+                                this.pages
+                                    .var_value
+                                    .update(cx, |i, cx| i.set_masked(on, window, cx));
                                 cx.notify();
                             });
                         }),

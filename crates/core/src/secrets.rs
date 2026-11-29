@@ -93,10 +93,13 @@ pub fn set_ref(home: &Path, mut entry: SecretRef, value: Option<&str>) -> Result
                 .reference
                 .map(|r| r.trim().to_owned())
                 .filter(|r| !r.is_empty() && !r.starts_with("op://"));
-            if entry.reference.is_some() && value.is_none() {
-                let _ = set(&ref_account(&name), None);
-            } else if let Some(v) = value {
+            if let Some(v) = value {
                 set(&ref_account(&name), Some(v))?;
+            } else {
+                let default_ref = format!("u0 / {}", ref_account(&name));
+                if entry.reference.as_deref() != Some(default_ref.as_str()) {
+                    let _ = set(&ref_account(&name), None);
+                }
             }
         }
         SecretSource::OnePassword => {
@@ -244,20 +247,22 @@ fn resolve_secret_ref(r: &SecretRef) -> Option<String> {
         SecretSource::OnePassword => r.reference.clone().and_then(|v| resolve(v).ok()),
         SecretSource::Plain => get(&ref_account(&r.name)).ok().flatten(),
         SecretSource::Keychain => {
-            if let Some(custom) = r
+            let raw = r
                 .reference
                 .as_deref()
                 .map(str::trim)
-                .filter(|s| !s.is_empty() && !s.starts_with("u0 / "))
-            {
-                let (svc, acct) = custom.split_once('/')?;
-                let (svc, acct) = (svc.trim(), acct.trim());
-                if svc.is_empty() || acct.is_empty() {
-                    return None;
-                }
-                return store::get(svc, acct).ok().flatten();
+                .filter(|s| !s.is_empty())?;
+            let (svc, acct) = raw.split_once('/')?;
+            let (svc, acct) = (svc.trim(), acct.trim());
+            if svc.is_empty() || acct.is_empty() {
+                return None;
             }
-            get(&ref_account(&r.name)).ok().flatten()
+            let actual_svc = if svc == "u0" {
+                service()
+            } else {
+                svc.to_owned()
+            };
+            store::get(&actual_svc, acct).ok().flatten()
         }
     }
 }
@@ -296,11 +301,13 @@ pub fn project_env(
     {
         for (k, v) in &prefs.env {
             if let Some(sec_name) = v.strip_prefix("secret:") {
-                let resolved = refs
-                    .iter()
-                    .find(|r| r.name == sec_name && ref_allowed(r))
-                    .and_then(resolve_secret_ref)
-                    .or_else(|| get(&ref_account(sec_name)).ok().flatten());
+                let resolved = if refs.iter().any(|r| r.name == sec_name) {
+                    refs.iter()
+                        .find(|r| r.name == sec_name && ref_allowed(r))
+                        .and_then(resolve_secret_ref)
+                } else {
+                    get(&ref_account(sec_name)).ok().flatten()
+                };
                 if let Some(val) = resolved {
                     out.insert(k.clone(), val);
                 }
@@ -509,6 +516,38 @@ mod tests {
                 .any(|(k, v)| k == "NPM_TOKEN" && v == "from-custom")
         );
         store::remove("other-svc", "missing-acct").unwrap();
+
+        // `"u0 / npm-publish"` resolves against u0's Keychain service (`SetSecrets.dc.html`).
+        set("npm-publish", Some("u0-acct-val")).unwrap();
+        set_ref(
+            home.path(),
+            SecretRef {
+                name: "NPM_TOKEN".into(),
+                source: SecretSource::Keychain,
+                reference: Some("u0 / npm-publish".into()),
+                projects: vec!["/work/allowed".into()],
+            },
+            None,
+        )
+        .unwrap();
+        let mut settings = crate::settings::Settings::default();
+        let mut other_prefs = crate::settings::Prefs::default();
+        other_prefs
+            .env
+            .insert("TOKEN".into(), "secret:NPM_TOKEN".into());
+        settings
+            .prefs
+            .insert("/work/other".into(), other_prefs.clone());
+        settings.prefs.insert("/work/allowed".into(), other_prefs);
+        let denied = project_env(home.path(), &settings, Some(Path::new("/work/other")));
+        assert!(denied.iter().all(|(k, _)| k != "TOKEN" && k != "NPM_TOKEN"));
+        let allowed = project_env(home.path(), &settings, Some(Path::new("/work/allowed")));
+        assert!(
+            allowed
+                .iter()
+                .any(|(k, v)| k == "TOKEN" && v == "u0-acct-val")
+        );
+        set("npm-publish", None).unwrap();
         drop_ref(home.path(), "NPM_TOKEN").unwrap();
     }
 

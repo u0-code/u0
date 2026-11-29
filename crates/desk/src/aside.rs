@@ -76,7 +76,7 @@ impl gpui::Render for RightEdge {
 }
 
 /// `.rp`: `background: var(--layer-01); border-left: 1px solid var(--border-subtle-01); overflow: hidden`.
-fn frame(top: impl IntoElement) -> Div {
+fn frame(top: impl IntoElement, whole: bool) -> Div {
     div()
         .relative()
         .flex()
@@ -85,8 +85,10 @@ fn frame(top: impl IntoElement) -> Div {
         .h_full()
         .overflow_hidden()
         .bg(theme::role(ColorRole::Layer01))
-        .border_l_1()
-        .border_color(theme::role(ColorRole::BorderSubtle01))
+        .when(!whole, |d| {
+            d.border_l_1()
+                .border_color(theme::role(ColorRole::BorderSubtle01))
+        })
         .child(top)
 }
 
@@ -226,7 +228,7 @@ impl Desk {
         cx: &mut Context<Self>,
     ) -> Div {
         let Some(s) = self.session() else {
-            return frame(top());
+            return frame(top(), self.panes.whole);
         };
         if self.panes.whole && self.surface() == Some(Surface::Diff) {
             return self.review_workspace(faces, s, cx);
@@ -304,7 +306,9 @@ impl Desk {
         .flatten();
         #[cfg(not(target_os = "macos"))]
         let serve_card: Option<Div> = None;
-        let main_col = frame(head).child(body).children(serve_card);
+        let main_col = frame(head, self.panes.whole)
+            .child(body)
+            .children(serve_card);
         let container = if split_device {
             div()
                 .relative()
@@ -317,19 +321,21 @@ impl Desk {
         } else {
             main_col
         };
-        container.child(
-            resize_handle::<RightEdge, RightEdge>("right-edge", gpui::Axis::Horizontal)
-                .inside(HandleEdge::Leading)
-                .on_drag(RightEdge, |edge, _, _, cx| cx.new(|_| edge.clone()))
-                .on_double_click(cx.listener(|this, _, _, cx| {
-                    if this.setting_locked_on(crate::hub::Host::HERE, &["right"]) {
-                        return;
-                    }
-                    this.settings.right = crate::settings::RIGHT;
-                    this.save_settings();
-                    cx.notify();
-                })),
-        )
+        container.when(!self.panes.whole, |c| {
+            c.child(
+                resize_handle::<RightEdge, RightEdge>("right-edge", gpui::Axis::Horizontal)
+                    .inside(HandleEdge::Leading)
+                    .on_drag(RightEdge, |edge, _, _, cx| cx.new(|_| edge.clone()))
+                    .on_double_click(cx.listener(|this, _, _, cx| {
+                        if this.setting_locked_on(crate::hub::Host::HERE, &["right"]) {
+                            return;
+                        }
+                        this.settings.right = crate::settings::RIGHT;
+                        this.save_settings();
+                        cx.notify();
+                    })),
+            )
+        })
     }
 
     /// The Details tab (`RightColumnStates` Column 2): collapsible Carbon

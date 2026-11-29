@@ -603,14 +603,36 @@ impl Server {
             Call::ResumeFlow(run) => self.resume_flow(run),
             Call::CancelFlow(run) => self.cancel_flow(run),
             Call::NewToolsKey => self.shared.new_outside_key(),
-            Call::Keep(metas) => self.shared.change_index(|index| {
-                for meta in metas {
-                    match index.sessions.iter_mut().find(|m| same(m, &meta)) {
-                        Some(m) => *m = meta,
-                        None => index.sessions.push(meta),
+            Call::Keep(metas) => {
+                let mut to_restore: Vec<git::Worktree> = Vec::new();
+                self.shared.change_index(|index| {
+                    for meta in metas {
+                        match index.sessions.iter_mut().find(|m| same(m, &meta)) {
+                            Some(m) => {
+                                if m.flags.archived
+                                    && !meta.flags.archived
+                                    && let Some(wt) = meta.worktree.as_ref()
+                                    && !wt.path.exists()
+                                {
+                                    to_restore.push(wt.clone());
+                                }
+                                *m = meta;
+                            }
+                            None => index.sessions.push(meta),
+                        }
                     }
+                });
+                if !to_restore.is_empty() {
+                    let send = self.shared.send.clone();
+                    acp::runtime().spawn_blocking(move || {
+                        for wt in to_restore {
+                            if git::restore_worktree(&wt).is_ok() {
+                                send(repo::look(0, wt.path));
+                            }
+                        }
+                    });
                 }
-            }),
+            }
             Call::Forget {
                 agent,
                 id,

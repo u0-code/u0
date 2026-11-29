@@ -35311,3 +35311,13 @@ _version: 2
   pt-BR: "Passadas aos agentes e ações deste projeto. Um segredo é uma referência a um item em Segredos, nunca um valor salvo aqui."
   ru: "Передаются агентам и действиям в этом проекте. Секрет — это ссылка на запись в разделе «Секреты», само значение здесь не хранится."
   sv: "Ges till agenter och åtgärder i det här projektet. En hemlighet är en referens till en post under Hemligheter, aldrig ett värde som lagras här."
+"Change projects":
+  zh-CN: "更改项目"
+  de: "Projekte ändern"
+  es: "Cambiar proyectos"
+  fr: "Modifier les projets"
+  ja: "プロジェクトを変更"
+  ko: "프로젝트 변경"
+  pt-BR: "Alterar projetos"
+  ru: "Изменить проекты"
+  sv: "Ändra projekt"

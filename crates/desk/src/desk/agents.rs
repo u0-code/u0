@@ -82,7 +82,8 @@ impl Desk {
             return;
         }
         let secret = self.pages.var_secret;
-        if secret {
+        let is_op = secret && value.trim().starts_with("op://");
+        if secret && !is_op {
             self.call(
                 host,
                 Call::Secret {
@@ -91,13 +92,23 @@ impl Desk {
                 },
             );
         }
+        let stored = if is_op {
+            Some(value.trim().to_owned())
+        } else if secret {
+            None
+        } else {
+            Some(value)
+        };
         let vars = (self.settings_on_mut(host).env)
             .entry(id.to_owned())
             .or_default();
-        vars.insert(name, (!secret).then_some(value));
+        vars.insert(name, stored);
         for input in [&self.pages.var_name, &self.pages.var_value] {
             input.update(cx, |i, cx| i.set_value("", window, cx));
         }
+        self.pages
+            .var_value
+            .update(cx, |i, cx| i.set_masked(secret, window, cx));
         self.start_again(host, id, cx);
     }
 

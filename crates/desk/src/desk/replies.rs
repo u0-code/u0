@@ -622,17 +622,23 @@ impl Desk {
             }
             Event::TermClosed { id, busy } => self.terminal_closed(id, busy, cx),
 
-            Event::Forges(seen) => self.pages.forges = seen,
+            Event::Forges(seen) => {
+                if host == self.pages.on {
+                    self.pages.forges = seen;
+                }
+            }
             Event::Secrets { providers, refs } => {
-                self.pages.secret_providers = providers;
-                match refs {
-                    Ok(list) => {
-                        self.pages.secret_refs = list;
-                        self.pages.secrets_error = None;
-                    }
-                    Err(e) => {
-                        self.pages.secret_refs.clear();
-                        self.pages.secrets_error = Some(e);
+                if host == self.pages.on {
+                    self.pages.secret_providers = providers;
+                    match refs {
+                        Ok(list) => {
+                            self.pages.secret_refs = list;
+                            self.pages.secrets_error = None;
+                        }
+                        Err(e) => {
+                            self.pages.secret_refs.clear();
+                            self.pages.secrets_error = Some(e);
+                        }
                     }
                 }
             }
@@ -668,17 +674,21 @@ impl Desk {
                 {
                     s.scripts.clone_from(&held.scripts);
                 }
-                let worktree_keys: Vec<u64> = self
-                    .sessions
-                    .all
-                    .iter()
-                    .filter(|s| {
-                        s.host == host && s.meta.project == folder && s.meta.folder != folder
+                let visible_worktrees: Vec<u64> = [self.current, self.split.map(|sp| sp.other)]
+                    .into_iter()
+                    .flatten()
+                    .filter(|&wk| {
+                        self.sessions.at(wk).is_some_and(|s| {
+                            s.host == host
+                                && !s.meta.flags.archived
+                                && s.parent.is_none()
+                                && s.meta.project == folder
+                                && s.meta.folder != folder
+                        })
                     })
-                    .map(|s| s.key)
                     .collect();
                 self.held.insert(at(folder), held);
-                for wk in worktree_keys {
+                for wk in visible_worktrees {
                     self.look(wk);
                 }
             }
