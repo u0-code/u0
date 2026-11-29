@@ -1268,25 +1268,38 @@ impl Desk {
                 .collect();
             let mut view = DiffView::new(SharedString::from(format!("dfv-{fix}-{path}")))
                 .comment_label(crate::tr("Comment on this line"));
-            for (hi, lines) in line_numbers.iter().enumerate() {
-                for (li, &line_no) in lines.iter().enumerate() {
-                    if self.review.commenting.as_ref() == Some(&(path_buf.clone(), line_no)) {
-                        view = view.annotation(
-                            hi,
-                            li,
-                            self.draft_comment_box(
+            let mut seen_annos = std::collections::HashSet::<usize>::new();
+            for (hi, hunk) in hunks.iter().enumerate() {
+                // Anchor comments on `+`/context rows (`l.new`) first so a `-N` + `+N`
+                // modification pair mounts its annotation once under `+N`.
+                for pass_new_only in [true, false] {
+                    for (li, l) in hunk.lines.iter().enumerate() {
+                        if pass_new_only && l.new.is_none() {
+                            continue;
+                        }
+                        let line_no = l.new.or(l.old).unwrap_or(0) as usize;
+                        if line_no == 0 || seen_annos.contains(&line_no) {
+                            continue;
+                        }
+                        let is_commenting =
+                            self.review.commenting.as_ref() == Some(&(path_buf.clone(), line_no));
+                        let saved = file_comments.iter().find(|(ln, _, _)| *ln == line_no);
+                        if !is_commenting && saved.is_none() {
+                            continue;
+                        }
+                        seen_annos.insert(line_no);
+                        let mut box_el = div().flex().flex_col();
+                        if let Some((_, said, at)) = saved {
+                            box_el =
+                                box_el.child(self.comment_card(&path_buf, line_no, said, *at, cx));
+                        }
+                        if is_commenting {
+                            box_el = box_el.child(self.draft_comment_box(
                                 SharedString::from(format!("draft-{fix}-{hi}-{li}")),
                                 cx,
-                            ),
-                        );
-                    } else if let Some((_, said, at)) =
-                        file_comments.iter().find(|(ln, _, _)| *ln == line_no)
-                    {
-                        view = view.annotation(
-                            hi,
-                            li,
-                            self.comment_card(&path_buf, line_no, said, *at, cx),
-                        );
+                            ));
+                        }
+                        view = view.annotation(hi, li, box_el);
                     }
                 }
             }

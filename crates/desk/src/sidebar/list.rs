@@ -1271,13 +1271,11 @@ impl Desk {
                     for s in &proj.flat_sessions {
                         let kbd = selected_id == Some(Row::Session(s.key).id().as_ref());
                         let meta = Some(self.pinned_meta_line(s));
-                        let can_drop_flat = !self.is_read_only_host(s.host)
-                            && s.meta.project != self.scratch_dir(s.host);
                         grp = grp.child(self.thread_item(
                             faces,
                             s,
                             meta,
-                            can_drop_flat,
+                            false,
                             kbd,
                             kbd_menu,
                             selected_origin,
@@ -2155,6 +2153,10 @@ impl Desk {
         }
         let flags = |key: u64| self.sessions.at(key).map(|s| s.meta.flags.clone());
         match on {
+            Row::Shelf(Shelf::Settled) => self.undoable(lists::Undone::Settle, &[moved], cx),
+            Row::Session(key) if flags(*key).is_some_and(|f| f.settled.is_some()) => {
+                self.undoable(lists::Undone::Settle, &[moved], cx);
+            }
             Row::Session(key) if flags(*key).is_some_and(|f| f.pinned.is_some()) => {
                 if let Some(s) = self.sessions.at_mut(moved) {
                     s.meta.flags.settled = None;
@@ -2163,17 +2165,22 @@ impl Desk {
                 self.move_session(moved, *key, cx);
             }
             Row::Shelf(Shelf::Pinned) => {
-                if self
+                let next_pin = self
                     .sessions
-                    .at(moved)
-                    .is_some_and(|s| s.meta.flags.pinned.is_none())
-                {
-                    self.toggle_pin(moved, cx);
-                }
-            }
-            Row::Shelf(Shelf::Settled) => self.undoable(lists::Undone::Settle, &[moved], cx),
-            Row::Session(key) if flags(*key).is_some_and(|f| f.settled.is_some()) => {
-                self.undoable(lists::Undone::Settle, &[moved], cx);
+                    .all
+                    .iter()
+                    .filter(|s| s.meta.flags.settled.is_none())
+                    .filter_map(|s| s.meta.flags.pinned)
+                    .max()
+                    .unwrap_or(0)
+                    + 1;
+                self.mark(moved, cx, |f| {
+                    if f.pinned.is_none() || f.settled.is_some() {
+                        f.pinned = Some(next_pin);
+                    }
+                    f.settled = None;
+                    f.snoozed = None;
+                });
             }
             Row::Project(place) => {
                 let can_move = place.folder != self.scratch_dir(place.host)
@@ -2183,12 +2190,7 @@ impl Desk {
                         .at(moved)
                         .is_some_and(|s| s.host == place.host && self.can_organize_session(s));
                 if can_move {
-                    if let Some(s) = self.sessions.at_mut(moved) {
-                        s.meta.project.clone_from(&place.folder);
-                        if s.meta.worktree.is_none() {
-                            s.meta.folder.clone_from(&place.folder);
-                        }
-                    }
+                    self.move_session_to_project(moved, &place.folder);
                     self.mark(moved, cx, |f| {
                         f.pinned = None;
                         f.settled = None;
@@ -2211,13 +2213,8 @@ impl Desk {
                 {
                     return;
                 }
+                self.move_session_to_project(moved, &tproj);
                 if let Some(s) = self.sessions.at_mut(moved) {
-                    if s.meta.project != tproj {
-                        s.meta.project.clone_from(&tproj);
-                        if s.meta.worktree.is_none() {
-                            s.meta.folder.clone_from(&tproj);
-                        }
-                    }
                     s.meta.flags.settled = None;
                     s.meta.flags.snoozed = None;
                 }
@@ -2231,6 +2228,32 @@ impl Desk {
             | Row::HiddenProjects
             | Row::Shelf(Shelf::Snoozed | Shelf::NeedsYou)
             | Row::More => {}
+        }
+    }
+
+    fn move_session_to_project(&mut self, key: u64, folder: &std::path::PathBuf) {
+        let mut changed_folder = false;
+        if let Some(s) = self.sessions.at_mut(key)
+            && s.meta.project != *folder
+        {
+            s.meta.project.clone_from(folder);
+            if s.meta.worktree.is_none() {
+                s.meta.folder.clone_from(folder);
+                s.meta.git_repo = None;
+                s.branch = None;
+                s.ran_on = None;
+                s.repo = false;
+                s.git = crate::git::View::default();
+                s.set_total(None);
+                s.scripts.clear();
+                changed_folder = true;
+            }
+        }
+        if changed_folder {
+            self.look(key);
+            if self.current == Some(key) {
+                self.want_offers_for(key);
+            }
         }
     }
 

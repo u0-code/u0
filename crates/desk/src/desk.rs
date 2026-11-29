@@ -1008,9 +1008,15 @@ impl Desk {
             .sessions
             .at(key)
             .is_some_and(|s| s.git.repo.as_ref() != Some(&repo));
+        let mut save = false;
         if let Some(s) = self.sessions.at_mut(key) {
+            s.meta.git_repo = Some(repo.clone());
             s.git.repo = Some(repo);
             s.sync_branch();
+            save = s.kept().is_some();
+        }
+        if save {
+            self.save_index();
         }
         if changed {
             self.refresh_diffs(key);
@@ -1120,7 +1126,9 @@ impl Desk {
     fn clear_draft(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.put_line("", window, cx);
         self.composer.draft.attached.clear();
+        self.composer.draft.mentions.clear();
         self.composer.draft.from_link = false;
+        self.composer.dismissed_offers = None;
         if let Some(s) = self.sessions.at_mut(key) {
             s.meta.links.clear();
             s.begin = None;
@@ -2047,6 +2055,8 @@ impl Desk {
             self.cancel_tell(window, cx);
         } else if self.find.open && typing_in(&self.find.input, cx) {
             self.toggle_find(window, cx);
+        } else if self.composer_has_escape_target(contexts, window, cx) {
+            return false;
         } else if self.chosen.len() > 1 {
             self.chosen.clear();
             cx.notify();
@@ -2093,6 +2103,30 @@ impl Desk {
             }
         }
         true
+    }
+
+    fn composer_has_escape_target(
+        &self,
+        contexts: &[gpui::KeyContext],
+        window: &Window,
+        cx: &gpui::App,
+    ) -> bool {
+        let editing_cur = self
+            .composer
+            .editing_queued
+            .as_ref()
+            .is_some_and(|(k, _)| Some(*k) == self.current);
+        if editing_cur && contexts.iter().any(|c| c.contains("Input")) {
+            return true;
+        }
+        self.composer.input.focus_handle(cx).is_focused(window)
+            && (self.current_dictation().is_some()
+                || self.active_offers(cx).is_some()
+                || editing_cur
+                || self.composer.noting.is_some()
+                || self.composer.previewing_chip.is_some()
+                || self.composer.held.is_some()
+                || self.current.and_then(|k| self.suggestion(k, cx)).is_some())
     }
 
     /// Close the menu open; the keys its search had go back to the

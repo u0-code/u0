@@ -182,16 +182,13 @@ impl Desk {
         } else {
             if kept {
                 let draft = std::mem::take(&mut self.composer.draft);
-                if !draft.attached.is_empty()
-                    || !draft.also_run.is_empty()
-                    || draft.in_background
-                    || draft.from_link
-                {
+                if !draft.is_empty() {
                     self.composer.drafts.insert(gone, draft);
                 }
             } else {
                 self.composer.draft = crate::desk::mention::Draft::default();
             }
+            self.composer.dismissed_offers = None;
             self.composer.noting = None;
             self.composer.previewing_chip = None;
             self.composer.viewing_attached = None;

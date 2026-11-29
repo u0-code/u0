@@ -31,6 +31,7 @@ impl Desk {
                         .map(|text| super::mention::Stashed {
                             text,
                             attached: Vec::new(),
+                            mentions: Vec::new(),
                         })
                         .collect();
                 }

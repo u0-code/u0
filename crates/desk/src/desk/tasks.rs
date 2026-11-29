@@ -213,8 +213,15 @@ impl Desk {
         let mut task = draft.task.clone();
         task.title = read(&draft.title, cx);
         let is_flow = task.workflow.is_some();
-        if is_flow {
+        if let Some(wf_name) = &task.workflow {
             task.prompt = read(&draft.flow_input, cx);
+            task.project = self
+                .flows
+                .list
+                .iter()
+                .find_map(|e| e.as_ref().ok().filter(|f| &f.name == wf_name))
+                .and_then(|f| f.project.clone())
+                .unwrap_or_default();
         } else {
             draft
                 .prompt

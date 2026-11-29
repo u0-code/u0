@@ -137,7 +137,7 @@ impl Draft {
         self.also_run.retain(|(a, _)| a != agent);
     }
 
-    fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.attached.is_empty()
             && self.mentions.is_empty()
             && self.also_run.is_empty()
@@ -185,6 +185,7 @@ pub(crate) fn joined(held: &str, typed: &str) -> String {
 pub struct Stashed {
     pub text: String,
     pub attached: Vec<Attached>,
+    pub mentions: Vec<Mention>,
 }
 
 /// The most a message may hold, in characters; one longer stays in the
@@ -219,11 +220,7 @@ impl Composer {
                         input.read(cx).value().trim().clone_into(&mut s.meta.unsent);
                     }
                     this.composer.offer = 0;
-                    let cur_line = input
-                        .read(cx)
-                        .value()
-                        .trim_end_matches(['\r', '\n'])
-                        .to_owned();
+                    let cur_line = input.read(cx).value().to_string();
                     if this.composer.dismissed_offers.as_deref() != Some(cur_line.as_str()) {
                         this.composer.dismissed_offers = None;
                     }
@@ -321,18 +318,13 @@ impl Desk {
             .update(cx, |i, cx| i.set_submit_on_enter(sends, cx));
     }
 
-    /// What is typed in the composer, keeping trailing horizontal whitespace
-    /// so a completed `/command ` or `@mention ` does not re-open offers.
+    /// What is typed in the composer, keeping trailing whitespace and newlines
+    /// so a completed `/command `, `@mention `, or new line closes offers.
     pub(crate) fn offer_line(&self, cx: &gpui::App) -> String {
         if let Some(pending) = &self.composer.pending_line {
-            return pending.trim_end_matches(['\r', '\n']).to_owned();
+            return pending.clone();
         }
-        self.composer
-            .input
-            .read(cx)
-            .value()
-            .trim_end_matches(['\r', '\n'])
-            .to_owned()
+        self.composer.input.read(cx).value().to_string()
     }
 
     /// Active autocomplete offers for the composer, or `None` if dismissed
@@ -429,7 +421,20 @@ impl Desk {
         }
         self.put_line("", window, cx);
         let attached = std::mem::take(&mut self.composer.draft.attached);
-        self.composer.stashed.push(Stashed { text, attached });
+        let mut mentions = Vec::new();
+        self.composer.draft.mentions.retain(|m| {
+            if text.contains(&m.token) {
+                mentions.push(m.clone());
+                false
+            } else {
+                true
+            }
+        });
+        self.composer.stashed.push(Stashed {
+            text,
+            attached,
+            mentions,
+        });
         self.save_stash();
         self.done(
             crate::tr("Put aside: ⌘S on an empty line takes it back"),

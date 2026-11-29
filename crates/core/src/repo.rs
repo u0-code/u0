@@ -251,8 +251,7 @@ pub fn new_worktree(
     let under = settings.worktree_folders(home).remove(0);
     let own = settings.of(dir);
     let excluded: &[PathBuf] = settings
-        .prefs
-        .get(dir)
+        .prefs_of(dir)
         .map_or(&[], |p| p.excluded_submodules.as_slice());
     let wt = match from {
         Some(Begin::Pr(number, _)) => git::pr_worktree(dir, number, &under),

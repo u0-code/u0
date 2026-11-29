@@ -269,8 +269,13 @@ impl Desk {
         {
             self.begin_unbegun(window, cx);
         }
-        let crate::desk::mention::Stashed { text, attached } = self.composer.stashed.remove(n);
+        let crate::desk::mention::Stashed {
+            text,
+            attached,
+            mentions,
+        } = self.composer.stashed.remove(n);
         self.composer.draft.attached.extend(attached);
+        self.composer.draft.mentions.extend(mentions);
         self.save_stash();
         self.popup = Popup::Closed;
         let typed = self.typed(cx);

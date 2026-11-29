@@ -2,12 +2,9 @@
 //! is drawn in the Diff tab and a pull request, with an auto-height
 //! `DiffFileHeader` + `DiffView` preview that follows what is picked.
 
-use gpui::{
-    AnyElement, Context, Hsla, IntoElement as _, ParentElement as _, Styled as _, StyledText,
-    TextRun, div, prelude::FluentBuilder as _, px, rems,
-};
+use gpui::{AnyElement, Context, IntoElement as _, ParentElement as _, Styled as _, div, px, rems};
 use u0ui::{
-    t3::review::{DiffFileHeader, DiffHunk, DiffLine, DiffView, FileStatus, LineKind, Segment},
+    t3::review::{DiffFileHeader, DiffHunk, DiffLine, DiffView, FileStatus, Segment},
     tokens::ColorRole,
     u0::primitives::Stepper,
 };
@@ -92,295 +89,6 @@ enum DiffLayout {
     Auto,
 }
 
-fn line_palette(colors: DiffColors, kind: LineKind) -> (Option<Hsla>, Option<Hsla>, Hsla) {
-    match (colors, kind) {
-        (_, LineKind::Context) => (None, None, Hsla::transparent_black()),
-        (DiffColors::GreenRed, LineKind::Added) => (
-            Some(theme::role(ColorRole::DiffAddedBackground)),
-            Some(theme::role(ColorRole::SupportSuccess)),
-            theme::role(ColorRole::DiffAddedWordBackground),
-        ),
-        (DiffColors::GreenRed, LineKind::Removed) => (
-            Some(theme::role(ColorRole::DiffRemovedBackground)),
-            Some(theme::role(ColorRole::TextError)),
-            theme::role(ColorRole::DiffRemovedWordBackground),
-        ),
-        (DiffColors::BlueOrange, LineKind::Added) => {
-            let c = theme::role(ColorRole::SupportInfo);
-            (Some(c.opacity(0.14)), Some(c), c.opacity(0.28))
-        }
-        (DiffColors::BlueOrange, LineKind::Removed) => {
-            let c = theme::role(ColorRole::StatusOrange);
-            (Some(c.opacity(0.14)), Some(c), c.opacity(0.28))
-        }
-        (DiffColors::Theme, LineKind::Added) => {
-            let fg = theme::role(ColorRole::SyntaxKeyword);
-            (
-                Some(theme::role(ColorRole::TagBackgroundCyan).opacity(0.45)),
-                Some(fg),
-                theme::role(ColorRole::TagBackgroundCyan),
-            )
-        }
-        (DiffColors::Theme, LineKind::Removed) => {
-            let fg = theme::role(ColorRole::SyntaxRegexp);
-            (
-                Some(theme::role(ColorRole::TagBackgroundPurple).opacity(0.45)),
-                Some(fg),
-                theme::role(ColorRole::TagBackgroundPurple),
-            )
-        }
-    }
-}
-
-fn styled_code(line: &DiffLine, word_bg: Hsla, faces: &Faces) -> StyledText {
-    let font = gpui::Font {
-        family: faces.mono.clone(),
-        features: gpui::FontFeatures::default(),
-        fallbacks: None,
-        weight: gpui::FontWeight::NORMAL,
-        style: gpui::FontStyle::Normal,
-    };
-    let base = theme::text();
-    let mut text = String::new();
-    let mut runs = Vec::new();
-    for seg in &line.code {
-        let (s, is_word) = match seg {
-            Segment::Text(s) => (s, false),
-            Segment::Word(s) => (s, true),
-        };
-        if s.is_empty() {
-            continue;
-        }
-        text.push_str(s);
-        let strike =
-            (is_word && line.kind == LineKind::Removed).then(|| gpui::StrikethroughStyle {
-                thickness: px(1.),
-                color: Some(base.opacity(0.4)),
-            });
-        runs.push(TextRun {
-            len: s.len(),
-            font: font.clone(),
-            color: base,
-            background_color: is_word.then_some(word_bg),
-            underline: None,
-            strikethrough: strike,
-        });
-    }
-    if text.is_empty() {
-        text.push(' ');
-        runs.push(TextRun {
-            len: 1,
-            font,
-            color: base,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        });
-    }
-    StyledText::new(text).with_runs(runs)
-}
-
-fn render_custom_preview(
-    hunks: &[DiffHunk],
-    colors: DiffColors,
-    split: bool,
-    wrap: bool,
-    faces: &Faces,
-) -> AnyElement {
-    let mut rows: Vec<AnyElement> = Vec::new();
-    for hunk in hunks {
-        rows.push(
-            div()
-                .px(px(16.))
-                .py(px(4.))
-                .bg(theme::role(ColorRole::LayerAccent01))
-                .text_color(theme::text2())
-                .whitespace_nowrap()
-                .overflow_hidden()
-                .child(hunk.header.clone())
-                .into_any_element(),
-        );
-        if split {
-            let mut i = 0;
-            while i < hunk.lines.len() {
-                let line = &hunk.lines[i];
-                match line.kind {
-                    LineKind::Context => {
-                        rows.push(
-                            div()
-                                .flex()
-                                .w_full()
-                                .child(split_cell(Some(line), true, colors, wrap, faces))
-                                .child(
-                                    div()
-                                        .w(px(1.))
-                                        .bg(theme::role(ColorRole::BorderSubtle01))
-                                        .flex_none(),
-                                )
-                                .child(split_cell(Some(line), false, colors, wrap, faces))
-                                .into_any_element(),
-                        );
-                        i += 1;
-                    }
-                    LineKind::Removed => {
-                        let start_del = i;
-                        while i < hunk.lines.len() && hunk.lines[i].kind == LineKind::Removed {
-                            i += 1;
-                        }
-                        let dels = &hunk.lines[start_del..i];
-                        let start_add = i;
-                        while i < hunk.lines.len() && hunk.lines[i].kind == LineKind::Added {
-                            i += 1;
-                        }
-                        let adds = &hunk.lines[start_add..i];
-                        for k in 0..dels.len().max(adds.len()) {
-                            rows.push(
-                                div()
-                                    .flex()
-                                    .w_full()
-                                    .child(split_cell(dels.get(k), true, colors, wrap, faces))
-                                    .child(
-                                        div()
-                                            .w(px(1.))
-                                            .bg(theme::role(ColorRole::BorderSubtle01))
-                                            .flex_none(),
-                                    )
-                                    .child(split_cell(adds.get(k), false, colors, wrap, faces))
-                                    .into_any_element(),
-                            );
-                        }
-                    }
-                    LineKind::Added => {
-                        rows.push(
-                            div()
-                                .flex()
-                                .w_full()
-                                .child(split_cell(None, true, colors, wrap, faces))
-                                .child(
-                                    div()
-                                        .w(px(1.))
-                                        .bg(theme::role(ColorRole::BorderSubtle01))
-                                        .flex_none(),
-                                )
-                                .child(split_cell(Some(line), false, colors, wrap, faces))
-                                .into_any_element(),
-                        );
-                        i += 1;
-                    }
-                }
-            }
-        } else {
-            for line in &hunk.lines {
-                let (bg, ink, word_bg) = line_palette(colors, line.kind);
-                let num_ink = ink.unwrap_or(theme::faint());
-                let mark_ink = ink.unwrap_or(theme::text2());
-                let marker = match line.kind {
-                    LineKind::Context => " ",
-                    LineKind::Added => "+",
-                    LineKind::Removed => "-",
-                };
-                let num = |n: Option<u32>| {
-                    div()
-                        .flex_none()
-                        .w(px(48.))
-                        .pr(px(8.))
-                        .text_right()
-                        .text_color(num_ink)
-                        .child(n.map(|n| n.to_string()).unwrap_or_default())
-                };
-                rows.push(
-                    div()
-                        .flex()
-                        .w_full()
-                        .when_some(bg, gpui::Styled::bg)
-                        .child(num(line.old))
-                        .child(num(line.new))
-                        .child(
-                            div()
-                                .flex_none()
-                                .w(px(20.))
-                                .text_center()
-                                .text_color(mark_ink)
-                                .child(marker),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .pr(px(12.))
-                                .when(!wrap, |d| d.overflow_hidden().whitespace_nowrap())
-                                .child(styled_code(line, word_bg, faces)),
-                        )
-                        .into_any_element(),
-                );
-            }
-        }
-    }
-    div()
-        .font_family(faces.mono.clone())
-        .text_size(px(12.))
-        .line_height(px(20.))
-        .flex()
-        .flex_col()
-        .bg(theme::role(ColorRole::Background))
-        .text_color(theme::text())
-        .children(rows)
-        .into_any_element()
-}
-
-fn split_cell(
-    line: Option<&DiffLine>,
-    left: bool,
-    colors: DiffColors,
-    wrap: bool,
-    faces: &Faces,
-) -> gpui::Div {
-    let Some(line) = line else {
-        return div()
-            .flex_1()
-            .min_w(px(0.))
-            .min_h(px(20.))
-            .bg(theme::role(ColorRole::Layer01).opacity(0.45));
-    };
-    let (bg, ink, word_bg) = line_palette(colors, line.kind);
-    let num = if left { line.old } else { line.new };
-    let marker = match line.kind {
-        LineKind::Context => " ",
-        LineKind::Added => "+",
-        LineKind::Removed => "-",
-    };
-    div()
-        .flex()
-        .flex_1()
-        .min_w(px(0.))
-        .when_some(bg, gpui::Styled::bg)
-        .child(
-            div()
-                .flex_none()
-                .w(px(36.))
-                .pr(px(6.))
-                .text_right()
-                .text_color(ink.unwrap_or(theme::faint()))
-                .child(num.map(|n| n.to_string()).unwrap_or_default()),
-        )
-        .child(
-            div()
-                .flex_none()
-                .w(px(16.))
-                .text_center()
-                .text_color(ink.unwrap_or(theme::text2()))
-                .child(marker),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.))
-                .pr(px(8.))
-                .when(!wrap, |d| d.overflow_hidden().whitespace_nowrap())
-                .child(styled_code(line, word_bg, faces)),
-        )
-}
-
 impl Desk {
     /// Carbon `Diffs & pull requests` page.
     pub(super) fn diffs_tab(
@@ -389,6 +97,7 @@ impl Desk {
         faces: &Faces,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let _ = faces;
         let defaults = Settings::default();
         let any_managed = [
             "blue_orange",
@@ -448,13 +157,18 @@ impl Desk {
                     .hunks(hunks)
                     .into_any_element()
             } else {
-                render_custom_preview(
+                crate::aside::diff::render_diff_hunks(
+                    "diffs-preview",
+                    0,
                     &hunks,
-                    active_colors,
+                    &self.settings,
                     use_split,
-                    self.settings.diff_wrap,
-                    faces,
+                    false,
+                    false,
+                    |_, _, _| {},
+                    |_, _, _| Vec::new(),
                 )
+                .into_any_element()
             }
         });
         let shown = div()

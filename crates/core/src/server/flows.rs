@@ -432,9 +432,10 @@ impl Shared {
             .clone()
             .or_else(|| flow.agent.clone())
             .ok_or("Name an agent for it")?;
+        let shared_wt = project.is_none().then(|| run.worktree.clone()).flatten();
         let project = project
             .clone()
-            .or_else(|| run.worktree.as_ref().map(|w| w.path.clone()))
+            .or_else(|| run.worktree.as_ref().map(|w| w.repo.clone()))
             .or_else(|| flow.project.clone())
             .ok_or("Name a project for it")?;
         let session = match after {
@@ -451,7 +452,7 @@ impl Shared {
             model: model.clone(),
             mode: mode.clone(),
             same: session.is_some(),
-            worktree: *worktree && run.worktree.is_none(),
+            worktree: *worktree && shared_wt.is_none(),
             session,
             ..Task::turn(
                 agent.clone(),
@@ -462,7 +463,7 @@ impl Shared {
         };
         let (on, id) = (agent.clone(), run.id);
         let started = std::time::Instant::now();
-        let at = self.turn_with(&task, |session| {
+        let at = self.turn_in(&task, shared_wt, |session| {
             self.change_runs(|all| {
                 if let Some(r) = all.runs.iter_mut().find(|r| r.id == id) {
                     r.turn = Some((on.clone(), session.clone()));

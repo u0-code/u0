@@ -1485,8 +1485,64 @@ pub fn branch_off(dir: &Path, name: &str) -> Result<(), String> {
     yours(dir, "git", &["switch", "-c", name]).map(|_| ())
 }
 
+/// Resolve the repository's common `.git` directory for `dir` (walking
+/// ancestors for subfolders and following `.git` files and `commondir`
+/// for linked worktrees).
+pub fn common_git_dir(dir: &Path) -> Option<PathBuf> {
+    for ancestor in dir.ancestors() {
+        let dot_git = ancestor.join(".git");
+        let git_dir = if dot_git.is_dir() {
+            Some(dot_git)
+        } else if dot_git.is_file() {
+            let text = std::fs::read_to_string(&dot_git).ok()?;
+            let raw = text.trim().strip_prefix("gitdir:")?.trim();
+            let p = Path::new(raw);
+            Some(if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                ancestor.join(p)
+            })
+        } else {
+            None
+        };
+        let Some(git_dir) = git_dir else { continue };
+        let commondir = git_dir.join("commondir");
+        if commondir.is_file()
+            && let Ok(rel) = std::fs::read_to_string(&commondir)
+        {
+            let rel = rel.trim();
+            if !rel.is_empty() {
+                let p = Path::new(rel);
+                let resolved = if p.is_absolute() {
+                    p.to_path_buf()
+                } else {
+                    git_dir.join(p)
+                };
+                return Some(std::fs::canonicalize(&resolved).unwrap_or(resolved));
+            }
+        }
+        return Some(std::fs::canonicalize(&git_dir).unwrap_or(git_dir));
+    }
+    None
+}
+
 /// Rename the branch `dir` is on to `name`, unless it has been pushed.
 pub fn rename_branch(dir: &Path, name: &str) -> Result<(), String> {
+    if root(dir).is_none() {
+        let held = repos(dir);
+        if held.is_empty() {
+            return Err("the folder is not in a git repository".into());
+        }
+        for r in &held {
+            if git(r, &["rev-parse", "--abbrev-ref", "@{u}"], None).is_ok() {
+                return Err("it is pushed already".into());
+            }
+        }
+        for r in &held {
+            git(r, &["branch", "-m", name], None)?;
+        }
+        return Ok(());
+    }
     if git(dir, &["rev-parse", "--abbrev-ref", "@{u}"], None).is_ok() {
         return Err("it is pushed already".into());
     }

@@ -182,10 +182,10 @@ impl Desk {
                 crate::workflows::Step::Ask { .. } => None,
             }
         });
-        let folder = run
-            .worktree
+        let shared_wt = run.worktree.clone();
+        let folder = shared_wt
             .as_ref()
-            .map(|w| w.path.clone())
+            .map(|w| w.repo.clone())
             .or(step_folder)
             .or_else(|| flow.and_then(|f| f.project.clone()))
             .or_else(|| {
@@ -212,6 +212,17 @@ impl Desk {
         );
         let fill = std::rc::Rc::new(
             move |d: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                if let Some(w) = &shared_wt
+                    && let Some(key) = d.current
+                {
+                    if let Some(s) = d.sessions.at_mut(key) {
+                        s.wants_worktree = false;
+                        s.meta.folder.clone_from(&w.path);
+                        s.branch = Some(w.branch.clone());
+                        s.meta.worktree = Some(w.clone());
+                    }
+                    d.look(key);
+                }
                 d.put_line(&prompt, window, cx);
             },
         );

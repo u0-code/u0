@@ -719,11 +719,25 @@ impl Shared {
         task: &Task,
         opened: impl FnOnce(&SessionId),
     ) -> Result<SessionId, (Option<SessionId>, String)> {
+        self.turn_in(task, None, opened).await
+    }
+
+    pub(super) async fn turn_in(
+        &self,
+        task: &Task,
+        given_wt: Option<crate::git::Worktree>,
+        opened: impl FnOnce(&SessionId),
+    ) -> Result<SessionId, (Option<SessionId>, String)> {
         let agent = self.agent(&task.agent).await.map_err(|e| (None, e))?;
         let kept = task.session.clone().filter(|_| task.same);
         let (meta, fresh) = match kept {
             Some(id) => (self.reopen(&agent, task, id).await?, false),
-            None => (self.open(&agent, task).await.map_err(|e| (None, e))?, true),
+            None => (
+                self.open(&agent, task, given_wt)
+                    .await
+                    .map_err(|e| (None, e))?,
+                true,
+            ),
         };
         let id = meta.id.clone().expect("a thread opened has an id");
         opened(&id);
@@ -843,7 +857,7 @@ impl Shared {
             title.to_owned(),
             String::new(),
         );
-        let meta = self.open(&running, &task).await?;
+        let meta = self.open(&running, &task, None).await?;
         (self.send)(Event::TaskTurn {
             meta: Box::new(meta.clone()),
             record: None,
@@ -865,9 +879,17 @@ impl Shared {
     /// A new session for a run of `task`: in its project, or a worktree
     /// of it made for this run; its model and mode chosen; kept in the
     /// index, above the rest.
-    async fn open(&self, agent: &Agent, task: &Task) -> Result<Meta, String> {
+    async fn open(
+        &self,
+        agent: &Agent,
+        task: &Task,
+        given_wt: Option<crate::git::Worktree>,
+    ) -> Result<Meta, String> {
         let mut session = Session::new(0, &task.agent, task.project.clone());
-        if task.worktree {
+        if let Some(wt) = given_wt {
+            session.meta.folder.clone_from(&wt.path);
+            session.meta.worktree = Some(wt);
+        } else if task.worktree {
             let (project, about, home) =
                 (task.project.clone(), task.title.clone(), self.home.clone());
             let made = tokio::task::spawn_blocking(move || {

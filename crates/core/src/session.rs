@@ -843,8 +843,14 @@ impl Session {
     /// kept where it is still there.
     pub fn holds(&mut self, repo: bool, repos: Vec<std::path::PathBuf>) {
         self.repo = repo;
-        if !self.git.repo.as_ref().is_some_and(|r| repos.contains(r)) {
-            self.git.repo = repos.first().cloned();
+        if repo {
+            self.git.repo = None;
+            self.meta.git_repo = None;
+        } else {
+            if !self.git.repo.as_ref().is_some_and(|r| repos.contains(r)) {
+                self.git.repo = repos.first().cloned();
+            }
+            self.meta.git_repo.clone_from(&self.git.repo);
         }
         self.git.repos = repos;
     }
@@ -917,6 +923,7 @@ impl Session {
     pub fn stored(key: u64, host: crate::servers::Host, meta: store::Meta) -> Self {
         let mut s = Self::new(key, &meta.agent, meta.folder.clone());
         s.host = host;
+        s.git.repo.clone_from(&meta.git_repo);
         s.meta = meta;
         s.state = State::Closed;
         s
@@ -1036,11 +1043,13 @@ impl Session {
         if self.host != crate::servers::Host::HERE || self.meta.folder.as_os_str().is_empty() {
             return None;
         }
-        let common_git = self
+        let target = self
             .meta
             .worktree
             .as_ref()
-            .map_or_else(|| self.meta.folder.join(".git"), |w| w.repo.join(".git"));
+            .filter(|w| w.repos.is_empty())
+            .map_or(&self.meta.folder, |w| &w.repo);
+        let common_git = git::common_git_dir(target)?;
         self.checkpoint_refs_dir_in(&common_git)
     }
 
@@ -1061,8 +1070,8 @@ impl Session {
                         .unwrap_or(&sub.path)
                         .display()
                         .to_string();
-                    self.checkpoint_refs_dir_in(&sub.repo.join(".git"))
-                        .map(|d| (place, d))
+                    let common = git::common_git_dir(&sub.repo)?;
+                    self.checkpoint_refs_dir_in(&common).map(|d| (place, d))
                 })
                 .collect();
         }
@@ -1074,8 +1083,8 @@ impl Session {
                     .unwrap_or(&r)
                     .display()
                     .to_string();
-                self.checkpoint_refs_dir_in(&r.join(".git"))
-                    .map(|d| (place, d))
+                let common = git::common_git_dir(&r)?;
+                self.checkpoint_refs_dir_in(&common).map(|d| (place, d))
             })
             .collect()
     }
@@ -1287,6 +1296,7 @@ impl Session {
                 project: folder.clone(),
                 folder,
                 worktree: None,
+                git_repo: None,
                 title,
                 renamed: false,
                 begun: now,

@@ -611,7 +611,7 @@ impl Desk {
             )
     }
 
-    fn suggestion<'a>(&'a self, key: u64, cx: &gpui::App) -> Option<&'a str> {
+    pub(crate) fn suggestion<'a>(&'a self, key: u64, cx: &gpui::App) -> Option<&'a str> {
         let (k, next) = self.composer.suggested.as_ref()?;
         (*k == key && self.composer.input.read(cx).value().is_empty()).then_some(next.as_str())
     }

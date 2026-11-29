@@ -58,6 +58,9 @@ pub struct Meta {
     /// The worktree it works in, when it has one.
     #[serde(default)]
     pub worktree: Option<git::Worktree>,
+    /// The sub-repository chosen in a multi-repository workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_repo: Option<PathBuf>,
     pub title: String,
     /// The title is one you gave it: the agent's does not replace it.
     #[serde(default)]

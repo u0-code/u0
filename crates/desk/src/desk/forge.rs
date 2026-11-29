@@ -338,22 +338,33 @@ impl Desk {
     /// The repository `Place` on `Forge` (`repositories`) that `s` works in,
     /// or `None` when `s` has no git repository (`s.git_dir().is_none()`).
     pub(crate) fn session_forge_place(&self, s: &Session) -> Option<super::Place> {
-        let git_dir = s.git_dir()?;
         let project = super::Place::project_of(s);
         let repos = repositories(std::slice::from_ref(&project), &self.held);
-        let direct = super::Place::new(s.host, git_dir.clone());
-        if repos.contains(&direct) {
-            return Some(direct);
-        }
-        if let Ok(rel) = git_dir.strip_prefix(&s.meta.folder)
-            && !rel.as_os_str().is_empty()
+        if let Some(w) = &s.meta.worktree
+            && w.repos.is_empty()
         {
-            let candidate = super::Place::new(s.host, s.meta.project.join(rel));
-            if repos.contains(&candidate) {
-                return Some(candidate);
+            let wp = super::Place::new(s.host, w.repo.clone());
+            if repos.contains(&wp) {
+                return Some(wp);
             }
         }
-        repos.into_iter().next()
+        if let Some(git_dir) = s.git_dir().or_else(|| s.meta.git_repo.clone()) {
+            let direct = super::Place::new(s.host, git_dir.clone());
+            if repos.contains(&direct) {
+                return Some(direct);
+            }
+            if let Ok(rel) = git_dir.strip_prefix(&s.meta.folder)
+                && !rel.as_os_str().is_empty()
+            {
+                let candidate = super::Place::new(s.host, s.meta.project.join(rel));
+                if repos.contains(&candidate) {
+                    return Some(candidate);
+                }
+            }
+        }
+        (repos.len() == 1)
+            .then(|| repos.into_iter().next())
+            .flatten()
     }
 
     /// Loaded items on `self.forge` that belong to `place`.

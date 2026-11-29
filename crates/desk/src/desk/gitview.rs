@@ -163,9 +163,12 @@ impl Desk {
         entry.repo = repo;
         entry.repos.clone_from(&repos);
         entry.scripts.clone_from(&scripts);
-        for s in self.sessions.all.iter_mut().filter(|s| {
-            s.host == host && (s.meta.folder == folder || (key == 0 && s.meta.project == folder))
-        }) {
+        for s in self
+            .sessions
+            .all
+            .iter_mut()
+            .filter(|s| s.host == host && (s.meta.folder == folder || s.meta.project == folder))
+        {
             s.scripts.clone_from(&scripts);
         }
         let under = self.worktree_folders(host);

@@ -435,15 +435,20 @@ impl Desk {
                 if s.ran_on == s.branch {
                     s.ran_on = Some(name.clone());
                 }
+                let active_dir = s.git_dir();
                 s.branch = Some(name.clone());
-                if let Some(dir) = s.git_dir()
-                    && let Some(found) = s.git.summaries.iter_mut().find(|r| r.path == dir)
-                {
-                    found.branch = Some(name.clone());
+                for r in &mut s.git.summaries {
+                    if active_dir.as_ref() == Some(&r.path) || !s.repo {
+                        r.branch = Some(name.clone());
+                    }
                 }
                 if let Some(wt) = &mut s.meta.worktree {
                     wt.branch.clone_from(name);
+                    for sub in &mut wt.repos {
+                        sub.branch.clone_from(name);
+                    }
                 }
+                s.sync_branch();
                 self.save_index();
                 return;
             }

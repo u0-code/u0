@@ -136,6 +136,8 @@ pub enum To {
 /// this Mac reaches it at, its port brought here) is read where u0 shows
 /// pages (macOS).
 pub struct DevServer {
+    pub id: u64,
+    pub script: Option<String>,
     pub title: String,
     pub host: Host,
     /// As its terminal printed it, on its own machine: what is opened.
@@ -202,6 +204,8 @@ impl Desk {
                 .and_then(|(m, p)| m.forwards.iter().find(|f| f.there == p))
                 .map(|f| (f.there, f.port));
             out.push(DevServer {
+                id: t.id,
+                script: t.script.clone(),
                 title: t.script.clone().unwrap_or_else(|| t.title.clone()),
                 host: t.host,
                 #[cfg(target_os = "macos")]
@@ -874,8 +878,14 @@ impl Desk {
     pub fn save_script(&mut self, keep: bool, cx: &mut Context<Self>) {
         let (Some(w), Some((host, key, dir))) = (
             self.drawer.writing,
-            self.session()
-                .map(|s| (s.host, s.key, s.meta.folder.clone())),
+            self.session().map(|s| {
+                let target = if s.meta.project.as_os_str().is_empty() {
+                    s.meta.folder.clone()
+                } else {
+                    s.meta.project.clone()
+                };
+                (s.host, s.key, target)
+            }),
         ) else {
             return;
         };

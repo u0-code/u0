@@ -240,7 +240,9 @@ impl Desk {
                         if matches!(this.review.scope, Scope::Commit(_)) {
                             this.review.scope = Scope::All;
                         }
+                        let mut save = false;
                         if let Some(s) = this.sessions.at_mut(key) {
+                            s.meta.git_repo = Some(chosen.clone());
                             s.git = crate::git::View {
                                 repos: std::mem::take(&mut s.git.repos),
                                 summaries: std::mem::take(&mut s.git.summaries),
@@ -248,6 +250,10 @@ impl Desk {
                                 ..crate::git::View::default()
                             };
                             s.sync_branch();
+                            save = s.kept().is_some();
+                        }
+                        if save {
+                            this.save_index();
                         }
                         this.refresh_diffs(key);
                         this.refresh_git(key);

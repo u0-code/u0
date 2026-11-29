@@ -411,6 +411,7 @@ impl Desk {
             .border_b_1()
             .border_color(theme::role(ColorRole::BorderSubtle01))
             .bg(theme::role(ColorRole::Background))
+            .when(!s.git.repos.is_empty(), |d| d.child(self.repo_chip(s, cx)))
             .when(s.git_dir().is_some(), |d| {
                 d.child(
                     div()
@@ -419,6 +420,10 @@ impl Desk {
                         .child(self.scope_select(s, cx)),
                 )
             })
+            .when(
+                self.review.scope == Scope::Branch && !s.git.branches.is_empty(),
+                |d| d.child(self.compare_chip(s, cx)),
+            )
             .child(
                 ui::text(faces, count_text)
                     .flex_none()

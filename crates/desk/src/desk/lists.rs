@@ -233,6 +233,7 @@ impl Desk {
             .filter(|s| {
                 s.key != moved
                     && s.meta.flags.pinned.is_some() == pinned
+                    && (!pinned || s.meta.flags.settled.is_none())
                     && (pinned || s.meta.project == project)
                     && s.parent.is_none()
             })

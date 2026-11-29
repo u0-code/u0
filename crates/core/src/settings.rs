@@ -1721,6 +1721,34 @@ impl Settings {
         "resume_at_reset",
     ];
 
+    /// The project preferences governing `project` (matching `project`
+    /// directly, its longest registered ancestor folder, or the main
+    /// repository of a linked worktree).
+    #[must_use]
+    pub fn prefs_of(&self, project: &Path) -> Option<&Prefs> {
+        let lookup = |p: &Path| -> Option<&Prefs> {
+            if let Some(pref) = self.prefs.get(p) {
+                return Some(pref);
+            }
+            self.prefs
+                .iter()
+                .filter(|(k, _)| !k.as_os_str().is_empty() && p.starts_with(k))
+                .max_by_key(|(k, _)| k.as_os_str().len())
+                .map(|(_, v)| v)
+        };
+        if let Some(pref) = lookup(project) {
+            return Some(pref);
+        }
+        let main = crate::git::common_git_dir(project)
+            .or_else(|| {
+                crate::git::repos(project)
+                    .first()
+                    .and_then(|r| crate::git::common_git_dir(r))
+            })
+            .and_then(|g| g.parent().map(Path::to_path_buf))?;
+        lookup(&main)
+    }
+
     /// These settings as they hold in `project`: its own where it has them,
     /// everywhere's for the rest.
     #[must_use]
@@ -1729,7 +1757,7 @@ impl Settings {
     }
 
     fn overlaid(&self, project: &Path) -> Result<Self, String> {
-        let Some(pref) = self.prefs.get(project) else {
+        let Some(pref) = self.prefs_of(project) else {
             return Ok(self.clone());
         };
         if pref.over.is_empty() && pref.worktree.is_none() {

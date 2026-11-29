@@ -167,7 +167,9 @@ impl Desk {
                         );
                     } else {
                         left = left.child(self.chat_header(s, narrow, window, cx));
-                        let live_wt = !self.worktree_removed(s) && !s.meta.flags.archived;
+                        let live_wt = !self.worktree_removed(s)
+                            && !s.meta.flags.archived
+                            && !self.is_read_only_host(s.host);
                         let can_commit = !self.session_shut(s);
                         if !narrow {
                             right = right
@@ -410,10 +412,13 @@ impl Desk {
         let desk = cx.entity();
         let running_dev = dev_servers.first();
         let running_term = running_terms.first().copied();
-        let running_name = running_dev
-            .map(|d| d.title.clone())
-            .or_else(|| running_term.and_then(|t| t.script.clone()));
-        let running_id = running_term.map(|t| t.id);
+        let (running_id, running_name, running_script) = if let Some(d) = running_dev {
+            (Some(d.id), Some(d.title.clone()), d.script.clone())
+        } else if let Some(t) = running_term {
+            (Some(t.id), t.script.clone(), t.script.clone())
+        } else {
+            (None, None, None)
+        };
 
         let main_label: SharedString = if let Some(srv) = running_dev {
             match srv.port() {
@@ -431,7 +436,7 @@ impl Desk {
 
         let main_action_desk = desk.clone();
         let main_target_url = running_dev.map(|d| (d.host, d.url.clone()));
-        let main_script_name = running_name
+        let main_script_name = running_script
             .clone()
             .or_else(|| s.scripts.first().map(|x| x.name.clone()));
 
@@ -468,41 +473,46 @@ impl Desk {
 
         let mut has_items = false;
         if let Some(name) = &running_name {
-            let d_restart = desk.clone();
-            let restart_name = name.clone();
-            combo = combo.item(
-                MenuItem::item(crate::tr_with("Restart %{name}", &[("name", name)]))
-                    .icon(Icon::carbon(CarbonIcon::Restart))
-                    .on_select(move |window, cx| {
-                        let name = restart_name.clone();
-                        d_restart.update(cx, |this, cx| {
-                            if let Some(id) = running_id {
-                                this.drawer.closing = Some(id);
-                                this.close_terminal(id, cx);
-                            }
-                            this.run_script(&name, window, cx);
-                        });
-                    }),
-            );
-            let d_stop = desk.clone();
-            combo = combo.item(
-                MenuItem::item(crate::tr_with("Stop %{name}", &[("name", name)]))
-                    .icon(Icon::carbon(CarbonIcon::StopFilled))
-                    .on_select(move |_, cx| {
-                        d_stop.update(cx, |this, cx| {
-                            if let Some(id) = running_id {
-                                this.drawer.closing = Some(id);
-                                this.close_terminal(id, cx);
-                            }
-                        });
-                    }),
-            );
-            has_items = true;
+            if let Some(sc_name) = running_script
+                .as_ref()
+                .filter(|sc| s.scripts.iter().any(|x| &x.name == *sc))
+            {
+                let d_restart = desk.clone();
+                let restart_name = sc_name.clone();
+                combo = combo.item(
+                    MenuItem::item(crate::tr_with("Restart %{name}", &[("name", sc_name)]))
+                        .icon(Icon::carbon(CarbonIcon::Restart))
+                        .on_select(move |window, cx| {
+                            let name = restart_name.clone();
+                            d_restart.update(cx, |this, cx| {
+                                if let Some(id) = running_id {
+                                    this.drawer.closing = Some(id);
+                                    this.close_terminal(id, cx);
+                                }
+                                this.run_script(&name, window, cx);
+                            });
+                        }),
+                );
+            }
+            if let Some(stop_id) = running_id {
+                let d_stop = desk.clone();
+                combo = combo.item(
+                    MenuItem::item(crate::tr_with("Stop %{name}", &[("name", name)]))
+                        .icon(Icon::carbon(CarbonIcon::StopFilled))
+                        .on_select(move |_, cx| {
+                            d_stop.update(cx, |this, cx| {
+                                this.drawer.closing = Some(stop_id);
+                                this.close_terminal(stop_id, cx);
+                            });
+                        }),
+                );
+                has_items = true;
+            }
         }
         let other_scripts: Vec<_> = s
             .scripts
             .iter()
-            .filter(|x| running_name.as_deref() != Some(x.name.as_str()))
+            .filter(|x| running_script.as_deref() != Some(x.name.as_str()))
             .collect();
         if has_items && !other_scripts.is_empty() {
             combo = combo.item(MenuItem::divider());
@@ -519,7 +529,9 @@ impl Desk {
             );
             has_items = true;
         }
-        if s.repo {
+        if !s.meta.folder.as_os_str().is_empty()
+            && !self.is_scratch(&crate::desk::Place::project_of(s))
+        {
             if has_items {
                 combo = combo.item(MenuItem::divider());
             }

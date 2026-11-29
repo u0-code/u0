@@ -25,7 +25,7 @@ const LICENSES: [(&str, &str, &str); 17] = [
         "Apache-2.0",
     ),
     ("gpui-kit (gpui-component)", "0.11.0", "Apache-2.0"),
-    ("u0ui (Carbon on gpui-kit)", "0.3.12", "Apache-2.0"),
+    ("u0ui (Carbon on gpui-kit)", "0.3.13", "Apache-2.0"),
     ("agent-client-protocol", "5.6.0", "Apache-2.0"),
     ("rmcp", "3.11.0", "Apache-2.0"),
     ("vt100 (the terminal's screen)", "0.18.1", "MIT"),
@@ -442,5 +442,44 @@ impl Desk {
                     }))
             }))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LICENSES;
+
+    #[test]
+    fn licenses_table_matches_cargo_lock_versions() {
+        let lock = include_str!("../../../../Cargo.lock");
+        let crate_of = |label: &str| -> Option<&'static str> {
+            match label {
+                "gpui-fast (GPUI Fast, a fork of Zed's gpui)" => Some("gpui-fast"),
+                "gpui-kit (gpui-component)" => Some("gpui-kit"),
+                "u0ui (Carbon on gpui-kit)" => Some("u0ui"),
+                "agent-client-protocol" => Some("agent-client-protocol"),
+                "rmcp" => Some("rmcp"),
+                "vt100 (the terminal's screen)" => Some("vt100"),
+                "hayro (PDF)" => Some("hayro"),
+                "gpui-webview (Preview, in gpui-kit)" => Some("gpui-webview"),
+                "lb-wry (wry, the system web view)" => Some("lb-wry"),
+                "nucleo-matcher" => Some("nucleo-matcher"),
+                "ureq" => Some("ureq"),
+                "tokio" => Some("tokio"),
+                "serde" => Some("serde"),
+                "Material Symbols Sharp" => Some("gpui-material-symbols"),
+                _ => None,
+            }
+        };
+        for &(label, version, _) in &LICENSES {
+            let Some(pkg) = crate_of(label) else {
+                continue;
+            };
+            let needle = format!("name = \"{pkg}\"\nversion = \"{version}\"");
+            assert!(
+                lock.contains(&needle),
+                "LICENSES entry `{label}` ({version}) does not match Cargo.lock for `{pkg}`"
+            );
+        }
     }
 }

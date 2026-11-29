@@ -69,7 +69,12 @@ pub fn write_script(dir: &Path, at: Option<usize>, script: Option<Script>) -> Re
     if !root.is_dir() {
         return Err("the folder does not exist".into());
     }
-    let path = root.join("u0.json");
+    let raw_path = root.join("u0.json");
+    let path = if raw_path.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
+        std::fs::canonicalize(&raw_path).unwrap_or(raw_path)
+    } else {
+        raw_path
+    };
     let mut config: Config = crate::whole::read_json(&path)?;
     match (at, script) {
         (Some(at), Some(script)) if at < config.scripts.len() => config.scripts[at] = script,
