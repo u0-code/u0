@@ -120,11 +120,7 @@ impl Desk {
         self.page == super::Page::Thread
             && self.guest_machine().is_none()
             && self.session().is_some_and(|s| {
-                let wt_gone = matches!(
-                    &s.state,
-                    crate::session::State::Broken(why) if why.contains("worktree was removed")
-                ) || (s.host == crate::hub::Host::HERE
-                    && s.meta.worktree.as_ref().is_some_and(|w| !w.path.exists()));
+                let wt_gone = self.worktree_removed(s);
                 s.parent.is_none()
                     && !s.meta.flags.archived
                     && !wt_gone

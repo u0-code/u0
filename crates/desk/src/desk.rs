@@ -445,7 +445,7 @@ impl Desk {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let home = settings::home();
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let machines = hub::Machine::open(&home, &tx);
+        let (machines, local_port) = hub::Machine::open(&home, &tx);
         let (mut settings, settings_refused) = Settings::load(&home);
         // Broken settings must open into the workspace so the unreadable
         // alert banner is shown immediately, never onboarding or auto-installs.
@@ -605,7 +605,8 @@ impl Desk {
         })
         .detach();
 
-        let pages = crate::pages::Pages::new(&settings, window, cx);
+        let mut pages = crate::pages::Pages::new(&settings, window, cx);
+        pages.local_port = local_port;
         let dialogs = crate::thread::ThreadDialogs::new(window, cx);
         let bringing = bring::Bringing::new(window, cx);
         let onboarding = crate::thread::Onboarding::new(window, cx);
@@ -1248,6 +1249,9 @@ impl Desk {
     /// narrowed to one, the palette's New session in…; else a session in
     /// the one project.
     pub fn new_anywhere(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.welcome_shown() {
+            return;
+        }
         match self.filter.as_slice() {
             [only] if !self.is_read_only_host(only.host) => self.new_in(only.clone(), window, cx),
             _ if self
@@ -1257,7 +1261,9 @@ impl Desk {
                 .count()
                 > 1 =>
             {
-                self.toggle_palette(window, cx);
+                if !self.palette.open || self.palette.through != palette::Through::Everything {
+                    self.open_palette(palette::Through::Everything, window, cx);
+                }
                 self.new_in_page(window, cx);
             }
             _ => self.new_default(window, cx),
@@ -1837,8 +1843,29 @@ impl Desk {
         beside || over
     }
 
-    pub fn toggle_aside(&mut self, cx: &mut Context<Self>) {
-        self.panes.right = !self.panes.right;
+    /// Whether the full-window `Welcome` setup is currently shown.
+    pub(crate) fn welcome_shown(&self) -> bool {
+        (self.settings.needs_welcome() || self.onboarding.reopened)
+            && self.settings_refused.is_none()
+    }
+
+    /// Materialize an unbegun `NewThread` draft before opening a session-scoped
+    /// panel (terminal drawer or right column).
+    pub(crate) fn ensure_thread_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page == Page::Thread && self.current.is_none() && self.unbegun().is_some() {
+            self.begin_unbegun(window, cx);
+        }
+    }
+
+    pub fn toggle_aside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let was_shown = self.panes.right && self.session().is_some();
+        if !was_shown {
+            self.ensure_thread_session(window, cx);
+        }
+        if self.session().is_none() {
+            return;
+        }
+        self.panes.right = !was_shown;
         self.panes.whole = false;
         cx.notify();
     }
@@ -1853,7 +1880,11 @@ impl Desk {
     }
 
     /// Widen the right column over the thread, or give the thread back.
-    pub fn toggle_whole(&mut self, cx: &mut Context<Self>) {
+    pub fn toggle_whole(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_thread_session(window, cx);
+        if self.session().is_none() {
+            return;
+        }
         self.panes.whole = !self.panes.whole;
         self.panes.right = true;
         cx.notify();
@@ -2273,6 +2304,7 @@ impl Desk {
         self.pages.troubles.clear();
         self.pages.device_tools.clear();
         self.pages.device_list.clear();
+        self.pages.worktrees_missing = None;
         self.pages.confirm_remove_project = None;
         self.pages.proj_adding_action = false;
         self.pages.show_add_custom_agent = false;
@@ -2296,6 +2328,12 @@ impl Desk {
         if self.pages.open {
             self.tab_shown(self.pages.tab, window, cx);
         }
+        if self.welcome_shown() {
+            self.set_settings_host(hub::Host::HERE);
+            if self.pages.shared.is_none() {
+                self.call(hub::Host::HERE, Call::Share(crate::share::Share::Look));
+            }
+        }
         if self.page == Page::Workflows && self.flows.host != Some(self.flows_host()) {
             self.read_flows(window, cx);
         }
@@ -2314,6 +2352,22 @@ impl Desk {
         (self.pages.copy_untracked).update(cx, |i, cx| i.set_value(copy, window, cx));
         (self.pages.branch_template_input).update(cx, |i, cx| i.set_value(tpl, window, cx));
         (self.pages.worktree_dir_input).update(cx, |i, cx| i.set_value(wt_loc, window, cx));
+        self.check_worktrees_dir();
+    }
+
+    /// Check off the render thread whether a custom `worktrees` path on
+    /// `Host::HERE` exists on disk.
+    pub(crate) fn check_worktrees_dir(&mut self) {
+        self.pages.worktrees_missing = None;
+        if self.pages.on == hub::Host::HERE
+            && let Some(path) = self.edited().worktrees.clone()
+        {
+            let tx = self.tx.clone();
+            std::thread::spawn(move || {
+                let exists = path.exists();
+                let _ = tx.send(hub::Msg::FolderChecked(path, exists));
+            });
+        }
     }
 
     /// Open the settings on the server `host`'s own: its agents first.
@@ -2339,6 +2393,12 @@ impl Desk {
         self.pages.confirm_reset_keys = false;
         self.pages.confirm_clear_website_data = false;
         self.pages.confirm_delete_task = false;
+        if self.welcome_shown() {
+            self.set_settings_host(hub::Host::HERE);
+            if self.pages.shared.is_none() {
+                self.call(hub::Host::HERE, Call::Share(crate::share::Share::Look));
+            }
+        }
         if self.page == Page::Workflows && self.flows.host != Some(self.flows_host()) {
             self.read_flows(window, cx);
         }
@@ -2525,9 +2585,7 @@ impl Render for Desk {
         self.show_notices(window, cx);
         let faces = fonts::faces(cx).clone();
         let lights = lights_room(window);
-        if (self.settings.needs_welcome() || self.onboarding.reopened)
-            && self.settings_refused.is_none()
-        {
+        if self.welcome_shown() {
             #[cfg(target_os = "macos")]
             self.sync_web(false, window, cx);
             return fonts::with_fallbacks(div())

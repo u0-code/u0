@@ -116,6 +116,7 @@ impl Desk {
                     ButtonVariant::Tertiary,
                     move |window, cx| {
                         desk_welcome.update(cx, |this, cx| {
+                            this.palette.open = false;
                             this.set_settings_host(crate::hub::Host::HERE);
                             this.onboarding.show_pair = false;
                             this.onboarding.picked_folders.clear();

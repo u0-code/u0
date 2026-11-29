@@ -157,6 +157,14 @@ impl Desk {
     /// is first shown, and read the chosen one's screen while it is shown
     /// and that one runs.
     pub(crate) fn watch_device(&mut self) {
+        if self.welcome_shown()
+            || self.page != crate::desk::Page::Thread
+            || self.session().is_none()
+            || !self.panes.right
+            || (self.panes.whole && self.surface() == Some(crate::desk::Surface::Diff))
+        {
+            return;
+        }
         let on_devices = self.surface() == Some(crate::desk::Surface::Devices);
         let beside_file = self.viewer.beside_device
             && matches!(self.surface(), Some(crate::desk::Surface::File(_)));

@@ -620,7 +620,7 @@ impl Desk {
         {
             return Some(Self::guest_composer_dock(s, &m.name, column));
         }
-        let bar = if Desk::worktree_removed(s) {
+        let bar = if self.worktree_removed(s) {
             ReadOnlyComposerBar::new(s.meta.title.clone())
                 .status(crate::tr("Read only · its worktree was removed"))
         } else if s.meta.flags.archived {
@@ -1544,7 +1544,7 @@ impl Desk {
                     let name = crate::tr_with("Image %{n}", &[("n", &(n + 1))]);
                     images.push((n, AttachmentImage::new(name).source(src)));
                 }
-                Attached::File(path) => {
+                Attached::File { path, size } => {
                     let title = path.file_name().map_or_else(
                         || path.display().to_string(),
                         |f| f.to_string_lossy().into_owned(),
@@ -1557,9 +1557,7 @@ impl Desk {
                     } else {
                         ContextChipKind::File
                     };
-                    let size = std::fs::metadata(path)
-                        .ok()
-                        .map(|m| crate::tidy::shown(m.len()));
+                    let size = size.map(crate::tidy::shown);
                     let desk = cx.entity();
                     let remove_label = crate::tr_with("Remove %{name}", &[("name", &title)]);
                     let mut chip =

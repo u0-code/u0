@@ -1395,7 +1395,7 @@ impl Desk {
     fn diff_foot(&self, faces: &Faces, s: &Session, cx: &mut Context<Self>) -> Option<Div> {
         let guest = self.is_read_only_host(s.host);
         let (ahead, behind, origin) = s.git.upstream;
-        let gh = self.on_path.contains(&"gh");
+        let gh = s.host != crate::hub::Host::HERE || self.on_path.contains(&"gh");
         let idle = !matches!(s.state, State::Working | State::Opening);
         let file_count = files_of(s, &Scope::All).map_or(0, |f| f.len());
         let clean = file_count == 0;

@@ -468,6 +468,9 @@ impl Desk {
     /// files, ⇧⌘F words); its own key again closes it, another's changes
     /// what it looks through.
     pub fn open_palette(&mut self, through: Through, window: &mut Window, cx: &mut Context<Self>) {
+        if self.welcome_shown() {
+            return;
+        }
         if self.palette.open && self.palette.through == through {
             self.close_palette(window, cx);
             return;

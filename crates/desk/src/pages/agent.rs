@@ -924,7 +924,8 @@ impl Desk {
                 )))
                 .level(LayerLevel::Two)
                 .source(source)
-                .value(shown_val);
+                .value(shown_val)
+                .show_labels(crate::tr("Show value"), crate::tr("Hide value"));
                 if !held {
                     field = field
                         .on_change(move |text, _, cx| {

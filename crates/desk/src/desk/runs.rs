@@ -532,13 +532,18 @@ impl Desk {
     /// Open or close the drawer (⌘J); opened with no terminal beside the
     /// session, it opens one.
     pub fn toggle_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self
-            .session()
-            .is_some_and(|s| self.is_read_only_host(s.host))
-        {
+        let was_shown =
+            self.drawer.open && self.session().is_some() && self.guest_machine().is_none();
+        if !was_shown {
+            self.ensure_thread_session(window, cx);
+        }
+        let Some(host) = self.session().map(|s| s.host) else {
+            return;
+        };
+        if self.is_read_only_host(host) {
             return;
         }
-        self.drawer.open = !self.drawer.open;
+        self.drawer.open = !was_shown;
         if self.drawer.open {
             if self.session_terminals().is_empty() {
                 self.open_terminal(None, window, cx);

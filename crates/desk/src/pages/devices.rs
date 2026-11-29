@@ -603,9 +603,11 @@ impl Desk {
         let ssh_row = SRow::new("ssh-forward-row", crate::tr("SSH port forwarding"))
             .description(crate::tr("Or reach this Mac over SSH without a tunnel."))
             .control(
-                div()
-                    .w(px(280.))
-                    .child(CopyField::new("devices-ssh-fwd", ssh_cmd).level(LayerLevel::Two)),
+                div().w(px(280.)).child(
+                    CopyField::new("devices-ssh-fwd", ssh_cmd)
+                        .level(LayerLevel::Two)
+                        .button_labels(crate::tr("Open"), crate::tr("Copy"), crate::tr("Copied")),
+                ),
             )
             .into_search_row();
 
@@ -842,9 +844,7 @@ impl Desk {
     }
 
     fn machines_rows(&self, cx: &mut Context<Self>) -> Vec<(SharedString, AnyElement)> {
-        let port = crate::access::Access::new(&self.home)
-            .kept()
-            .map_or(0, |k| k.port);
+        let port = self.pages.local_port;
         let mut rows: Vec<(SharedString, AnyElement)> = Vec::new();
         if let Some(why) = self.pages.servers_refused.clone() {
             rows.push(whole_row(
@@ -988,9 +988,7 @@ impl Desk {
     }
 
     pub(crate) fn hold_servers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let port = crate::access::Access::new(&self.home)
-            .kept()
-            .map_or(0, |k| k.port);
+        let port = self.pages.local_port;
         let wanted: Vec<crate::servers::Server> = self.pages.servers.held(port).cloned().collect();
         let gone: Vec<Host> = (self.machines.iter())
             .filter(|m| m.host != Host::HERE)

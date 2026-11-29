@@ -127,11 +127,16 @@ impl Desk {
 
     /// What git said of `folder`, where the session `key` works: kept on
     /// it, and in a repository what is not committed there is read.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Event::Looked carries all folder git and u0.json facts in one message"
+    )]
     pub(crate) fn looked(
         &mut self,
         host: crate::hub::Host,
         key: u64,
         folder: &std::path::Path,
+        missing: bool,
         branch: Option<String>,
         repo: bool,
         repos: Vec<PathBuf>,
@@ -140,6 +145,7 @@ impl Desk {
     ) {
         let place = super::Place::new(host, folder.to_path_buf());
         let entry = self.held.entry(place).or_default();
+        entry.missing = missing;
         entry.repo = repo;
         entry.repos.clone_from(&repos);
         entry.scripts.clone_from(&scripts);

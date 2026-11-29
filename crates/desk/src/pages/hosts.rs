@@ -218,6 +218,31 @@ impl Desk {
             .iter()
             .any(|s| s.host == Host::GitHub && (s.token || s.cli.is_some()));
         let (d_lin_replace, d_lin_forget) = (cx.entity(), cx.entity());
+        let linear_texts = AccountRowTexts {
+            state: Rc::new(|t| {
+                crate::tr(match t {
+                    TokenState::Ok => "Token valid",
+                    TokenState::Cli => "Signed in",
+                    TokenState::Expiring => "Expires soon",
+                    TokenState::Expired => "Token expired",
+                    TokenState::Missing => "No token",
+                    TokenState::Scopes => "Missing repo scope",
+                })
+            }),
+            action: Rc::new(|t| {
+                crate::tr(match t {
+                    TokenState::Ok => "Replace token",
+                    TokenState::Cli => "Check sign-in",
+                    TokenState::Expiring | TokenState::Expired => "Renew token",
+                    TokenState::Missing => "Add token",
+                    TokenState::Scopes => "Fix scopes",
+                })
+            }),
+            replace: crate::tr("Replace token"),
+            remove: crate::tr("Remove account"),
+            open_on: Rc::new(|f| crate::tr_with("Open on %{forge}", &[("forge", &f)])),
+            more: Rc::new(|l| crate::tr_with("More actions for %{login}", &[("login", &l)])),
+        };
         let mut linear_row = AccountRow::new("tracker-linear", "Linear")
             .mark(forge_mark(Host::Linear))
             .forge("Linear")
@@ -227,6 +252,7 @@ impl Desk {
             } else {
                 TokenState::Missing
             })
+            .texts(linear_texts)
             .action_label(crate::tr(if linear_connected {
                 "Replace token"
             } else {

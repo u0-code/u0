@@ -1042,7 +1042,7 @@ impl Desk {
         let wt_broken = matches!(
             &s.state,
             crate::session::State::Broken(why)
-                if why.to_lowercase().contains("worktree") && !Self::worktree_removed(s)
+                if why.to_lowercase().contains("worktree") && !self.worktree_removed(s)
         );
         let setup = (!s.setup.is_empty() || wt_broken).then(|| {
             let key = s.key;
@@ -1559,6 +1559,7 @@ impl Desk {
                             path: folder.join("PLAN.md"),
                             text: keep.clone(),
                             read_back: false,
+                            folder: Some(folder.clone()),
                         },
                     );
                 });

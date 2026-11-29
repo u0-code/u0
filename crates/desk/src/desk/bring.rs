@@ -291,7 +291,7 @@ impl Desk {
         if !none {
             return None;
         }
-        if p.host == Host::HERE && !p.folder.exists() {
+        if self.held.get(p).is_some_and(|h| h.missing) {
             return Some((crate::tr("Nothing here — folder moved").into(), None));
         }
         Some((

@@ -560,7 +560,10 @@ pub enum Attached {
         mime: String,
         bytes: Vec<u8>,
     },
-    File(PathBuf),
+    File {
+        path: PathBuf,
+        size: Option<u64>,
+    },
     /// Text, named by where it came from.
     Text(Chip),
 }
@@ -917,8 +920,8 @@ impl Desk {
                 .and_then(|s| self.slot(s.host, &s.meta.agent))
                 .and_then(crate::hub::Slot::caps)
                 .is_some_and(|known| !known.prompt_capabilities.image);
-        let twice = matches!(&attached, Attached::File(p)
-            if self.composer.draft.attached.iter().any(|a| matches!(a, Attached::File(q) if q == p)));
+        let twice = matches!(&attached, Attached::File { path: p, .. }
+            if self.composer.draft.attached.iter().any(|a| matches!(a, Attached::File { path: q, .. } if q == p)));
         if refused {
             let name = self
                 .session()
@@ -1093,7 +1096,14 @@ impl Desk {
                 self.composer.reading += 1;
                 hub::read_picture(p.clone(), self.tx.clone());
             } else {
-                self.add_attached(Attached::File(p.clone()), cx);
+                let size = std::fs::metadata(p).ok().map(|m| m.len());
+                self.add_attached(
+                    Attached::File {
+                        path: p.clone(),
+                        size,
+                    },
+                    cx,
+                );
             }
         }
     }
@@ -1219,8 +1229,8 @@ impl Desk {
                     base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes),
                     mime,
                 ))),
-                Attached::File(path) if !here => embedded(&path),
-                Attached::File(path) => {
+                Attached::File { path, .. } if !here => embedded(&path),
+                Attached::File { path, .. } => {
                     let name = path.file_name()?.to_string_lossy().into_owned();
                     let uri = url::Url::from_file_path(&path).ok()?;
                     Some(ContentBlock::ResourceLink(ResourceLink::new(

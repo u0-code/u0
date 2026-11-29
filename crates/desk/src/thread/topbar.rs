@@ -137,7 +137,9 @@ impl Desk {
                             .size(ButtonSize::Sm)
                             .icon(CarbonIcon::RightPanelOpen)
                             .icon_only(true)
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_aside(cx))),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.toggle_aside(window, cx)),
+                            ),
                         );
                     return self.around_box_inner(
                         bar.bg(theme::role(ColorRole::Layer01)),
@@ -567,13 +569,15 @@ impl Desk {
         let desk = cx.entity();
         PanelLayoutControls::new("layout")
             .sidebar(self.left_shown)
-            .terminal(self.drawer.open)
+            .terminal(
+                self.drawer.open && self.session().is_some() && self.guest_machine().is_none(),
+            )
             .right_panel(self.panes.right && self.session().is_some())
             .on_toggle(move |panel, window, cx| {
                 desk.update(cx, |this, cx| match panel {
                     LayoutPanel::Sidebar => this.toggle_sidebar(window, cx),
                     LayoutPanel::Terminal => this.toggle_drawer(window, cx),
-                    LayoutPanel::Right => this.toggle_aside(cx),
+                    LayoutPanel::Right => this.toggle_aside(window, cx),
                 });
             })
     }

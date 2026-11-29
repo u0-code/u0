@@ -260,7 +260,7 @@ impl Desk {
                 .size(ButtonSize::Sm)
                 .icon(CarbonIcon::RightPanelOpen)
                 .icon_only(true)
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_aside(cx))),
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_aside(window, cx))),
             )
         })
         .child(

@@ -257,7 +257,11 @@ impl Desk {
     }
 
     /// Open the tab closed last again.
-    pub fn reopen_tab(&mut self, cx: &mut Context<Self>) {
+    pub fn reopen_tab(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        self.ensure_thread_session(window, cx);
+        if self.session().is_none() {
+            return;
+        }
         let allowed: Vec<Surface> = {
             let sess = self.session();
             self.column()
@@ -281,7 +285,11 @@ impl Desk {
     }
 
     /// Open or close the Open… menu (⌘T), the column shown for it.
-    pub fn toggle_surfaces(&mut self, cx: &mut Context<Self>) {
+    pub fn toggle_surfaces(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        self.ensure_thread_session(window, cx);
+        if self.session().is_none() {
+            return;
+        }
         self.popup = if self.popup == Popup::Surfaces {
             Popup::Closed
         } else {

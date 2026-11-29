@@ -934,6 +934,7 @@ impl Desk {
                     .strip_prefix("no token:")
                     .and_then(|s| s.split(':').next())
                     .map_or("host", str::trim);
+                let host = f.folder.as_ref().map(|p| p.host);
                 Some(
                     wrap(false)
                         .child(
@@ -952,7 +953,10 @@ impl Desk {
                             )
                             .variant(ButtonVariant::Ghost)
                             .size(ButtonSize::Sm)
-                            .on_click(cx.listener(|this, _, window, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if let Some(h) = host {
+                                    this.set_settings_host(h);
+                                }
                                 this.open_tab(crate::pages::Tab::SourceControl, window, cx);
                             })),
                         ),
@@ -983,6 +987,9 @@ impl Desk {
                                     .variant(ButtonVariant::Ghost)
                                     .size(ButtonSize::Sm)
                                     .on_click(cx.listener(move |this, _, window, cx| {
+                                        if let Some(p) = &place {
+                                            this.set_settings_host(p.host);
+                                        }
                                         this.pages.project.clone_from(&place);
                                         this.open_tab(crate::pages::Tab::Projects, window, cx);
                                     })),
@@ -993,7 +1000,11 @@ impl Desk {
             }
             Err(why)
                 if is_github(&why)
-                    && (!self.on_path.contains(&"gh")
+                    && ((f
+                        .folder
+                        .as_ref()
+                        .is_none_or(|p| p.host == crate::hub::Host::HERE)
+                        && !self.on_path.contains(&"gh"))
                         || (why.contains("gh") && why.contains("No such file"))) =>
             {
                 let gh_hint = crate::tr(

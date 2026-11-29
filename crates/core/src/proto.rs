@@ -352,11 +352,15 @@ pub enum Call {
     ExtractArchive {
         archive: PathBuf,
         dest: PathBuf,
+        #[serde(default)]
+        folder: Option<PathBuf>,
     },
     /// Copy an outside-workspace file `from` into the project at `to`.
     CopyFile {
         from: PathBuf,
         to: PathBuf,
+        #[serde(default)]
+        folder: Option<PathBuf>,
     },
     /// Write `text` atomically to `path` on the server, preserving an
     /// existing file's permissions (or `0o644` for a new file), and
@@ -366,6 +370,8 @@ pub enum Call {
         text: String,
         #[serde(default)]
         read_back: bool,
+        #[serde(default)]
+        folder: Option<PathBuf>,
     },
     /// Where `words` are in the files of `folder` git sees, looked for
     /// `how`.
@@ -991,6 +997,8 @@ pub enum Event {
     Looked {
         key: u64,
         folder: PathBuf,
+        #[serde(default)]
+        missing: bool,
         branch: Option<String>,
         repo: bool,
         repos: Vec<PathBuf>,
@@ -1616,15 +1624,18 @@ mod tests {
             Call::ExtractArchive {
                 archive: dir.join("release.zip"),
                 dest: dir.join("release"),
+                folder: Some(dir.clone()),
             },
             Call::CopyFile {
                 from: PathBuf::from("/tmp/spec.md"),
                 to: dir.join("spec.md"),
+                folder: Some(dir.clone()),
             },
             Call::WriteFile {
                 path: dir.join("spec.md"),
                 text: "# Spec\n".into(),
                 read_back: true,
+                folder: Some(dir.clone()),
             },
             Call::Forge {
                 folder: dir.clone(),
@@ -1764,6 +1775,7 @@ mod tests {
             Event::Looked {
                 key: 1,
                 folder: dir.clone(),
+                missing: false,
                 branch: Some("main".into()),
                 repo: true,
                 repos: Vec::new(),
@@ -1773,6 +1785,7 @@ mod tests {
             Event::Held {
                 folder: dir.clone(),
                 held: Held {
+                    missing: false,
                     repo: true,
                     repos: Vec::new(),
                     icon: Some(dir.join("icon.png")),

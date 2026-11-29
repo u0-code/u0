@@ -738,16 +738,38 @@ impl Server {
                 folder,
             }),
             Call::ReadFile { path, full } => self.off(move || repo::read_file(path, full)),
-            Call::ExtractArchive { archive, dest } => {
-                self.off(move || repo::extract_archive(&archive, &dest));
+            Call::ExtractArchive {
+                archive,
+                dest,
+                folder,
+            } => {
+                let send = self.shared.send.clone();
+                self.off(move || {
+                    let event = repo::extract_archive(&archive, &dest);
+                    if matches!(event, Event::Notice(Ok(_)))
+                        && let Some(folder) = folder
+                    {
+                        send(Event::Files {
+                            files: git::files(&folder),
+                            folder,
+                        });
+                    }
+                    event
+                });
             }
-            Call::CopyFile { from, to } => {
+            Call::CopyFile { from, to, folder } => {
                 let send = self.shared.send.clone();
                 self.off(move || {
                     let event = repo::copy_file(&from, &to);
                     match event {
                         Event::Notice(Ok(_)) => {
                             send(event);
+                            if let Some(folder) = folder {
+                                send(Event::Files {
+                                    files: git::files(&folder),
+                                    folder,
+                                });
+                            }
                             repo::read_file(to, false)
                         }
                         Event::Notice(Err((_, ref why))) => {
@@ -766,14 +788,28 @@ impl Server {
                 path,
                 text,
                 read_back,
+                folder,
             } => {
                 let send = self.shared.send.clone();
                 self.off(move || match repo::write_file(&path, &text) {
-                    Ok(msg) if read_back => {
-                        send(Event::Notice(Ok(msg)));
+                    Ok(msg) => {
+                        if let Some(folder) = folder {
+                            send(Event::Files {
+                                files: git::files(&folder),
+                                folder,
+                            });
+                        }
+                        if read_back {
+                            send(Event::Notice(Ok(msg)));
+                            repo::read_file(path, false)
+                        } else {
+                            Event::Notice(Ok(msg))
+                        }
+                    }
+                    Err(err) if read_back => {
+                        send(Event::Notice(Err(err)));
                         repo::read_file(path, false)
                     }
-                    Ok(msg) => Event::Notice(Ok(msg)),
                     Err(err) => Event::Notice(Err(err)),
                 });
             }

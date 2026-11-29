@@ -737,6 +737,15 @@ impl Desk {
         if let Some(editor) = next_editor {
             self.viewer.editor = editor;
         }
+        #[cfg(target_os = "macos")]
+        if self
+            .viewer
+            .html_view
+            .as_ref()
+            .is_some_and(|(p, _)| p == path)
+        {
+            self.viewer.html_view = None;
+        }
         self.viewer.shown = Some(shown);
         cx.notify();
     }
@@ -982,6 +991,7 @@ impl Desk {
                                         path: p,
                                         text,
                                         read_back: true,
+                                        folder: None,
                                     },
                                 );
                                 cx.notify();
@@ -1128,12 +1138,12 @@ impl Desk {
                         let (from, to, rel, place) =
                             (from_p.clone(), to_p.clone(), to_rel.clone(), place.clone());
                         d_copy.update(cx, |this, cx| {
-                            this.files.remove(&place);
+                            let folder = Some(place.folder.clone());
                             this.viewer.active_place = Some(place);
                             this.viewer.path = Some(to.clone());
                             this.viewer.shown = None;
                             this.open_surface(Surface::File(rel), cx);
-                            this.call(host, Call::CopyFile { from, to });
+                            this.call(host, Call::CopyFile { from, to, folder });
                         });
                     }),
                 );
@@ -1650,17 +1660,15 @@ impl Desk {
                                         target_dir_p.clone(),
                                         folder_place.clone(),
                                     );
-                                    d_zip.update(cx, |this, cx| {
+                                    d_zip.update(cx, |this, _| {
                                         this.call(
                                             host,
                                             Call::ExtractArchive {
                                                 archive,
                                                 dest: target_dir,
+                                                folder: Some(f.folder),
                                             },
                                         );
-                                        this.files.remove(&f);
-                                        this.viewer.listed_for = None;
-                                        cx.notify();
                                     });
                                 }),
                         )
@@ -1997,13 +2005,13 @@ impl Desk {
                                     let place = restore_place.clone();
                                     let text = restored.clone();
                                     d_restore.update(cx, |this, cx| {
-                                        this.files.remove(&place);
                                         this.call(
                                             host,
                                             Call::WriteFile {
                                                 path: p,
                                                 text,
                                                 read_back: true,
+                                                folder: Some(place.folder),
                                             },
                                         );
                                         cx.notify();

@@ -255,7 +255,7 @@ impl Desk {
         let here = self.pages.on == Host::HERE;
         let folder = &self.worktree_folders(self.pages.on)[0];
         let missing_err = (self.edited().worktrees.as_ref())
-            .filter(|p| here && !p.exists())
+            .filter(|p| here && self.pages.worktrees_missing.as_ref() == Some(*p))
             .map(|p| {
                 crate::tr_with(
                     "That folder is not there: %{folder}",
@@ -283,6 +283,7 @@ impl Desk {
                     this.pages
                         .worktree_dir_input
                         .update(cx, |i, cx| i.set_value(def, window, cx));
+                    this.check_worktrees_dir();
                     this.save_edited();
                     cx.notify();
                 });
@@ -318,6 +319,7 @@ impl Desk {
                                             d.pages
                                                 .worktree_dir_input
                                                 .update(cx, |i, cx| i.set_value(shown, window, cx));
+                                            d.check_worktrees_dir();
                                             d.save_edited();
                                         },
                                         window,

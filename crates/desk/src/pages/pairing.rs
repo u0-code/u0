@@ -259,7 +259,8 @@ pub(crate) fn add_u0_to_agent_card(id_prefix: &'static str) -> Div {
                 "claude mcp add -s user u0 -- u0 --mcp",
             )
             .label("Claude Code")
-            .level(LayerLevel::Two),
+            .level(LayerLevel::Two)
+            .button_labels(crate::tr("Open"), crate::tr("Copy"), crate::tr("Copied")),
         )
         .child(
             CopyField::new(
@@ -267,12 +268,14 @@ pub(crate) fn add_u0_to_agent_card(id_prefix: &'static str) -> Div {
                 "codex mcp add u0 -- u0 --mcp",
             )
             .label("Codex")
-            .level(LayerLevel::Two),
+            .level(LayerLevel::Two)
+            .button_labels(crate::tr("Open"), crate::tr("Copy"), crate::tr("Copied")),
         )
         .child(
             CopyField::new((ElementId::from(id_prefix), "other"), "u0 --mcp")
                 .label(crate::tr("Any other MCP client"))
-                .level(LayerLevel::Two),
+                .level(LayerLevel::Two)
+                .button_labels(crate::tr("Open"), crate::tr("Copy"), crate::tr("Copied")),
         )
         .child(
             div()

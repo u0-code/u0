@@ -229,12 +229,15 @@ impl Desk {
         )
     }
 
-    pub(super) fn worktree_removed(s: &Session) -> bool {
+    pub(crate) fn worktree_removed(&self, s: &Session) -> bool {
         matches!(
             &s.state,
             crate::session::State::Broken(why) if why.contains("worktree was removed")
-        ) || (s.host == crate::hub::Host::HERE
-            && s.meta.worktree.as_ref().is_some_and(|w| !w.path.exists()))
+        ) || (s.meta.worktree.is_some()
+            && self
+                .held
+                .get(&crate::desk::Place::folder_of(s))
+                .is_some_and(|h| h.missing))
     }
 
     pub(super) fn ended(
@@ -552,7 +555,7 @@ impl Desk {
     /// worktree was removed (`#ts-wt`).
     pub(super) fn broken(&self, s: &Session, why: &str, cx: &mut Context<Self>) -> Div {
         let is_guest = self.is_read_only_host(s.host);
-        if Self::worktree_removed(s) {
+        if self.worktree_removed(s) {
             let wt_path = s
                 .meta
                 .worktree

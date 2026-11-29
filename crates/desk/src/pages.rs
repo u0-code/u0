@@ -213,6 +213,8 @@ pub struct Pages {
     pub(super) archive_subtab: u8,
     pub(super) archive_filter: u8,
     pub(super) worktree_dir_input: Entity<InputState>,
+    pub(crate) worktrees_missing: Option<std::path::PathBuf>,
+    pub(crate) local_port: u16,
     pub(super) branch_template_input: Entity<InputState>,
     pub(super) otlp_input: Entity<InputState>,
     /// Devices subtab (`0 = This Mac, shared`, `1 = Macs this one controls`).
@@ -329,12 +331,21 @@ impl Pages {
         });
         cx.subscribe(&snoozes, |this, input, e: &InputEvent, cx| {
             if let InputEvent::Change = e {
-                this.settings.snoozes = (input.read(cx).value().split(','))
+                if this.settings_refused.is_some()
+                    || crate::policy::current().is_err()
+                    || crate::policy::locked("snoozes").is_some()
+                {
+                    return;
+                }
+                let next: Vec<String> = (input.read(cx).value().split(','))
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned)
                     .collect();
-                this.save_settings();
+                if this.settings.snoozes != next {
+                    this.settings.snoozes = next;
+                    this.save_settings();
+                }
             }
         })
         .detach();
@@ -348,12 +359,22 @@ impl Pages {
         });
         cx.subscribe(&snap_never_input, |this, input, e: &InputEvent, cx| {
             if let InputEvent::Change = e {
-                this.settings.snapshots.never_capture = (input.read(cx).value().split(','))
+                if this.settings_refused.is_some()
+                    || crate::policy::current().is_err()
+                    || crate::policy::locked("snapshots.never_capture").is_some()
+                    || crate::policy::locked("snapshots").is_some()
+                {
+                    return;
+                }
+                let next: Vec<String> = (input.read(cx).value().split(','))
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned)
                     .collect();
-                this.save_settings();
+                if this.settings.snapshots.never_capture != next {
+                    this.settings.snapshots.never_capture = next;
+                    this.save_settings();
+                }
             }
         })
         .detach();
@@ -389,6 +410,7 @@ impl Pages {
                 let next = expanded.filter(|p| *p != default_wt);
                 if this.edited().worktrees != next {
                     this.edited_mut().worktrees = next;
+                    this.check_worktrees_dir();
                     this.save_edited();
                     cx.notify();
                 }
@@ -545,6 +567,8 @@ impl Pages {
             archive_subtab: 0,
             archive_filter: 0,
             worktree_dir_input,
+            worktrees_missing: None,
+            local_port: 0,
             branch_template_input,
             otlp_input,
             devices_subtab: 0,
@@ -608,9 +632,16 @@ impl Pages {
                 window,
                 cx,
             ),
-            fillers: voice_field(&settings.voice.fillers, |v| &mut v.fillers, window, cx),
+            fillers: voice_field(
+                &settings.voice.fillers,
+                "voice.fillers",
+                |v| &mut v.fillers,
+                window,
+                cx,
+            ),
             cue: voice_field(
                 &settings.voice.correction_cue,
+                "voice.correction_cue",
                 |v| &mut v.correction_cue,
                 window,
                 cx,
@@ -658,6 +689,7 @@ fn instructions_field(
 /// type.
 fn voice_field(
     now: &str,
+    key: &'static str,
     set: fn(&mut crate::settings::Voice) -> &mut String,
     window: &mut Window,
     cx: &mut Context<Desk>,
@@ -665,12 +697,19 @@ fn voice_field(
     let input = cx.new(|cx| InputState::new(window, cx).default_value(now.to_owned()));
     cx.subscribe(&input, move |this, input, e: &InputEvent, cx| {
         if let InputEvent::Change = e {
-            input
-                .read(cx)
-                .value()
-                .trim()
-                .clone_into(set(&mut this.settings.voice));
-            this.save_settings();
+            if this.settings_refused.is_some()
+                || crate::policy::current().is_err()
+                || crate::policy::locked(key).is_some()
+                || crate::policy::locked("voice").is_some()
+            {
+                return;
+            }
+            let trimmed = input.read(cx).value().trim().to_owned();
+            let slot = set(&mut this.settings.voice);
+            if *slot != trimmed {
+                *slot = trimmed;
+                this.save_settings();
+            }
         }
     })
     .detach();

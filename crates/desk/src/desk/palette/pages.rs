@@ -636,7 +636,7 @@ impl Desk {
                             &[("at", &at)],
                         )),
                     );
-                    if self.on_path.contains(&"gh") {
+                    if self.palette.on != crate::hub::Host::HERE || self.on_path.contains(&"gh") {
                         rows.push(
                             Row::new(
                                 "globe",

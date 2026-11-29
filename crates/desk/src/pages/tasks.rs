@@ -352,7 +352,8 @@ impl Desk {
         let host = self.pages.on;
         let now = SystemTime::now();
         let twelve = self.settings.twelve;
-        let policy_blocked = matches!(task.schedule, Schedule::Hook(_))
+        let policy_blocked = host == crate::hub::Host::HERE
+            && matches!(task.schedule, Schedule::Hook(_))
             && crate::policy::allows(crate::policy::Limit::Webhooks).is_err();
 
         // Top failure alert if editing a task whose last run failed.
@@ -1197,7 +1198,8 @@ impl Desk {
         });
         let listening = port.is_some();
         let local_url = format!("http://127.0.0.1:{}/hook/{token}", port.unwrap_or(4317));
-        let policy_blocked = crate::policy::allows(crate::policy::Limit::Webhooks).is_err();
+        let policy_blocked = self.pages.on == crate::hub::Host::HERE
+            && crate::policy::allows(crate::policy::Limit::Webhooks).is_err();
 
         let desk_dev = cx.entity();
         let mut out = div().flex().flex_col().gap(px(10.));
@@ -1246,14 +1248,16 @@ impl Desk {
                     "On this Mac, once listening"
                 }))
                 .dashed(!listening)
-                .level(LayerLevel::Two),
+                .level(LayerLevel::Two)
+                .button_labels(crate::tr("Open"), crate::tr("Copy"), crate::tr("Copied")),
         );
 
         if let Some(tun) = tunnel {
             out = out.child(
                 CopyField::new("ed-hook-tunnel", format!("https://{tun}/hook/{token}"))
                     .label(crate::tr("Through the tunnel"))
-                    .level(LayerLevel::Two),
+                    .level(LayerLevel::Two)
+                    .button_labels(crate::tr("Open"), crate::tr("Copy"), crate::tr("Copied")),
             );
         }
 

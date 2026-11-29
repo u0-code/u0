@@ -102,6 +102,8 @@ impl GitAction {
 /// `u0.json` names.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Held {
+    #[serde(default)]
+    pub missing: bool,
     pub repo: bool,
     pub repos: Vec<PathBuf>,
     pub icon: Option<PathBuf>,
@@ -113,8 +115,9 @@ pub struct Held {
 /// a repository (else the repositories it holds), and the scripts its
 /// `u0.json` names.
 pub fn look(key: u64, folder: PathBuf) -> Event {
-    let root = git::root(&folder);
-    let repos = if root.is_some() {
+    let missing = !folder.exists();
+    let root = (!missing).then(|| git::root(&folder)).flatten();
+    let repos = if missing || root.is_some() {
         Vec::new()
     } else {
         git::repos(&folder)
@@ -122,7 +125,8 @@ pub fn look(key: u64, folder: PathBuf) -> Event {
     let summaries = git::repo_summaries(&repos);
     Event::Looked {
         key,
-        branch: git::branch(&folder),
+        missing,
+        branch: (!missing).then(|| git::branch(&folder)).flatten(),
         repo: root.is_some(),
         repos,
         summaries,
@@ -159,17 +163,19 @@ pub fn folders(dir: &Path) -> Vec<String> {
 
 /// What the project `folder` holds.
 pub fn read_project(folder: PathBuf) -> Event {
-    let root = git::root(&folder);
+    let missing = !folder.exists();
+    let root = (!missing).then(|| git::root(&folder)).flatten();
     let repo = root.is_some();
     Event::Held {
         held: Held {
+            missing,
             repo,
-            repos: if repo {
+            repos: if missing || repo {
                 Vec::new()
             } else {
                 git::repos(&folder)
             },
-            icon: icon_of(&folder),
+            icon: (!missing).then(|| icon_of(&folder)).flatten(),
             scripts: root
                 .map(|r| scripts::config(&r).scripts)
                 .unwrap_or_default(),

@@ -645,14 +645,14 @@ pub fn handle(cx: &mut App, shown: &Shown) {
         d.open_tab(Tab::About, window, cx);
     });
     on::<Minimize>(cx, shown, |_, window, _| window.minimize_window());
-    on::<NewSession>(cx, shown, Desk::new_anywhere);
-    on::<NewHere>(cx, shown, Desk::new_default);
-    on::<Find>(cx, shown, Desk::toggle_find);
-    on::<FindNext>(cx, shown, |d, _, cx| d.find_next(false, cx));
-    on::<FindPrevious>(cx, shown, |d, _, cx| d.find_next(true, cx));
-    on::<UseSelectionForFind>(cx, shown, Desk::use_selection_for_find);
-    on::<Drawer>(cx, shown, Desk::toggle_drawer);
-    on::<Palette>(cx, shown, Desk::toggle_palette);
+    on_workspace::<NewSession>(cx, shown, Desk::new_anywhere);
+    on_workspace::<NewHere>(cx, shown, Desk::new_default);
+    on_workspace::<Find>(cx, shown, Desk::toggle_find);
+    on_workspace::<FindNext>(cx, shown, |d, _, cx| d.find_next(false, cx));
+    on_workspace::<FindPrevious>(cx, shown, |d, _, cx| d.find_next(true, cx));
+    on_workspace::<UseSelectionForFind>(cx, shown, Desk::use_selection_for_find);
+    on_workspace::<Drawer>(cx, shown, Desk::toggle_drawer);
+    on_workspace::<Palette>(cx, shown, Desk::toggle_palette);
     on::<OpenSettings>(cx, shown, |d, window, cx| {
         if d.pages.open {
             d.close_settings(window, cx);
@@ -660,34 +660,37 @@ pub fn handle(cx: &mut App, shown: &Shown) {
             d.open_settings_tab(d.pages.tab, window, cx);
         }
     });
-    on::<NextSession>(cx, shown, |d, window, cx| d.step_session(1, window, cx));
-    on::<PreviousSession>(cx, shown, |d, window, cx| d.step_session(-1, window, cx));
-    on::<Model>(cx, shown, Desk::open_model);
-    on::<ToggleSidebar>(cx, shown, |d, window, cx| d.toggle_sidebar(window, cx));
-    on::<Stop>(cx, shown, |d, _, cx| d.stop(cx));
-    on::<Review>(cx, shown, |d, _, cx| {
-        d.show_changes(crate::git::Scope::All, cx);
+    on_workspace::<NextSession>(cx, shown, |d, window, cx| d.step_session(1, window, cx));
+    on_workspace::<PreviousSession>(cx, shown, |d, window, cx| d.step_session(-1, window, cx));
+    on_workspace::<Model>(cx, shown, Desk::open_model);
+    on_workspace::<ToggleSidebar>(cx, shown, |d, window, cx| d.toggle_sidebar(window, cx));
+    on_workspace::<Stop>(cx, shown, |d, _, cx| d.stop(cx));
+    on_workspace::<Review>(cx, shown, |d, window, cx| {
+        d.ensure_thread_session(window, cx);
+        if d.session().is_some() {
+            d.show_changes(crate::git::Scope::All, cx);
+        }
     });
-    on::<RightColumn>(cx, shown, |d, _, cx| d.toggle_aside(cx));
-    on::<WholeRight>(cx, shown, |d, _, cx| d.toggle_whole(cx));
-    on::<OpenSurface>(cx, shown, |d, _, cx| d.toggle_surfaces(cx));
-    on::<ReopenSurface>(cx, shown, |d, _, cx| d.reopen_tab(cx));
+    on_workspace::<RightColumn>(cx, shown, Desk::toggle_aside);
+    on_workspace::<WholeRight>(cx, shown, Desk::toggle_whole);
+    on_workspace::<OpenSurface>(cx, shown, Desk::toggle_surfaces);
+    on_workspace::<ReopenSurface>(cx, shown, Desk::reopen_tab);
     on::<CloseSurface>(cx, shown, |d, _, cx| {
         if !d.close_shown(cx) {
             cx.hide();
         }
     });
-    on::<ClearTerminal>(cx, shown, |d, _, cx| d.clear_terminal(cx));
-    on::<PullRequests>(cx, shown, |d, window, cx| {
+    on_workspace::<ClearTerminal>(cx, shown, |d, _, cx| d.clear_terminal(cx));
+    on_workspace::<PullRequests>(cx, shown, |d, window, cx| {
         d.open_forge(crate::github::Kind::Pr, window, cx);
     });
-    on::<Issues>(cx, shown, |d, window, cx| {
+    on_workspace::<Issues>(cx, shown, |d, window, cx| {
         d.open_forge(crate::github::Kind::Issue, window, cx);
     });
-    on::<Workflows>(cx, shown, |d, window, cx| {
+    on_workspace::<Workflows>(cx, shown, |d, window, cx| {
         d.open_page(crate::desk::Page::Workflows, window, cx);
     });
-    on::<Usage>(cx, shown, |d, window, cx| {
+    on_workspace::<Usage>(cx, shown, |d, window, cx| {
         d.open_page(crate::desk::Page::Usage, window, cx);
     });
     on::<LightOrDark>(cx, shown, |d, window, cx| {
@@ -701,13 +704,13 @@ pub fn handle(cx: &mut App, shown: &Shown) {
         d.save_settings();
         cx.notify();
     });
-    on::<Mode>(cx, shown, Desk::open_mode);
-    on::<Effort>(cx, shown, |d, window, cx| {
+    on_workspace::<Mode>(cx, shown, Desk::open_mode);
+    on_workspace::<Effort>(cx, shown, |d, window, cx| {
         d.open_model(window, cx);
     });
-    on::<TranscriptView>(cx, shown, |d, _, cx| d.set_view(d.settings.view.next(), cx));
-    on::<PreviousTurn>(cx, shown, |d, _, cx| d.step_turn(false, cx));
-    on::<NextTurn>(cx, shown, |d, _, cx| d.step_turn(true, cx));
+    on_workspace::<TranscriptView>(cx, shown, |d, _, cx| d.set_view(d.settings.view.next(), cx));
+    on_workspace::<PreviousTurn>(cx, shown, |d, _, cx| d.step_turn(false, cx));
+    on_workspace::<NextTurn>(cx, shown, |d, _, cx| d.step_turn(true, cx));
     on::<FullScreen>(cx, shown, |_, window, _| window.toggle_fullscreen());
     on::<ZoomIn>(cx, shown, |d, _, cx| {
         rescale(d, crate::settings::next_scale(d.settings.scale, true), cx);
@@ -716,13 +719,13 @@ pub fn handle(cx: &mut App, shown: &Shown) {
         rescale(d, crate::settings::next_scale(d.settings.scale, false), cx);
     });
     on::<ActualSize>(cx, shown, |d, _, cx| rescale(d, 100, cx));
-    on::<CopyPr>(cx, shown, |d, _, cx| {
+    on_workspace::<CopyPr>(cx, shown, |d, _, cx| {
         d.copy_of_session(|s| s.git.pr.as_ref().map(|p| p.url.clone()), cx);
     });
-    on::<CopyId>(cx, shown, |d, _, cx| {
+    on_workspace::<CopyId>(cx, shown, |d, _, cx| {
         d.copy_of_session(|s| s.meta.id.as_ref().map(|i| i.0.to_string()), cx);
     });
-    on::<Settle>(cx, shown, |d, window, cx| {
+    on_workspace::<Settle>(cx, shown, |d, window, cx| {
         if let Some(key) = d.current {
             if d.sessions
                 .at(key)
@@ -741,18 +744,18 @@ pub fn handle(cx: &mut App, shown: &Shown) {
             d.toggle_settled(key, cx);
         }
     });
-    on::<Pin>(cx, shown, |d, _, cx| {
+    on_workspace::<Pin>(cx, shown, |d, _, cx| {
         if let Some(key) = d.current {
             d.toggle_pin(key, cx);
         }
     });
-    on::<TakeBack>(cx, shown, |d, _, cx| d.take_back(cx));
-    on::<OpenFolder>(cx, shown, |d, _, _| {
+    on_workspace::<TakeBack>(cx, shown, |d, _, cx| d.take_back(cx));
+    on_workspace::<OpenFolder>(cx, shown, |d, _, _| {
         if let Some(s) = d.session().filter(|s| s.host == crate::hub::Host::HERE) {
             d.edit(s.meta.folder.clone(), None);
         }
     });
-    on::<StartSpeaking>(cx, shown, |d, _, cx| d.read_aloud(cx));
+    on_workspace::<StartSpeaking>(cx, shown, |d, _, cx| d.read_aloud(cx));
     on::<CheckForUpdates>(cx, shown, Desk::check_update_shown);
     on::<PairDevice>(cx, shown, |d, window, cx| {
         d.open_pair_another_dialog(None, window, cx);
@@ -760,35 +763,35 @@ pub fn handle(cx: &mut App, shown: &Shown) {
     on::<ShowPairingCode>(cx, shown, |d, window, cx| {
         d.open_pairing_dialog(false, window, cx);
     });
-    on::<SnapshotWindow>(cx, shown, |d, _, cx| {
+    on_workspace::<SnapshotWindow>(cx, shown, |d, _, cx| {
         d.capture(None, cx);
     });
     on::<ZoomWindow>(cx, shown, |_, window, _| window.zoom_window());
     cx.on_action(|_: &BringAllToFront, cx| cx.activate(true));
     cx.on_action(|_: &StopSpeaking, _| crate::voice::stop_speaking());
-    on::<Dictate>(cx, shown, Desk::dictate);
-    on::<NewScratch>(cx, shown, Desk::new_scratch);
-    on::<Back>(cx, shown, |d, window, cx| d.step_trail(false, window, cx));
-    on::<Ahead>(cx, shown, |d, window, cx| d.step_trail(true, window, cx));
-    on::<GoToFile>(cx, shown, |d, window, cx| {
+    on_workspace::<Dictate>(cx, shown, Desk::dictate);
+    on_workspace::<NewScratch>(cx, shown, Desk::new_scratch);
+    on_workspace::<Back>(cx, shown, |d, window, cx| d.step_trail(false, window, cx));
+    on_workspace::<Ahead>(cx, shown, |d, window, cx| d.step_trail(true, window, cx));
+    on_workspace::<GoToFile>(cx, shown, |d, window, cx| {
         d.open_palette(crate::desk::palette::Through::Files, window, cx);
     });
-    on::<SearchWords>(cx, shown, |d, window, cx| {
+    on_workspace::<SearchWords>(cx, shown, |d, window, cx| {
         d.open_palette(crate::desk::palette::Through::Words, window, cx);
     });
-    on::<NextArea>(cx, shown, |d, window, cx| d.next_area(false, window, cx));
-    on::<PreviousArea>(cx, shown, |d, window, cx| d.next_area(true, window, cx));
-    on::<NextTerminal>(cx, shown, |d, _, cx| d.next_terminal(false, cx));
-    on::<PreviousTerminal>(cx, shown, |d, _, cx| d.next_terminal(true, cx));
-    on::<Session1>(cx, shown, |d, window, cx| d.nth_session(0, window, cx));
-    on::<Session2>(cx, shown, |d, window, cx| d.nth_session(1, window, cx));
-    on::<Session3>(cx, shown, |d, window, cx| d.nth_session(2, window, cx));
-    on::<Session4>(cx, shown, |d, window, cx| d.nth_session(3, window, cx));
-    on::<Session5>(cx, shown, |d, window, cx| d.nth_session(4, window, cx));
-    on::<Session6>(cx, shown, |d, window, cx| d.nth_session(5, window, cx));
-    on::<Session7>(cx, shown, |d, window, cx| d.nth_session(6, window, cx));
-    on::<Session8>(cx, shown, |d, window, cx| d.nth_session(7, window, cx));
-    on::<Session9>(cx, shown, |d, window, cx| d.nth_session(8, window, cx));
+    on_workspace::<NextArea>(cx, shown, |d, window, cx| d.next_area(false, window, cx));
+    on_workspace::<PreviousArea>(cx, shown, |d, window, cx| d.next_area(true, window, cx));
+    on_workspace::<NextTerminal>(cx, shown, |d, _, cx| d.next_terminal(false, cx));
+    on_workspace::<PreviousTerminal>(cx, shown, |d, _, cx| d.next_terminal(true, cx));
+    on_workspace::<Session1>(cx, shown, |d, window, cx| d.nth_session(0, window, cx));
+    on_workspace::<Session2>(cx, shown, |d, window, cx| d.nth_session(1, window, cx));
+    on_workspace::<Session3>(cx, shown, |d, window, cx| d.nth_session(2, window, cx));
+    on_workspace::<Session4>(cx, shown, |d, window, cx| d.nth_session(3, window, cx));
+    on_workspace::<Session5>(cx, shown, |d, window, cx| d.nth_session(4, window, cx));
+    on_workspace::<Session6>(cx, shown, |d, window, cx| d.nth_session(5, window, cx));
+    on_workspace::<Session7>(cx, shown, |d, window, cx| d.nth_session(6, window, cx));
+    on_workspace::<Session8>(cx, shown, |d, window, cx| d.nth_session(7, window, cx));
+    on_workspace::<Session9>(cx, shown, |d, window, cx| d.nth_session(8, window, cx));
 }
 
 /// Do `f` to the desk on each `A`, once the action's dispatch is over: a
@@ -807,6 +810,24 @@ fn on<A: Action>(cx: &mut App, shown: &Shown, f: fn(&mut Desk, &mut Window, &mut
         let shown = shown.clone();
         cx.defer(move |cx| {
             shown.update(cx, f);
+        });
+    });
+}
+
+fn on_workspace<A: Action>(
+    cx: &mut App,
+    shown: &Shown,
+    f: fn(&mut Desk, &mut Window, &mut Context<Desk>),
+) {
+    let shown = shown.clone();
+    cx.on_action(move |_: &A, cx| {
+        let shown = shown.clone();
+        cx.defer(move |cx| {
+            shown.update(cx, move |d, window, cx| {
+                if !d.welcome_shown() {
+                    f(d, window, cx);
+                }
+            });
         });
     });
 }

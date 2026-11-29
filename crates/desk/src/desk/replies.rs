@@ -199,6 +199,11 @@ impl Desk {
             } => self.forwarded(host, &address, to, result, cx),
             #[cfg(target_os = "macos")]
             Msg::Page(key, went) => self.page_went(key, went, cx),
+            Msg::FolderChecked(path, exists) => {
+                if self.edited().worktrees.as_ref() == Some(&path) {
+                    self.pages.worktrees_missing = (!exists).then_some(path);
+                }
+            }
             Msg::Paired(paired) => {
                 self.pages.pairing = false;
                 self.read_servers();
@@ -368,6 +373,14 @@ impl Desk {
         self.waiting.retain(|(h, ..)| *h != host);
         self.held.retain(|p, _| p.host != host);
         self.files.retain(|p, _| p.host != host);
+        if self
+            .viewer
+            .listed_for
+            .as_ref()
+            .is_some_and(|p| p.host == host)
+        {
+            self.viewer.listed_for = None;
+        }
         self.slots.retain(|s| s.host != host);
         self.drawer.terminals.retain(|t| t.host != host);
     }
@@ -383,7 +396,11 @@ impl Desk {
                 }
             }
             Event::Files { folder, files } => {
-                self.files.insert(at(folder), files);
+                let place = at(folder);
+                if self.viewer.listed_for.as_ref() == Some(&place) {
+                    self.viewer.listed_for = None;
+                }
+                self.files.insert(place, files);
             }
             Event::Picture { url, picture } => {
                 let picture = picture.and_then(|bytes| {
@@ -528,12 +545,15 @@ impl Desk {
             Event::Looked {
                 key,
                 folder,
+                missing,
                 branch,
                 repo,
                 repos,
                 summaries,
                 scripts,
-            } => self.looked(host, key, &folder, branch, repo, repos, summaries, scripts),
+            } => self.looked(
+                host, key, &folder, missing, branch, repo, repos, summaries, scripts,
+            ),
             Event::TermOpened { id, result } => self.terminal_opened(id, result),
             Event::TermOutput { id, bytes } => {
                 if let Some(t) = self.drawer.terminals.iter_mut().find(|t| t.id == id) {
@@ -872,7 +892,12 @@ impl Desk {
                 self.pages.offered = Some((link, made, grant));
             }
             Event::Shared(shared) => {
-                self.pages.shared = Some(*shared);
+                if host == Host::HERE && shared.port != 0 {
+                    self.pages.local_port = shared.port;
+                }
+                if host == self.pages.on {
+                    self.pages.shared = Some(*shared);
+                }
                 // A server here may have paired back with a Mac.
                 self.read_servers();
             }

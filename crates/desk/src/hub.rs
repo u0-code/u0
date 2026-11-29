@@ -67,6 +67,8 @@ pub enum Msg {
     /// What the page of a session's Preview tab, by its key, did.
     #[cfg(target_os = "macos")]
     Page(u64, crate::aside::Went),
+    /// Off-thread check of whether a configured folder path exists on disk.
+    FolderChecked(std::path::PathBuf, bool),
 }
 
 pub type Sender = mpsc::UnboundedSender<Msg>;
@@ -168,7 +170,7 @@ impl Machine {
     /// to say to `tx`: this Mac's own first (in this process, or its
     /// service where it runs one), then each paired with while this Mac
     /// controls others.
-    pub fn open(home: &std::path::Path, tx: &Sender) -> Vec<Self> {
+    pub fn open(home: &std::path::Path, tx: &Sender) -> (Vec<Self>, u16) {
         let servers = Servers::load(home).unwrap_or_else(|why| {
             let _ = tx.send(Msg::Notice(Err((
                 crate::tr("Couldn't read your servers").into(),
@@ -184,7 +186,7 @@ impl Machine {
         here.name = crate::tr("This Mac").into();
         here.home = home.to_path_buf();
         let others = (servers.held(port).zip(1..)).map(|(s, n)| Self::linked(Host(n), s, tx));
-        std::iter::once(here).chain(others).collect()
+        (std::iter::once(here).chain(others).collect(), port)
     }
 
     /// Hold as `host` a server in this process, for the u0 home `home`.

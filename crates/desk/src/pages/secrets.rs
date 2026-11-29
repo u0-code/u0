@@ -203,7 +203,8 @@ impl Desk {
                 .level(LayerLevel::Two)
                 .value(val)
                 .source(to_ui_source(sr.source))
-                .sources([UiSecretSource::Keychain, UiSecretSource::OnePassword]);
+                .sources([UiSecretSource::Keychain, UiSecretSource::OnePassword])
+                .show_labels(crate::tr("Show value"), crate::tr("Hide value"));
             if !offline {
                 field = field
                     .on_change(move |text, _, cx| {

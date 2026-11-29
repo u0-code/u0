@@ -355,9 +355,15 @@ impl Desk {
             .value(self.dialogs.snooze_choice.clone())
             .item(RadioGroupItem::new("later").label(later_label))
             .item(RadioGroupItem::new("tomorrow").label(tomorrow_label));
-        if self.settings.snooze_until_reset
-            && let Some(reset) = limit_reset
-        {
+        let snooze_until_reset = self
+            .dialogs
+            .snooze_keys
+            .first()
+            .and_then(|k| self.sessions.at(*k))
+            .map_or(self.settings.snooze_until_reset, |s| {
+                self.settings_on(s.host).snooze_until_reset
+            });
+        if snooze_until_reset && let Some(reset) = limit_reset {
             group = group.item(RadioGroupItem::new("limits").label(crate::tr_with(
                 "When usage limits reset · %{time}",
                 &[("time", &when::clock(reset, twelve))],
