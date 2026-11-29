@@ -117,7 +117,6 @@ u0 把设置保存在其主目录（`~/.u0`，或 `U0_HOME`）中的 `settings.j
 | `steer` | bool | `false` | 在一轮进行中发送的内容会引导这一轮，而不是等这一轮结束。 |
 | `spell_check` | bool | `true` | 在输入框中给拼写错误的单词加下划线，其菜单中提供系统给出的建议。 |
 | `view` | `"zen"`、`"quiet"`、`"normal"`、`"thinking"`、`"verbose"` | `"normal"` | 智能体的工作在对话中如何显示。⌃O 依次切换。 |
-| `paragraphs` | bool | `false` | 回答以段落为单位流式显示，而不是逐词显示。 |
 | `math` | bool | `false` | 将智能体所说内容中的 TeX（`$…$`、`$$…$$`）排版为公式。 |
 | `rich_composer` | bool | `true` | 输入框内富文本格式、代码块和内联芯片。 |
 | `ask_follow_up` | bool | `false` | 一轮进行中发送消息时每次询问排队或引导。 |

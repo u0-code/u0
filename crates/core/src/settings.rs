@@ -198,9 +198,6 @@ pub struct Settings {
     /// How an agent's work shows in the thread: Claude's transcript views.
     #[serde(default)]
     pub view: View,
-    /// An answer streams in a paragraph at a time, not word by word.
-    #[serde(default)]
-    pub paragraphs: bool,
     /// TeX in what an agent says (`$…$`, `$$…$$`) is set as formulas.
     #[serde(default)]
     pub math: bool,
@@ -1487,7 +1484,6 @@ impl Default for Settings {
             terminal_size: TermSize::default(),
             view: View::default(),
             send: SendKey::default(),
-            paragraphs: false,
             math: false,
             language: None,
             left: left(),

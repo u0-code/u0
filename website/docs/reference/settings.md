@@ -127,7 +127,6 @@ Each entry of `prefs`:
 | `steer` | bool | `false` | What you send while a turn goes on steers it, instead of waiting for the turn to end. |
 | `spell_check` | bool | `true` | Underline misspelled words in the composer, with the system's guesses on their menu. |
 | `view` | `"zen"`, `"quiet"`, `"normal"`, `"thinking"`, `"verbose"` | `"normal"` | How an agent's work shows in the thread. ⌃O goes round them. |
-| `paragraphs` | bool | `false` | An answer streams in a paragraph at a time, not word by word. |
 | `math` | bool | `false` | TeX (`$…$`, `$$…$$`) in what an agent says is set as formulas. |
 | `rich_composer` | bool | `true` | Formatting, code blocks and inline chips in the composer. |
 | `ask_follow_up` | bool | `false` | Ask each time whether a follow-up message queues or steers. |
