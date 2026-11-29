@@ -300,3 +300,29 @@ impl Desk {
         ))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn found_threads_match_their_project_without_subagents_and_age_against_windows() {
+        let now = SystemTime::now();
+        let p = Place::new(Host::HERE, "/p");
+        let other = Place::new(Host::HERE, "/q");
+
+        let mut s = Session::new(1, "claude-acp", "/p".into());
+        s.meta.flags.archived = true;
+        s.meta.flags.found = Some(Found::New);
+        s.meta.updated = now - Duration::from_hours(24 * 10);
+
+        assert!(found_as(&s, &p, Found::New));
+        assert!(!found_as(&s, &p, Found::Left));
+        assert!(!found_as(&s, &other, Found::New));
+        assert!(older_than(&s, WEEK, now));
+        assert!(!older_than(&s, OLDER, now));
+
+        s.parent = Some(99);
+        assert!(!found_as(&s, &p, Found::New));
+    }
+}
