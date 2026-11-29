@@ -146,7 +146,7 @@ impl Desk {
         let key = s.key;
         let lines = self.session_lines(s);
         let extra = match s.items.get(item) {
-            Some(Item::Tool(t)) if !self.tool_open(key, t) => Some(super::tool_key(key, t)),
+            Some(Item::Tool(t)) => Some(super::tool_key(key, t)),
             Some(Item::Thought { .. }) => Some(format!("{key}-{item}")),
             _ => None,
         };

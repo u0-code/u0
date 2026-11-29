@@ -795,7 +795,7 @@ impl Desk {
                     }
                 }
             }
-            Event::Said { agent, event } => self.said(host, &agent, *event, window, cx),
+            Event::Said { agent, event } => self.said(host, &agent, *event),
             Event::Appended { agent, id, events } => {
                 if let Some(slot) = self.slot_mut(host, &agent) {
                     slot.used = std::time::Instant::now();
@@ -1190,14 +1190,7 @@ impl Desk {
         }
     }
 
-    pub(super) fn said(
-        &mut self,
-        host: Host,
-        agent: &str,
-        event: acp::Event,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn said(&mut self, host: Host, agent: &str, event: acp::Event) {
         if let Some(slot) = self.slot_mut(host, agent) {
             slot.used = std::time::Instant::now();
         }
@@ -1240,7 +1233,6 @@ impl Desk {
                     });
                 match key {
                     Some(key) => {
-                        self.form_asked(agent, key, id, window, cx);
                         self.asks_you(agent, key);
                     }
                     // Asked of no session open here: no one to ask.

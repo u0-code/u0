@@ -184,17 +184,295 @@ struct MixedFormState {
 }
 
 impl Desk {
-    /// Elicitations now render inline in the timeline via `u0ui` cards; clear
-    /// any stale entry for `id`.
-    pub(crate) fn form_asked(
-        &mut self,
-        _agent: &str,
-        _key: u64,
-        id: u64,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
-        self.forms.remove(&id);
+    /// Read-only elicitation card shown when viewing a remote `Scope::Read`
+    /// guest session (`Guest.dc.html:140, 153`): preserves question details
+    /// while disabling all action buttons and omitting callbacks.
+    fn guest_elicit_card(
+        &self,
+        faces: &Faces,
+        s: &Session,
+        e: &Elicit,
+        host_name: &str,
+    ) -> gpui::AnyElement {
+        let id = e.id;
+        let agent = &s.meta.agent;
+        let short_name = self.short_name_of(agent);
+        let note = div()
+            .flex()
+            .items_start()
+            .gap(px(8.))
+            .type_style(TypeStyle::Label01)
+            .text_color(theme::role(ColorRole::TextSecondary))
+            .child(
+                CarbonGlyph::carbon(CarbonIcon::Information)
+                    .size_length(px(16.))
+                    .color(theme::role(ColorRole::IconSecondary))
+                    .flex_none(),
+            )
+            .child(crate::tr_with(
+                "Waiting for %{host} to answer.",
+                &[("host", &host_name)],
+            ));
+        if e.url.is_some() {
+            let name = self.name_of(agent);
+            let row = |k: SharedString, v: SharedString| {
+                div()
+                    .flex()
+                    .items_baseline()
+                    .gap(px(12.))
+                    .child(
+                        ui::text(faces, k)
+                            .w(px(96.))
+                            .flex_none()
+                            .text_size(px(12.))
+                            .text_color(theme::text2()),
+                    )
+                    .child(ui::text(faces, v).flex_1().min_w(px(0.)))
+            };
+            let about = div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .p(px(12.))
+                .bg(theme::role(ColorRole::Layer02))
+                .child(row(
+                    crate::tr("Opens"),
+                    crate::tr_with(
+                        "The link %{name} gave, in your default browser",
+                        &[("name", &name)],
+                    ),
+                ))
+                .child(row(
+                    crate::tr("Kept by"),
+                    crate::tr_with(
+                        "%{name}, as it keeps its own sign-ins; u0 stores nothing",
+                        &[("name", &name)],
+                    ),
+                ));
+            return div()
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .w_full()
+                .p(px(16.))
+                .bg(theme::role(ColorRole::Layer01))
+                .border_1()
+                .border_color(theme::role(ColorRole::BorderStrong01))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            CarbonGlyph::carbon(CarbonIcon::Password)
+                                .size_length(px(16.))
+                                .color(theme::role(ColorRole::IconPrimary))
+                                .flex_none(),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .type_style(TypeStyle::BodyCompact01)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme::role(ColorRole::TextPrimary))
+                                .child(crate::tr_with(
+                                    "%{name} needs you to sign in",
+                                    &[("name", &name)],
+                                )),
+                        ),
+                )
+                .when(!e.message.trim().is_empty(), |d| {
+                    d.child(
+                        div()
+                            .type_style(TypeStyle::Body01)
+                            .text_color(theme::role(ColorRole::TextPrimary))
+                            .child(e.message.clone()),
+                    )
+                })
+                .child(about)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            CarbonButton::new(
+                                SharedString::from(format!("elicit-guest-url-yes-{id}")),
+                                crate::tr("Open in browser"),
+                            )
+                            .variant(ButtonVariant::Primary)
+                            .size(ButtonSize::Sm)
+                            .disabled(true),
+                        )
+                        .child(
+                            CarbonButton::new(
+                                SharedString::from(format!("elicit-guest-url-no-{id}")),
+                                crate::tr("Go on without it"),
+                            )
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Sm)
+                            .disabled(true),
+                        ),
+                )
+                .child(note)
+                .into_any_element();
+        }
+
+        let title = crate::tr_with("%{name} asks", &[("name", &short_name)]);
+        let mut fields = div().flex().flex_col().gap(px(12.));
+        let mut has_fields = false;
+        if let Some(schema) = &e.form {
+            let required: BTreeSet<&str> = schema
+                .required
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .map(String::as_str)
+                .collect();
+            for (name, p) in ordered_properties(schema) {
+                has_fields = true;
+                let (t_opt, d_opt) = property_text(p);
+                let heading = t_opt.unwrap_or_else(|| name.clone());
+                let label_text: SharedString = if required.contains(name.as_str()) {
+                    heading.into()
+                } else {
+                    crate::tr_with("%{name} (optional)", &[("name", &heading)])
+                };
+                let opts = listed(p);
+                let control = if opts.is_empty() {
+                    div()
+                        .flex()
+                        .items_center()
+                        .min_h(px(32.))
+                        .px(px(12.))
+                        .bg(field_fill(true))
+                        .border_b_1()
+                        .border_color(theme::role(ColorRole::BorderSubtle01))
+                        .type_style(TypeStyle::BodyCompact01)
+                        .text_color(theme::role(ColorRole::TextDisabled))
+                        .child(crate::tr("Your answer"))
+                        .into_any_element()
+                } else {
+                    let defaults = default_choices(p, &opts);
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .children(opts.into_iter().map(|(val, label)| {
+                            let chosen = defaults.contains(&val);
+                            let (fill, frame) = u0ui::t3::timeline::option_colors(false, chosen);
+                            div()
+                                .flex()
+                                .items_center()
+                                .min_h(px(32.))
+                                .px(px(12.))
+                                .bg(fill)
+                                .when_some(frame, |d, c| d.border_2().border_color(c))
+                                .when(frame.is_none(), |d| {
+                                    d.border_1()
+                                        .border_color(theme::role(ColorRole::BorderSubtle01))
+                                })
+                                .type_style(TypeStyle::BodyCompact01)
+                                .text_color(theme::role(ColorRole::TextDisabled))
+                                .child(label)
+                        }))
+                        .into_any_element()
+                };
+                fields = fields.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .type_style(TypeStyle::Label01)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme::role(ColorRole::TextPrimary))
+                                .child(label_text),
+                        )
+                        .when_some(d_opt, |d, desc| {
+                            d.child(
+                                div()
+                                    .type_style(TypeStyle::Label01)
+                                    .text_color(theme::role(ColorRole::TextSecondary))
+                                    .child(desc),
+                            )
+                        })
+                        .child(control),
+                );
+            }
+        }
+        let primary_label = match &e.form {
+            Some(f) if f.properties.len() > 1 => crate::tr("Submit answers"),
+            Some(_) => crate::tr("Submit answer"),
+            None => crate::tr("Answer"),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .w_full()
+            .p(px(16.))
+            .bg(theme::role(ColorRole::Layer01))
+            .border_1()
+            .border_color(theme::role(ColorRole::BorderStrong01))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        CarbonGlyph::carbon(CarbonIcon::Chat)
+                            .size_length(px(16.))
+                            .color(theme::role(ColorRole::IconPrimary))
+                            .flex_none(),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .type_style(TypeStyle::BodyCompact01)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme::role(ColorRole::TextPrimary))
+                            .child(title),
+                    ),
+            )
+            .when(!e.message.trim().is_empty(), |d| {
+                d.child(
+                    div()
+                        .type_style(TypeStyle::Body01)
+                        .text_color(theme::role(ColorRole::TextPrimary))
+                        .child(e.message.clone()),
+                )
+            })
+            .when(has_fields, |d| d.child(fields))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        CarbonButton::new(
+                            SharedString::from(format!("elicit-guest-sub-{id}")),
+                            primary_label,
+                        )
+                        .variant(ButtonVariant::Primary)
+                        .size(ButtonSize::Sm)
+                        .disabled(true),
+                    )
+                    .child(
+                        CarbonButton::new(
+                            SharedString::from(format!("elicit-guest-dec-{id}")),
+                            crate::tr("Decline"),
+                        )
+                        .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::Sm)
+                        .disabled(true),
+                    ),
+            )
+            .child(note)
+            .into_any_element()
     }
 
     /// Inline card in the thread for an unanswered elicitation (`ThreadQuestions`
@@ -213,6 +491,14 @@ impl Desk {
         use u0ui::t3::timeline::{
             InputOption, InputQuestion, RequestCard, UserInputCard, UserInputTexts, option_colors,
         };
+        if let Some(guest_host) = self
+            .machine(s.host)
+            .filter(|m| m.host != crate::hub::Host::HERE && m.scope == crate::access::Scope::Read)
+            .or_else(|| self.guest_machine())
+            .map(|m| m.name.clone())
+        {
+            return self.guest_elicit_card(faces, s, e, &guest_host);
+        }
         let (agent, key, id) = (s.meta.agent.clone(), s.key, e.id);
         let short_name = self.short_name_of(&agent);
         let title = crate::tr_with("%{name} asks", &[("name", &short_name)]);

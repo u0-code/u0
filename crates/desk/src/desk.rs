@@ -195,10 +195,6 @@ pub struct Desk {
     /// What sessions used, by key, as their records say: read for the
     /// usage page.
     pub used: std::collections::HashMap<u64, Vec<crate::usage::Used>>,
-    /// The forms agents asked for, by the number each answer goes back
-    /// under, as questions to be answered over the composer.
-    pub forms:
-        std::collections::HashMap<u64, Entity<gpui::component::questionnaire::QuestionnaireState>>,
     /// When the projects were last fetched from their remotes.
     pub fetched: Option<std::time::Instant>,
     /// When ⌘Q was last pressed, not held.
@@ -637,7 +633,6 @@ impl Desk {
             speech: None,
             updates: updates::Updates::default(),
             used: std::collections::HashMap::new(),
-            forms: std::collections::HashMap::new(),
             quit_asked: None,
             tasks: tasks::Tasks::default(),
             flows: flows::Flows::default(),

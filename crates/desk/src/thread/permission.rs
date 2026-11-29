@@ -293,18 +293,19 @@ impl Desk {
         };
         let options: Vec<ApprovalOption> = asked.options.iter().map(option_of).collect();
         let (at, request) = (s.key, asked.id);
-        let mut card = ApprovalCard::options(SharedString::from(format!("{key}-ask")), options)
-            .kind(match (plan.is_some(), kind) {
-                (true, _) | (_, Some(ToolKind::Edit | ToolKind::Delete | ToolKind::Move)) => {
-                    ApprovalKind::File
-                }
-                (_, Some(ToolKind::Execute)) => ApprovalKind::Command,
-                _ => ApprovalKind::Permission,
-            })
-            .tool(asked.asker != Asker::Agent)
-            .title(title)
-            .provider(provider)
-            .facts(said.facts);
+        let mut card =
+            ApprovalCard::options(SharedString::from(format!("{key}-ask")), options.clone())
+                .kind(match (plan.is_some(), kind) {
+                    (true, _) | (_, Some(ToolKind::Edit | ToolKind::Delete | ToolKind::Move)) => {
+                        ApprovalKind::File
+                    }
+                    (_, Some(ToolKind::Execute)) => ApprovalKind::Command,
+                    _ => ApprovalKind::Permission,
+                })
+                .tool(asked.asker != Asker::Agent)
+                .title(title)
+                .provider(provider)
+                .facts(said.facts);
         if let Some(detail) = said.detail {
             card = card.detail(detail);
         }
@@ -349,6 +350,33 @@ impl Desk {
                 &format!("{key}-plan"),
                 plan,
                 cx,
+            ));
+        }
+        if let Some(guest_host) = self
+            .machine(s.host)
+            .filter(|m| m.host != crate::hub::Host::HERE && m.scope == crate::access::Scope::Read)
+            .or_else(|| self.guest_machine())
+            .map(|m| m.name.clone())
+        {
+            let primary_ix = u0ui::t3::timeline::default_option(&options);
+            let opts_row = div().flex().flex_wrap().items_start().gap(px(8.)).children(
+                options.iter().enumerate().map(|(i, opt)| {
+                    CarbonButton::new(
+                        SharedString::from(format!("{key}-guest-opt-{i}")),
+                        opt.label.clone(),
+                    )
+                    .variant(if primary_ix == Some(i) {
+                        ButtonVariant::Primary
+                    } else {
+                        ButtonVariant::Secondary
+                    })
+                    .size(ButtonSize::Md)
+                    .disabled(true)
+                }),
+            );
+            return card.editor(opts_row).note(crate::tr_with(
+                "Waiting for %{host} to answer.",
+                &[("host", &guest_host)],
             ));
         }
         let desk = cx.entity();

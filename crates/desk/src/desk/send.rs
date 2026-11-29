@@ -416,11 +416,8 @@ impl Desk {
                     answer: crate::acp::Answer::cancelled(form),
                 };
                 self.call(host, call);
-                if form {
-                    self.forms.remove(&request);
-                    if let Some(s) = self.sessions.at_mut(key) {
-                        s.elicit_answered(request, "Cancelled");
-                    }
+                if form && let Some(s) = self.sessions.at_mut(key) {
+                    s.elicit_answered(request, "Cancelled");
                 }
             }
             self.call(host, Call::Cancel { agent, session: id });
@@ -584,7 +581,6 @@ impl Desk {
             };
             self.call(host, call);
         }
-        self.forms.remove(&id);
         if let Some(s) = self.sessions.at_mut(key) {
             s.elicit_answered(id, words);
         }

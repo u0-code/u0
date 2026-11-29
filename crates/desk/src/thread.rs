@@ -1648,13 +1648,13 @@ impl Desk {
     }
 
     /// Whether `tool` is open: collapsed by default in `Normal` / `Thinking`
-    /// unless clicked open, and open by default in `View::Verbose`.
+    /// unless revealed, and open by default in `View::Verbose`.
     fn tool_open(&self, session: u64, tool: &Tool) -> bool {
         if !has_body(tool) {
             return false;
         }
-        let default_open = self.settings.view == crate::settings::View::Verbose;
-        default_open != self.expanded.contains(&tool_key(session, tool))
+        self.settings.view == crate::settings::View::Verbose
+            || self.expanded.contains(&tool_key(session, tool))
     }
 
     /// A turn's `WorkLog`: uses `u0ui::t3::timeline::WorkLog` directly for
@@ -1670,13 +1670,13 @@ impl Desk {
     ) -> AnyElement {
         let toggle = fold::turn_key(s.key, w.from);
         let is_guest = self.guest_machine().is_some();
+        let is_revealed = self.expanded.contains(&toggle);
         let elapsed = if w.live {
             s.since.map_or(0, |t| t.elapsed().as_secs())
         } else {
             w.secs.unwrap_or(0)
         };
         let pure_summary = w.children.is_empty()
-            && !is_guest
             && w.steps.iter().all(|&idx| {
                 matches!(
                     &s.items[idx],
@@ -1723,9 +1723,16 @@ impl Desk {
                     Some(entry)
                 })
                 .collect();
-            return WorkLog::new(SharedString::from(toggle), entries, elapsed)
+            let log_id = SharedString::from(format!(
+                "{toggle}-{:?}-{}-{}",
+                self.settings.view,
+                u8::from(w.live),
+                u8::from(is_revealed),
+            ));
+            return WorkLog::new(log_id, entries, elapsed)
                 .default_open(w.open)
                 .live(w.live)
+                .interactive(!is_guest)
                 .texts(WorkLogTexts {
                     worked: crate::tr("Worked for "),
                     working: crate::tr("Working for "),
@@ -1797,10 +1804,10 @@ impl Desk {
         for &idx in &w.steps {
             match &s.items[idx] {
                 Item::Thought { text, secs } => {
-                    list = list.child(self.work_thought(s, idx, text, *secs));
+                    list = list.child(self.work_thought(s, idx, w.live, is_guest, text, *secs));
                 }
                 Item::Tool(tool) => {
-                    list = list.child(self.work_tool(faces, s, tool, cx));
+                    list = list.child(self.work_tool(faces, s, w.live, tool, cx));
                 }
                 _ => {}
             }
@@ -1827,15 +1834,32 @@ impl Desk {
             .into_any_element()
     }
 
-    fn work_thought(&self, s: &Session, idx: usize, text: &str, secs: Option<u64>) -> AnyElement {
-        let key = format!("think-{}-{idx}", s.key);
-        let default_open = matches!(
+    fn work_thought(
+        &self,
+        s: &Session,
+        item_ix: usize,
+        turn_live: bool,
+        is_guest: bool,
+        text: &str,
+        secs: Option<u64>,
+    ) -> AnyElement {
+        let is_revealed = self.expanded.contains(&format!("{}-{item_ix}", s.key));
+        let key = format!(
+            "think-{}-{item_ix}-{:?}-{}-{}",
+            s.key,
             self.settings.view,
-            crate::settings::View::Thinking | crate::settings::View::Verbose
+            u8::from(turn_live),
+            u8::from(is_revealed),
         );
+        let default_open = is_revealed
+            || matches!(
+                self.settings.view,
+                crate::settings::View::Thinking | crate::settings::View::Verbose
+            );
         let mut block = ThinkingBlock::new(SharedString::from(key))
             .live(secs.is_none())
             .default_open(default_open)
+            .interactive(!is_guest)
             .texts(ThinkingBlockTexts {
                 thinking: crate::tr("Thinking"),
                 thought_for: crate::tr("Thought for"),
@@ -1851,11 +1875,13 @@ impl Desk {
         &self,
         faces: &Faces,
         s: &Session,
+        turn_live: bool,
         tool: &Tool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let call = &tool.call;
         let key = tool_key(s.key, tool);
+        let is_revealed = self.expanded.contains(&key);
         let row = row_of(tool, &s.meta.folder);
         let default_open = self.tool_open(s.key, tool);
         let running = matches!(
@@ -1929,13 +1955,22 @@ impl Desk {
             && tool.external_url().is_none()
             && tool.output_facts().is_empty()
         {
-            let mut block = CommandOutputBlock::new(
-                SharedString::from(format!("{key}-cmd")),
-                cmd_text,
-                out_text.clone(),
-            )
-            .running(running)
-            .labels(crate::tr("Running"), crate::tr("Stopped"));
+            let parsed_out = output::lines(&out_text);
+            let has_out = !parsed_out.is_empty();
+            let cmd_id = SharedString::from(format!(
+                "{key}-cmd-{}-{}-{:?}-{}",
+                u8::from(!out_text.is_empty() && has_out),
+                u8::from(failed),
+                self.settings.view,
+                u8::from(is_revealed),
+            ));
+            let mut block = CommandOutputBlock::new(cmd_id, cmd_text, SharedString::default())
+                .running(running)
+                .interactive(has_out && !is_guest)
+                .labels(crate::tr("Running"), crate::tr("Stopped"));
+            if has_out {
+                block = block.body(output::printed_toggle(faces, &out_text, true, None, None));
+            }
             if let Some(s) = secs {
                 block = block.duration(CommandDuration::Seconds(s));
             }
@@ -1983,7 +2018,7 @@ impl Desk {
                         )),
                     );
             }
-            if !out_text.is_empty() && !is_guest {
+            if has_out && !is_guest {
                 has_actions = true;
                 let call_id = call.tool_call_id.clone();
                 actions = actions.child(
@@ -2222,15 +2257,32 @@ impl Desk {
             body_items.push(table.into_any_element());
         }
 
-        let mut fold = ToolCallFold::new(SharedString::from(key), fold_kind)
+        let locations: Vec<SharedString> = Vec::new();
+        let can_expand = (!body_items.is_empty() || !locations.is_empty()) && !is_guest;
+        let fold_id = SharedString::from(format!(
+            "{key}-{:?}-{}-{}-{}",
+            self.settings.view,
+            u8::from(turn_live),
+            u8::from(is_revealed),
+            u8::from(!body_items.is_empty()),
+        ));
+        let verb = if is_cmd {
+            SharedString::default()
+        } else {
+            row.verb.map_or_else(SharedString::default, crate::tr)
+        };
+        let mut fold = ToolCallFold::new(fold_id, fold_kind)
+            .verb(verb)
             .title(fold_title)
+            .locations(locations)
             .status(fold_status)
             .default_open(default_open)
+            .interactive(can_expand)
             .texts(ToolCallFoldTexts {
                 failed: crate::tr("failed"),
             });
-        if !is_cmd && let Some(said) = row.verb {
-            fold = fold.verb(crate::tr(said));
+        if call.kind == ToolKind::Other {
+            fold = fold.icon(CarbonIcon::Function);
         }
         if added + gone > 0 && !is_cmd {
             fold = fold.added(added).removed(gone);

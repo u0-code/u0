@@ -148,7 +148,7 @@ pub fn project(s: &Session, expanded: &HashSet<String>, view: View) -> Vec<Line>
                     let live =
                         going && turn_end == s.items.len() && k == turn_end && turn_secs.is_none();
                     let open = live
-                        || matches!(view, View::Quiet | View::Verbose)
+                        || matches!(view, View::Thinking | View::Quiet | View::Verbose)
                         || expanded.contains(&turn_key(s.key, run_start));
                     raw.push((
                         run_start,
@@ -290,6 +290,12 @@ mod tests {
         let verbose = project(&s, &HashSet::new(), View::Verbose);
         assert!(matches!(
             verbose[3],
+            Line::Work(WorkGroup { open: true, .. })
+        ));
+
+        let thinking = project(&s, &HashSet::new(), View::Thinking);
+        assert!(matches!(
+            thinking[3],
             Line::Work(WorkGroup { open: true, .. })
         ));
 

@@ -34221,3 +34221,13 @@ _version: 2
   pt-BR: "Enviar"
   ru: "Отправить"
   sv: "Pusha"
+"Waiting for %{host} to answer.":
+  zh-CN: "正在等待 %{host} 回复。"
+  de: "Warten auf Antwort von %{host}."
+  es: "Esperando respuesta de %{host}."
+  fr: "En attente de la réponse de %{host}."
+  ja: "%{host} の応答を待っています。"
+  ko: "%{host}의 응답을 기다리는 중입니다."
+  pt-BR: "Aguardando resposta de %{host}."
+  ru: "Ожидание ответа от %{host}."
+  sv: "Väntar på svar från %{host}."
