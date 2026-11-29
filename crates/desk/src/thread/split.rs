@@ -234,9 +234,8 @@ impl Desk {
                 BoxShadow::new(px(0.), px(-1.), theme::role(ColorRole::BorderInteractive)).inset(),
             ]);
         }
-        // The layout buttons stand over the right column, while it shows.
         if left_inset > 20. && !self.left_shown {
-            bar = bar.child(Self::sidebar_folded(!self.panes.right, cx));
+            bar = bar.child(Self::sidebar_folded(cx));
         }
         let title_color = if focused {
             theme::role(ColorRole::TextPrimary)

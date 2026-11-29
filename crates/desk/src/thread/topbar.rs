@@ -61,13 +61,10 @@ impl Desk {
         }
         let mut left = div();
         let mut right = div();
-        // Folded away, the sidebar leaves New thread at the bar's start,
-        // where its head stood, and its toggle where the bar has no layout
-        // buttons to show it.
+        // Folded away, the sidebar leaves its toggle and New thread at the
+        // bar's start, where its head stood.
         if !left_shown {
-            let laid_out =
-                self.page == Page::Thread && self.guest_machine().is_none() && !no_projects;
-            left = left.child(Self::sidebar_folded(!laid_out, cx));
+            left = left.child(Self::sidebar_folded(cx));
         }
         match &self.page {
             Page::Thread => {
@@ -568,25 +565,41 @@ impl Desk {
         )
     }
 
-    /// The sidebar, the terminal and the right column, each lit while it
-    /// shows (`PanelLayoutControls`): the top bar's, and the side chat's
-    /// Inspecting bar's.
-    pub(crate) fn layout_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        use u0ui::t3::shell::{LayoutPanel, PanelLayoutControls};
-        let desk = cx.entity();
-        PanelLayoutControls::new("layout")
-            .sidebar(self.left_shown)
-            .terminal(
-                self.drawer.open && self.session().is_some() && self.guest_machine().is_none(),
+    /// The terminal and the right column, each lit while it shows: the top
+    /// bar's, and the side chat's Inspecting bar's.
+    pub(crate) fn layout_controls(&self, cx: &mut Context<Self>) -> Div {
+        let terminal_open =
+            self.drawer.open && self.session().is_some() && self.guest_machine().is_none();
+        let right_open = self.panes.right && self.session().is_some();
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(4.))
+            .child(
+                Button::new(
+                    "layout-terminal",
+                    crate::keys::hint(cx, "Terminal", "drawer"),
+                )
+                .variant(ButtonVariant::Ghost)
+                .size(ButtonSize::Sm)
+                .icon(CarbonIcon::Terminal)
+                .icon_only(true)
+                .selected(terminal_open)
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_drawer(window, cx))),
             )
-            .right_panel(self.panes.right && self.session().is_some())
-            .on_toggle(move |panel, window, cx| {
-                desk.update(cx, |this, cx| match panel {
-                    LayoutPanel::Sidebar => this.toggle_sidebar(window, cx),
-                    LayoutPanel::Terminal => this.toggle_drawer(window, cx),
-                    LayoutPanel::Right => this.toggle_aside(window, cx),
-                });
-            })
+            .child(
+                Button::new(
+                    "layout-right",
+                    crate::keys::hint(cx, "Show or hide the right column", "right_column"),
+                )
+                .variant(ButtonVariant::Ghost)
+                .size(ButtonSize::Sm)
+                .icon(CarbonIcon::RightPanelOpen)
+                .icon_only(true)
+                .selected(right_open)
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_aside(window, cx))),
+            )
     }
 
     /// The command box: what the palette (⌘K) looks through, and its key;

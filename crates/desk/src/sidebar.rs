@@ -152,8 +152,8 @@ impl Desk {
     }
 
     /// Unified 38px sidebar header (`sb-top`): clears the macOS traffic
-    /// lights and right-aligns three `32×32` ghost icon buttons (`Back`,
-    /// `Forward`, and `New thread`).
+    /// lights, places the sidebar toggle on the left, and right-aligns
+    /// `Back`, `Forward`, and `New thread`.
     fn sidebar_head(&self, lights: f32, cx: &mut Context<Self>) -> Div {
         let desk_back = cx.entity();
         let desk_fwd = cx.entity();
@@ -163,7 +163,8 @@ impl Desk {
             .items_center()
             .h(px(TOPBAR))
             .pl(px(lights))
-            .pr(px(8.))
+            .pr(px(4.))
+            .child(Self::sidebar_toggle_button(true, cx))
             .child(div().flex_1())
             .child(
                 div()
@@ -196,30 +197,35 @@ impl Desk {
             )
     }
 
-    /// What stands at the start of a bar while the sidebar is hidden:
-    /// New thread, and Show the sidebar where no layout buttons
-    /// (`layout_controls`) are drawn to show it (`App`: one control each).
-    pub(crate) fn sidebar_folded(show: bool, cx: &mut Context<Self>) -> Div {
+    /// Show or hide the sidebar (⌘B): at the start of the sidebar's head
+    /// while open, and at the same spot on the top bar while hidden.
+    fn sidebar_toggle_button(open: bool, cx: &mut Context<Self>) -> CarbonButton {
         let desk = cx.entity();
+        CarbonButton::new(
+            if open { "sb-hide" } else { "sb-show" },
+            crate::keys::hint(cx, "Show or hide the sidebar", "toggle_sidebar"),
+        )
+        .variant(ButtonVariant::Ghost)
+        .size(ButtonSize::Sm)
+        .icon(if open {
+            CarbonIcon::SidePanelClose
+        } else {
+            CarbonIcon::SidePanelOpen
+        })
+        .icon_only(true)
+        .on_click(move |_, window, cx| {
+            desk.update(cx, |d, cx| d.toggle_sidebar(window, cx));
+        })
+    }
+
+    /// What stands at the start of a bar while the sidebar is hidden:
+    /// Show the sidebar and New thread.
+    pub(crate) fn sidebar_folded(cx: &mut Context<Self>) -> Div {
         div()
             .flex()
             .flex_none()
             .items_center()
-            .when(show, |strip| {
-                strip.child(
-                    CarbonButton::new(
-                        "sb-show",
-                        crate::keys::hint(cx, "Show the sidebar", "toggle_sidebar"),
-                    )
-                    .variant(ButtonVariant::Ghost)
-                    .size(ButtonSize::Sm)
-                    .icon(CarbonIcon::SidePanelOpen)
-                    .icon_only(true)
-                    .on_click(move |_, window, cx| {
-                        desk.update(cx, |d, cx| d.toggle_sidebar(window, cx));
-                    }),
-                )
-            })
+            .child(Self::sidebar_toggle_button(false, cx))
             .child(Self::new_thread_button(cx))
     }
 
