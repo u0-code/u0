@@ -32,7 +32,7 @@ use crate::{
     figures,
     fonts::Faces,
     session::Picture,
-    style::{H1, H2, H3, PROSE, prose_line},
+    style::{H1, H2, H3, code_size, prose_line, text_size},
     theme, ui,
 };
 
@@ -68,7 +68,9 @@ pub fn render_highlighted(
     // A code block wraps: the kit's cannot scroll sideways, its lines laid
     // out no wider than the block. Its first line starts under the buttons
     // in its corner, as under the kit's own label there.
-    let code_block = StyleRefinement::default().pt(px(30.));
+    let code_block = StyleRefinement::default()
+        .pt(px(30.))
+        .text_size(px(code_size()));
     // A table fits the column: gpui-kit keeps its narrow columns (a
     // number, a name) whole and wraps its widest, and scrolls sideways only
     // past what wrapping can give. Carbon tables use 1px BorderSubtle01
@@ -81,6 +83,9 @@ pub fn render_highlighted(
         .border_b_1()
         .border_color(theme::role(theme::ColorRole::BorderSubtle01))
         .rounded(px(0.));
+    if let Some(max_w) = figures::diagram_max_width() {
+        table = table.max_w(px(max_w));
+    }
     table.overflow.x = Some(Overflow::Scroll);
     let table_head = StyleRefinement::default()
         .bg(theme::role(theme::ColorRole::LayerAccent01))
@@ -261,7 +266,7 @@ pub fn render_highlighted(
         .w_full()
         .min_w(px(0.))
         .font_family(faces.ui.clone())
-        .text_size(px(PROSE))
+        .text_size(px(text_size()))
         .line_height(px(prose_line()))
         .text_color(theme::text())
         .when_some(mouse_state, |d, (st, pt)| {

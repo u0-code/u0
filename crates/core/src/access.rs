@@ -393,6 +393,8 @@ impl Access {
 pub struct Roots {
     dirs: Vec<PathBuf>,
     sessions: std::collections::HashSet<(String, SessionId)>,
+    /// Whether pull request lists and details may be read over a read-only link.
+    pub pr_sharing: bool,
 }
 
 impl Roots {
@@ -405,6 +407,7 @@ impl Roots {
                 .filter_map(|r| std::fs::canonicalize(r).ok())
                 .collect(),
             sessions: std::collections::HashSet::default(),
+            pr_sharing: settings.pr_sharing,
         };
         let theirs: Vec<_> = (kept.iter()).filter(|m| roots.hold(&m.project)).collect();
         for meta in theirs {
@@ -437,6 +440,20 @@ impl Roots {
         use crate::proto::Call;
         if let Call::Search { records, .. } | Call::Used { records } = &mut call {
             records.retain(|(_, agent, id)| self.hold_session(agent, id));
+        }
+        if !self.pr_sharing
+            && matches!(
+                call,
+                Call::ReadPr { .. }
+                    | Call::PrText { .. }
+                    | Call::ListPrs { .. }
+                    | Call::Forge {
+                        kind: crate::github::Kind::Pr,
+                        ..
+                    }
+            )
+        {
+            return None;
         }
         let reads = call.reads()?;
         let may = reads.paths.iter().all(|p| self.hold(p))
@@ -784,5 +801,39 @@ pub(crate) mod tests {
         assert!(!dev.waiting);
         let now = crate::store::secs(std::time::SystemTime::now());
         assert!(dev.until.is_some_and(|u| u >= now + 6 * 86_400));
+    }
+
+    #[test]
+    fn pr_sharing_controls_whether_readers_may_query_pull_requests() {
+        use crate::proto::Call;
+        let home = tempfile::tempdir().unwrap();
+        let proj = home.path().join("repo");
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::write(
+            home.path().join("settings.json"),
+            serde_json::json!({"enabled": [], "folders": [&proj], "pr_sharing": false}).to_string(),
+        )
+        .unwrap();
+        let closed = Roots::of(home.path(), &[]);
+        assert!(
+            closed
+                .narrow(Call::ListPrs {
+                    folder: proj.clone()
+                })
+                .is_none()
+        );
+        std::fs::write(
+            home.path().join("settings.json"),
+            serde_json::json!({"enabled": [], "folders": [&proj], "pr_sharing": true}).to_string(),
+        )
+        .unwrap();
+        let shared = Roots::of(home.path(), &[]);
+        assert!(
+            shared
+                .narrow(Call::ListPrs {
+                    folder: proj.clone()
+                })
+                .is_some()
+        );
     }
 }

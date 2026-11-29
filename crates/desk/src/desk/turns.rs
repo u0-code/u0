@@ -312,8 +312,34 @@ impl Desk {
         }
     }
 
-    /// Do `action` where the session `key` works.
+    /// Do `action` where the session `key` works, prompting first when
+    /// `ask_before_push` is enabled and `action` pushes to `origin`.
     pub(crate) fn git_in(
+        &mut self,
+        key: u64,
+        action: crate::repo::GitAction,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(s) = self.sessions.at(key) else {
+            return;
+        };
+        let pushes = matches!(
+            action,
+            crate::repo::GitAction::CommitPush(_) | crate::repo::GitAction::PullRequest { .. }
+        );
+        if pushes
+            && self
+                .settings_in(Some(&super::Place::project_of(s)))
+                .ask_before_push
+        {
+            self.pending_push = Some((key, action));
+            cx.notify();
+            return;
+        }
+        self.run_git_in(key, action, cx);
+    }
+
+    pub(crate) fn run_git_in(
         &mut self,
         key: u64,
         action: crate::repo::GitAction,

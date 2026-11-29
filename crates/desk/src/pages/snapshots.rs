@@ -104,6 +104,7 @@ impl Desk {
                 desk_key_reset.update(cx, |this, cx| {
                     this.settings.snapshots.keys.clone_from(&key_def);
                     this.save_settings();
+                    this.settings_took(cx);
                     cx.notify();
                 });
             })
@@ -122,6 +123,7 @@ impl Desk {
                         desk_key.update(cx, |this, cx| {
                             this.settings.snapshots.keys = combo.to_string();
                             this.save_settings();
+                            this.settings_took(cx);
                             cx.notify();
                         });
                     }),
@@ -262,6 +264,7 @@ impl Desk {
                 reset.update(cx, |this, cx| {
                     *of(&mut this.settings.snapshots) = def;
                     this.save_settings();
+                    this.settings_took(cx);
                     cx.notify();
                 });
             })
@@ -269,6 +272,7 @@ impl Desk {
                 set.update(cx, |this, cx| {
                     *of(&mut this.settings.snapshots) = on;
                     this.save_settings();
+                    this.settings_took(cx);
                     cx.notify();
                 });
             })

@@ -64,6 +64,7 @@ u0 打开线程时，通过 ACP 的 `mcpServers` 把服务器作为一个要运�
 | `list_worktrees` | u0 为某个项目创建、位于其工作树文件夹中的工作树：每个的仓库、路径和分支。 | 任何智能体 |
 | `make_worktree` | 像新线程那样为项目创建一个工作树：从远程的默认分支开始，分支以 `about` 命名；返回它的路径和分支。 | u0 中的线程；先询问你 |
 | `remove_worktree` | 移除 u0 创建的一个工作树（`path`），除非有 u0 线程在其中工作，或其中有未提交的内容；它的分支会保留。 | u0 中的线程；先询问你 |
+| `u0_feedback` | 在开启 **设置 › 实验室 › 智能体反馈**（`agent_feedback`）时，将关于 u0 本身的结构化反馈（`summary`、`details`）记录到 `<home>/logs/agent-feedback.jsonl`。 | u0 中的线程；先询问你 |
 
 智能体不必一再调用 `events`：通过 `u0 --mcp` 连接的智能体可以订阅资源 `u0://events`（MCP 的 `subscriptions/listen`），每当有事发生，u0 都会告诉它（`notifications/resources/updated`），它再调用 `events` 即可。读取这个资源，得到的是最近发生的事。通过 HTTP 时每个请求各自独立，所以无从订阅。
 
@@ -71,7 +72,7 @@ u0 打开线程时，通过 ACP 的 `mcpServers` 把服务器作为一个要运�
 
 调用方有两类：
 
-- **u0 中的线程。** 它可以调用所有工具。会执行操作的工具（`delegate_task`、`open_pr`、`schedule_task`、`use_device`、`send_to_session`、`interrupt_session`、`organize_session`、`answer_request`、`add_project`、`review_pr`、`merge_pr`、`reply_to_thread`、`resolve_thread`、`rerun_ci`、`create_issue`、`comment_on_issue`、`set_issue_state`、`start_workflow`、`change_task`、`make_worktree`、`remove_worktree`）会先在该线程中用权限卡片询问你，这与智能体自身提问所用的卡片相同，有 **Allow**、**Always allow** 和 **Reject**。**Always allow** 在该线程中对该工具一直有效，直到线程的连接结束。`review_pr` 和 `merge_pr` 的卡片会写明拉取请求、它所在的仓库（以其地址）以及要做的全部事情：审阅结论，或合并方式、是否等检查通过，以及要删除的分支。`merge_pr`、`start_workflow`、`change_task`、`remove_worktree`、`answer_request` 和 `resolve_thread` 从不提供 **Always allow**：它们做的事无法撤销，而智能体读到的文字（拉取请求、CI 日志、代码）可能左右它向这些工具提出的请求。作用于另一个线程的工具（`send_to_session`、`interrupt_session`、`organize_session`、`answer_request`）也不提供：它的卡片会写明那个线程的标题、智能体和项目，而 **Always allow** 就等于允许它作用于任何线程。
+- **u0 中的线程。** 它可以调用所有工具。会执行操作的工具（`delegate_task`、`open_pr`、`schedule_task`、`use_device`、`send_to_session`、`interrupt_session`、`organize_session`、`answer_request`、`add_project`、`review_pr`、`merge_pr`、`reply_to_thread`、`resolve_thread`、`rerun_ci`、`create_issue`、`comment_on_issue`、`set_issue_state`、`start_workflow`、`change_task`、`make_worktree`、`remove_worktree`、`u0_feedback`）会先在该线程中用权限卡片询问你，这与智能体自身提问所用的卡片相同，有 **Allow**、**Always allow** 和 **Reject**。**Always allow** 在该线程中对该工具一直有效，直到线程的连接结束。`review_pr` 和 `merge_pr` 的卡片会写明拉取请求、它所在的仓库（以其地址）以及要做的全部事情：审阅结论，或合并方式、是否等检查通过，以及要删除的分支。`merge_pr`、`start_workflow`、`change_task`、`remove_worktree`、`answer_request` 和 `resolve_thread` 从不提供 **Always allow**：它们做的事无法撤销，而智能体读到的文字（拉取请求、CI 日志、代码）可能左右它向这些工具提出的请求。作用于另一个线程的工具（`send_to_session`、`interrupt_session`、`organize_session`、`answer_request`）也不提供：它的卡片会写明那个线程的标题、智能体和项目，而 **Always allow** 就等于允许它作用于任何线程。
 - **u0 之外的智能体**（见下文）。它可以读取：`list_sessions`、`read_session`、`read_diff`、`wait_for_turn`、`events`、`list_devices`、`device_screen`，以及上面每个列出、查找或读取的工具（它指定的文件夹必须在你的某个项目中，或是其工作树；它列出、读取、搜索、等待或得知的线程，都是在其中工作或开始的线程）。打开 **设置 › 智能体 › u0 之外的智能体可以执行操作**（`outside_acts`）后，它还可以 `send_to_session`、`interrupt_session`、`organize_session` 和 `answer_request`（只对这样的线程），每次都在那个线程的卡片上询问你，只有 **Allow** 和 **Reject**：u0 之外的每个智能体都用 `mcp.json` 中的同一个密钥进入，**Always allow** 会让它们全都获准，所以没有这一项。其他会执行操作或向你提问的工具会回答：只有 u0 线程中的智能体才能这样做。
 - **另一台 Mac 上的智能体**，通过已配对设备的连接访问这台 Mac 的工具（`--mcp --on`，见下文）：它可以读取，并在该设备允许的范围内执行操作（只读设备的智能体只能读取）。
 

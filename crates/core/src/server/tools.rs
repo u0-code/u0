@@ -809,6 +809,55 @@ impl Tools {
             _ => Err("The user was not asked".into()),
         }
     }
+
+    /// Record structured feedback from an agent about u0 itself into
+    /// `<home>/logs/agent-feedback.jsonl` when `Settings::agent_feedback` is on.
+    #[tool]
+    async fn u0_feedback(&self, Parameters(ask): Parameters<Feedback>) -> Result<String, String> {
+        let summary = ask.summary.trim().to_owned();
+        if summary.is_empty() {
+            return Err("Feedback summary cannot be empty.".into());
+        }
+        self.allowed(
+            "u0_feedback",
+            format!("Record u0 feedback: {summary}"),
+            &ask,
+        )
+        .await?;
+        let settings = crate::settings::Settings::load(&self.shared.home).0;
+        if !settings.agent_feedback {
+            return Err("Agent feedback is turned off in Settings › Labs.".into());
+        }
+        let home = self.shared.home.clone();
+        let details = ask.details.trim().to_owned();
+        off(move || -> Result<(), String> {
+            use std::io::Write as _;
+            crate::settings::keep_private(&home).map_err(|e| e.to_string())?;
+            let path = home.join("logs/agent-feedback.jsonl");
+            let entry = serde_json::json!({
+                "at": crate::store::secs(std::time::SystemTime::now()),
+                "summary": summary,
+                "details": details,
+            });
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .map_err(|e| e.to_string())?;
+            writeln!(file, "{entry}").map_err(|e| e.to_string())
+        })
+        .await??;
+        Ok("Recorded in logs/agent-feedback.jsonl.".into())
+    }
+}
+
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
+struct Feedback {
+    /// Short summary of the u0 bug, friction point or improvement.
+    summary: String,
+    /// Reproduction steps or context (never user secrets).
+    #[serde(default)]
+    details: String,
 }
 
 #[allow(
@@ -1409,6 +1458,7 @@ esac; done"#;
                 "send_to_session",
                 "set_issue_state",
                 "start_workflow",
+                "u0_feedback",
                 "use_device",
                 "wait_for_turn"
             ]

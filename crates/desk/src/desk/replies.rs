@@ -139,8 +139,35 @@ impl Desk {
             Msg::Event(host, e) => self.event(host, e, window, cx),
             Msg::Attached(attached) => {
                 self.composer.reading = self.composer.reading.saturating_sub(1);
+                let snap_text = self.pending_snapshot_text.take();
+                let snap_flash = std::mem::take(&mut self.pending_snapshot_flash);
                 if let Some(attached) = attached {
                     self.add_attached(attached, cx);
+                    if let Some(text) = snap_text {
+                        self.add_attached(
+                            super::mention::Attached::Text(super::mention::Chip::new(
+                                crate::session::Context::Paste,
+                                &text,
+                            )),
+                            cx,
+                        );
+                    }
+                    if snap_flash {
+                        self.snapshot_flash = true;
+                        let dur = if self.settings.snapshots.animations {
+                            std::time::Duration::from_millis(160)
+                        } else {
+                            std::time::Duration::from_millis(70)
+                        };
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(dur).await;
+                            let _ = this.update(cx, |d, cx| {
+                                d.snapshot_flash = false;
+                                cx.notify();
+                            });
+                        })
+                        .detach();
+                    }
                 }
                 // What waited for its pictures goes now.
                 if self.composer.reading == 0
@@ -155,7 +182,7 @@ impl Desk {
             Msg::Keys(Ok(yours)) => {
                 self.keys_refused = None;
                 cx.clear_key_bindings();
-                crate::keys::bind(cx, &yours);
+                crate::keys::bind(cx, &yours, &self.settings.snapshots);
                 self.keys_yours = yours;
             }
             Msg::Keys(Err(why)) => {
@@ -858,6 +885,22 @@ impl Desk {
             }
         }
         if ok {
+            if self.settings.announcements == crate::settings::Announcements::RepliesAndAlerts
+                && let Some(s) = self.sessions.at(key)
+            {
+                let spoken = s
+                    .items
+                    .iter()
+                    .rev()
+                    .find_map(|it| match it {
+                        crate::session::Item::Agent(t) if !t.trim().is_empty() => {
+                            Some(crate::ui::fit(t.trim(), 240))
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| format!("{} finished", self.name_of(&s.meta.agent)));
+                crate::macos::announce(&spoken);
+            }
             self.suggest_next(key);
         }
         self.refresh_git(key);
@@ -1120,6 +1163,9 @@ impl Desk {
         };
         let name = self.name_of(agent);
         let title = crate::ui::fit(&title, 40);
+        if self.settings.announcements != crate::settings::Announcements::Off {
+            crate::macos::announce(&format!("{name}: {}", crate::tr("Asks before it goes on")));
+        }
         if !self.settings.notify_on.asks {
             // Not told, as you asked.
         } else if self.behind {

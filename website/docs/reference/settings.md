@@ -36,10 +36,10 @@ Rules for the file:
 | `outside_acts` | bool | `false` | Whether an agent outside u0 may say something in a thread or stop its turn through [u0's tools](../tools-for-agents.md#access-levels), each asked of you there. **Settings › Agents › Agents outside u0 may act**. |
 | `no_tools` | list of agent ids | `[]` | Agents whose threads are not given [u0's tools](../tools-for-agents.md). The switch is on the agent's page. |
 | `check_agents` | bool | `true` | Read the ACP registry again every hour for newer agent versions. **About**. |
-| `hidden_models` | map: agent id → list of model ids | `{}` | Agent-listed models hidden from the model picker. |
-| `custom_agents` | map: id → `{name, command}` | `{}` | Standalone custom ACP agents added outside the ACP registry. |
+| `hidden_models` | map: agent id → list of model ids | `{}` | Agent-listed models hidden from the model picker and new-thread model menu. |
+| `custom_agents` | map: id → `{name, command}` | `{}` | Standalone custom ACP agents added outside the ACP registry, started by their command line. |
 | `health_check_mins` | number | `5` | Minutes between background agent health checks. |
-| `compact_idle` | bool | `true` | Compact idle threads in the background. |
+| `compact_idle` | bool | `true` | Release idle agent processes in the background so idle threads keep their records on disk and resume when written in. |
 
 ## Projects
 
@@ -108,7 +108,7 @@ Each entry of `prefs`:
 | `merge` | `"squash"`, `"merge"`, `"rebase"` | `"squash"` | How a pull request is merged from the right column. **Source control & issues**. |
 | `uncredit` | bool | `false` | Take agents' `Co-authored-by` lines and credit footers out of a squashed commit's message. **Source control & issues**. |
 | `worktree_from` | `"origin_default"`, `"local_main"`, `"current_branch"` | `"origin_default"` | What a new worktree starts from where its thread names no branch: the remote's default branch, fetched first; your own branch of that name; or `HEAD`. **Worktrees › New worktrees start from**. |
-| `branch_template` | string | `"{type}/{thread}"` | Branch naming template for new worktrees. |
+| `branch_template` | string | `"{type}/{thread}"` | Branch naming template for new worktrees (`{type}`, `{thread}`, `{user}`, `{date}`). |
 | `copy_untracked` | string | `""` | Untracked files of yours, commas between, each from the top of the repository (`.env, .env.local`), copied from your checkout into each new worktree; they may hold secrets. A name with `..`, an absolute path or a link out of the repository is left out. **Worktrees › Copy untracked files**. |
 | `worktree_cleanup` | `"when_archived"`, `"when_merged"`, `"never"` | `"when_archived"` | When finished worktrees are removed. |
 | `keep_dirty_worktrees` | bool | `true` | Skip worktrees with uncommitted changes during cleanup. |
@@ -266,21 +266,21 @@ writes for you (titles, branch names, commit messages, pull requests):
 | `cmd_click_urls` | bool | `true` | `⌘`-clicking a terminal URL opens it where pages open; `⌥⌘`-click, in your browser. |
 | `dev_server` | `"show"`, `"open"`, `"ignore"` | `"show"` | What happens when a dev server starts. |
 | `forward_port` | number | `41873` | First local port used when forwarding a remote dev server. **Browser › Dev servers › First port for forwarding**. |
-| `snapshots` | `{shortcut, keys, include_text, never_capture, sound, flash, animations}` | see defaults | Desktop window snapshot capture and feedback settings. |
+| `snapshots` | `{shortcut, keys, include_text, never_capture, sound, flash, animations}` | `shortcut: true`, `keys: "⌃+⇧+⌘+W"`, `include_text: false`, `never_capture: []`, `sound: false`, `flash: true`, `animations: true` | Desktop window snapshot shortcut, window metadata attachment, excluded app names (password managers and Keychain Access are always excluded), shutter sound and flash feedback. **Snapshots**. |
 | `use_devices` | bool | `true` | Offer the Devices tab in the right column. **Simulators & devices › Use devices**. |
 | `agent_devices` | `"ask"`, `"allow"`, `"off"` | `"ask"` | Whether agents may use the devices through u0's tools: each act asked in its thread, always allowed, or not at all. **Simulators & devices › Agents can use devices**. |
 | `local_simulators` | bool | `true` | An agent may start a device. **Simulators & devices › Agents start devices**. |
 | `max_simulators` | number | `2` | An agent may not start a device while this many run. **Simulators & devices › Devices running at once**. |
-| `machine_id` | `"color_and_name"`, `"name_only"`, `"off"` | `"color_and_name"` | How remote machines are marked in the title bar. |
+| `machine_id` | `"color_and_name"`, `"name_only"`, `"off"` | `"color_and_name"` | How machines are marked in the title bar. |
 | `hidden_servers` | list of strings | `[]` | Paired server names hidden from this window's sidebar. |
 | `pr_sharing` | bool | `false` | Share pull request state with read-only paired Macs. |
-| `phone_confirm`, `phone_live_activities`, `phone_dev_server` | bool | `false` | Preview toggles for paired phone features. |
-| `otlp_endpoint` | string or `null` | `null` | OpenTelemetry OTLP collector endpoint. |
-| `agent_feedback` | bool | `false` | Allow agents to file feedback about u0. |
+| `phone_confirm`, `phone_live_activities`, `phone_dev_server` | bool | `false` | Saved preview toggles for paired phone companion features (**Labs**). |
+| `otlp_endpoint` | string or `null` | `null` | Optional OpenTelemetry OTLP/HTTP JSON collector endpoint (`<endpoint>/v1/metrics`) exported alongside telemetry batches. **Telemetry**. |
+| `agent_feedback` | bool | `false` | Allow agents in u0 threads to record feedback about u0 via `u0_feedback` into `<home>/logs/agent-feedback.jsonl`, asking you first. **Labs**. |
 | `workflows_enabled` | bool | `true` | Enable multi-stage workflows. |
 | `skipped_runs_days` | number | `7` | Days concurrency-skipped runs remain in history. |
-| `fast_worktree` | bool | `true` | Clone worktrees with copy-on-write where supported. |
-| `simlock_pools` | bool | `false` | Lease simulators from shared Simlock pools. |
+| `fast_worktree` | bool | `true` | Use APFS copy-on-write (`cp -c`) on macOS when copying untracked files into new worktrees. **Labs**. |
+| `simlock_pools` | bool | `false` | Report shared Simlock simulator pool availability in `list_devices` when `SIMLOCK_SOCKET` or `simlock` is present. **Labs**. |
 
 ## Updates, logs, telemetry
 

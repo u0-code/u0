@@ -7,7 +7,7 @@
 
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU8, Ordering},
 };
 
 use gpui::{
@@ -32,6 +32,7 @@ use crate::{style::PROSE, theme};
 /// Whether `$…$` and `$$…$$` are set as formulas: the settings' choice,
 /// set as the window is drawn, as t3code's "Render math".
 static MATH: AtomicBool = AtomicBool::new(false);
+static DIAGRAM_WIDTH: AtomicU8 = AtomicU8::new(0);
 
 pub fn set_math(on: bool) {
     MATH.store(on, Ordering::Relaxed);
@@ -39,6 +40,23 @@ pub fn set_math(on: bool) {
 
 pub fn math() -> bool {
     MATH.load(Ordering::Relaxed)
+}
+
+pub fn set_diagram_width(width: crate::settings::DiagramWidth) {
+    let raw = match width {
+        crate::settings::DiagramWidth::ChatWidth => 0,
+        crate::settings::DiagramWidth::Wide => 1,
+        crate::settings::DiagramWidth::Full => 2,
+    };
+    DIAGRAM_WIDTH.store(raw, Ordering::Relaxed);
+}
+
+pub fn diagram_max_width() -> Option<f32> {
+    match DIAGRAM_WIDTH.load(Ordering::Relaxed) {
+        0 => Some(720.),
+        1 => Some(880.),
+        _ => None,
+    }
 }
 
 /// What a figure is made of.
@@ -240,7 +258,12 @@ fn tex(source: &str, display: bool, colour: gpui::Rgba) -> Result<(String, f32),
         ..ratex_layout::LayoutOptions::default()
     };
     let laid = ratex_layout::layout(&nodes, &options);
-    let size = if display { 20. } else { f64::from(PROSE) };
+    let base_text = f64::from(crate::style::text_size());
+    let size = if display {
+        base_text * (20. / f64::from(PROSE))
+    } else {
+        base_text
+    };
     let svg = ratex_svg::render_to_svg(
         &ratex_layout::to_display_list(&laid),
         &ratex_svg::SvgOptions {
@@ -271,6 +294,7 @@ fn block(figure: &Figure, cx: &App) -> gpui::AnyElement {
                 let copy_src = figure.source.clone();
                 div()
                     .w_full()
+                    .when_some(diagram_max_width(), |el, max_w| el.max_w(px(max_w)))
                     .bg(theme::role(ColorRole::Layer01))
                     .border_1()
                     .border_color(theme::role(ColorRole::BorderSubtle01))

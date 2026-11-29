@@ -164,6 +164,11 @@ impl Desk {
     /// (when `settings.in_app_notify` is on) into the Carbon toast stack.
     pub(crate) fn show_notices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for n in std::mem::take(&mut self.notices) {
+            if self.settings.announcements != crate::settings::Announcements::Off
+                && (n.kind == Kind::Error || matches!(n.way, Some(Way::Asks(_))))
+            {
+                crate::macos::announce(&n.text);
+            }
             if n.system {
                 let note = Self::system_notification(&n, cx);
                 window.push_notification(note, cx);

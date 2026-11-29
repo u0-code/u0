@@ -360,7 +360,14 @@ impl Server {
         server.sharing().window = window;
         server.share_as_kept(false);
         server.shared.schedule();
-        server.shared.go_on();
+        if crate::settings::Settings::load(&server.shared.home)
+            .0
+            .continue_after_restart
+        {
+            server.shared.go_on();
+        } else {
+            server.shared.pause_interrupted();
+        }
         server.shared.serve_tools();
         server.shared.telemetry.start();
         server
@@ -844,8 +851,11 @@ impl Server {
                 left_out,
                 key,
             } => {
-                let send = self.shared.send.clone();
-                self.off(move || repo::git_action(&dir, action, &prefix, &left_out, key, &*send));
+                let (home, send) = (self.shared.home.clone(), self.shared.send.clone());
+                self.off(move || {
+                    let own = crate::settings::Settings::load(&home).0.of(&dir);
+                    repo::git_action_with(&dir, action, &prefix, &left_out, key, &own, &*send)
+                });
             }
             Call::DropCheckpoints { dir, uid } => {
                 acp::runtime().spawn_blocking(move || git::drop_checkpoints(&dir, &uid));
@@ -1398,18 +1408,28 @@ impl Server {
             delete,
             close,
         } = order;
-        let (running, send, writing) = (
+        let (running, send, writing, home) = (
             self.running(&agent),
             self.shared.send.clone(),
             self.shared.writing.clone(),
+            self.shared.home.clone(),
         );
         acp::runtime().spawn(async move {
             let made = ask.clone();
             let result = async {
                 let agent = running.ok_or("the agent is not running")?;
-                let prompt = tokio::task::spawn_blocking(move || made.prompt(&yours))
-                    .await
-                    .map_err(|e| e.to_string())??;
+                let prompt = tokio::task::spawn_blocking(move || {
+                    let s = crate::settings::Settings::load(&home).0;
+                    let own = match &made {
+                        writer::Ask::Commit { dir }
+                        | writer::Ask::Pr { dir, .. }
+                        | writer::Ask::Guide { dir, .. } => s.of(dir),
+                        _ => s,
+                    };
+                    made.prompt_with(&yours, own.commit_style, own.pr_templates)
+                })
+                .await
+                .map_err(|e| e.to_string())??;
                 let opened = agent
                     .request(NewSessionRequest::new(dir))
                     .await

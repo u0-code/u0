@@ -112,6 +112,47 @@ pub fn chime() {
 #[cfg(not(target_os = "macos"))]
 pub fn chime() {}
 
+/// Announce `text` to macOS `VoiceOver` (`NSAccessibilityAnnouncementRequestedNotification`).
+#[cfg(target_os = "macos")]
+pub fn announce(text: &str) {
+    use objc2::{MainThreadMarker, runtime::AnyObject};
+    use objc2_app_kit::NSApplication;
+    use objc2_foundation::{NSDictionary, NSNumber, NSString};
+
+    #[link(name = "AppKit", kind = "framework")]
+    unsafe extern "C" {
+        fn NSAccessibilityPostNotificationWithUserInfo(
+            element: &AnyObject,
+            notification: &NSString,
+            user_info: Option<&NSDictionary<NSString, AnyObject>>,
+        );
+    }
+
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    let k_msg = NSString::from_str("AXAnnouncementKey");
+    let k_prio = NSString::from_str("AXPriorityKey");
+    let notif = NSString::from_str("AXAnnouncementRequested");
+    let msg = NSString::from_str(trimmed);
+    let prio = NSNumber::new_isize(90);
+    let msg_obj: &AnyObject = msg.as_ref();
+    let prio_obj: &AnyObject = prio.as_ref();
+    let info = NSDictionary::from_slices(&[&*k_msg, &*k_prio], &[msg_obj, prio_obj]);
+    // SAFETY: called on the main thread (`mtm`) with valid Foundation objects.
+    unsafe {
+        NSAccessibilityPostNotificationWithUserInfo(app.as_ref(), &notif, Some(&info));
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn announce(_: &str) {}
+
 /// An open user window on the desktop, for capturing into the composer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowInfo {

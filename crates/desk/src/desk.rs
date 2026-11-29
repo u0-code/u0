@@ -66,7 +66,6 @@ use crate::{
     registry::{self, Registry},
     session::{Session, State},
     settings::{self, Settings},
-    style::BODY,
     theme,
 };
 
@@ -233,6 +232,16 @@ pub struct Desk {
     /// What waits to be asked before it is done: the question, the
     /// action and its sessions.
     pub confirming: Option<(String, lists::Undone, Vec<u64>)>,
+    /// Message waiting for Queue vs Steer choice when `ask_follow_up` is on.
+    pub pending_follow_up: Option<(u64, String)>,
+    /// Git push/PR action waiting for confirmation when `ask_before_push` is on.
+    pub pending_push: Option<(u64, crate::repo::GitAction)>,
+    /// Window metadata waiting for an in-flight snapshot capture (`include_text`).
+    pub pending_snapshot_text: Option<String>,
+    /// Whether the in-flight snapshot should flash the window on completion.
+    pub pending_snapshot_flash: bool,
+    /// Brief white flash overlay after a desktop snapshot completes.
+    pub snapshot_flash: bool,
     /// The session being taken back to one of your messages: the fork
     /// made for it takes its place.
     pub rewinding: Option<u64>,
@@ -643,6 +652,11 @@ impl Desk {
             rename,
             undo: None,
             confirming: None,
+            pending_follow_up: None,
+            pending_push: None,
+            pending_snapshot_text: None,
+            pending_snapshot_flash: false,
+            snapshot_flash: false,
             waiting: Vec::new(),
             rewinding: None,
             asking_beside: None,
@@ -1778,13 +1792,15 @@ impl Desk {
         // The split's rail stands beside the right column; the whole
         // review keeps the sidebar away.
         let rail = if self.split.is_some() { 40. } else { 0. };
+        let hide_details = self.settings.thread_details == settings::ThreadDetails::Hidden
+            && self.surface() == Some(Surface::Details);
         let (left_beside, left_over, right_shown, right_beside) = columns_for(
             width,
             left,
             self.right_width() + rail,
             !self.settings.sidebar_hidden,
             self.panes,
-            thread_page,
+            thread_page && !hide_details,
         );
         let review_whole = self.panes.whole && thread_page && self.surface() == Some(Surface::Diff);
         (
@@ -1849,6 +1865,8 @@ impl Desk {
             theme::set_light(self.settings.look == settings::Look::Light, cx);
         }
         mirror(&self.settings, cx);
+        cx.clear_key_bindings();
+        crate::keys::bind(cx, &self.keys_yours, &self.settings.snapshots);
         // Diffs read again, spacing in or out.
         if let Some(key) = self.current {
             self.refresh_diffs(key);
@@ -2131,7 +2149,7 @@ impl Desk {
         let (yours, refused) = crate::keys::yours(&self.home);
         if refused.is_none() {
             cx.clear_key_bindings();
-            crate::keys::bind(cx, &yours);
+            crate::keys::bind(cx, &yours, &self.settings.snapshots);
             self.keys_yours = yours;
         }
         self.keys_refused = refused;
@@ -2283,7 +2301,35 @@ impl Render for Desk {
         }
         let wanted_title = match (&self.page, self.session()) {
             (Page::Thread, Some(s)) if !s.items.is_empty() || s.meta.renamed => {
-                format!("u0 — {}", s.shown_title())
+                let status_suffix = if self.settings.title_status {
+                    if lists::needs_you_why(s).is_some() {
+                        Some(crate::tr("Needs you"))
+                    } else if matches!(
+                        s.state,
+                        crate::session::State::Working | crate::session::State::Opening
+                    ) {
+                        Some(crate::tr("Working"))
+                    } else if matches!(s.state, crate::session::State::Broken(_))
+                        || matches!(
+                            lists::status(s),
+                            Some(lists::Status::Failed | lists::Status::Limited)
+                        )
+                    {
+                        Some(crate::tr("Failed"))
+                    } else if s.meta.flags.settled.is_some()
+                        || lists::status(s) == Some(lists::Status::Done)
+                    {
+                        Some(crate::tr("Done"))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                match status_suffix {
+                    Some(st) => format!("u0 — {} · {st}", s.shown_title()),
+                    None => format!("u0 — {}", s.shown_title()),
+                }
             }
             _ => String::from("u0"),
         };
@@ -2322,7 +2368,7 @@ impl Render for Desk {
                 .size_full()
                 .bg(theme::bg())
                 .font_family(faces.ui.clone())
-                .text_size(px(BODY))
+                .text_size(px(crate::style::text_size()))
                 .text_color(theme::text())
                 .child(self.welcome_view(&faces, lights, cx))
                 .children(self.telemetry_consent_overlay(window, cx))
@@ -2512,7 +2558,7 @@ impl Render for Desk {
             )
             .bg(theme::bg())
             .font_family(faces.ui.clone())
-            .text_size(px(BODY))
+            .text_size(px(crate::style::text_size()))
             .text_color(theme::text())
             .when(left_beside, |d| {
                 d.child(self.sidebar(&faces, lights, left, window, cx))
@@ -2551,12 +2597,106 @@ impl Render for Desk {
             })
             .children(self.pairing_dialog_overlay(window, cx))
             .children(self.telemetry_consent_overlay(window, cx))
+            .children(self.follow_up_dialog_overlay(cx))
+            .children(self.push_confirm_dialog_overlay(cx))
             .children(self.palette_overlay(window, cx))
             .children(self.notices_overlay(window, cx))
+            .when(self.snapshot_flash, |d| {
+                d.child(div().absolute().inset_0().bg(gpui::white().opacity(0.32)))
+            })
     }
 }
 
 impl Desk {
+    fn follow_up_dialog_overlay(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        use u0ui::components::{Dialog, DialogSize};
+        let (key, text) = self.pending_follow_up.clone()?;
+        let (desk_open, desk_steer, desk_queue) = (cx.entity(), cx.entity(), cx.entity());
+        let cancel_text = text.clone();
+        let steer_text = text.clone();
+        let queue_text = text;
+        Some(
+            Dialog::new("ask-follow-up-dialog")
+                .open(true)
+                .size(DialogSize::Sm)
+                .title(crate::tr("Send while this turn is running?"))
+                .close_label(crate::tr("Close"))
+                .secondary_text(crate::tr("Queue after turn"))
+                .primary_text(crate::tr("Steer now"))
+                .on_open_change(move |open, window, cx| {
+                    if !open {
+                        let restore = cancel_text.clone();
+                        desk_open.update(cx, |this, cx| {
+                            if this.pending_follow_up.take().is_some() {
+                                this.put_line(&restore, window, cx);
+                            }
+                            cx.notify();
+                        });
+                    }
+                })
+                .on_secondary(move |_, cx| {
+                    let msg = queue_text.clone();
+                    desk_queue.update(cx, |this, cx| {
+                        this.pending_follow_up = None;
+                        this.follow_up(key, &msg, false, cx);
+                    });
+                })
+                .on_primary(move |_, cx| {
+                    let msg = steer_text.clone();
+                    desk_steer.update(cx, |this, cx| {
+                        this.pending_follow_up = None;
+                        this.follow_up(key, &msg, true, cx);
+                    });
+                })
+                .child(
+                    div()
+                        .text_color(theme::text2())
+                        .child(crate::tr(
+                            "Choose whether to steer the running turn now or queue this message for when it finishes.",
+                        )),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn push_confirm_dialog_overlay(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        use u0ui::components::alert_dialog::AlertDialog;
+        let (key, action) = self.pending_push.clone()?;
+        let branch = self
+            .sessions
+            .at(key)
+            .and_then(|s| s.branch.as_deref())
+            .unwrap_or("HEAD");
+        let desc = crate::tr_with("Pushes %{branch} to origin.", &[("branch", &branch)]);
+        let (desk_open, desk_act) = (cx.entity(), cx.entity());
+        Some(
+            AlertDialog::new("ask-before-push-dialog")
+                .open(true)
+                .danger(false)
+                .title(crate::tr("Push branch to origin?"))
+                .description(desc)
+                .action_text(crate::tr("Push"))
+                .cancel_text(crate::tr("Cancel"))
+                .close_label(crate::tr("Close"))
+                .on_open_change(move |open, _, cx| {
+                    if !open {
+                        desk_open.update(cx, |this, cx| {
+                            this.pending_push = None;
+                            cx.notify();
+                        });
+                    }
+                })
+                .on_action(move |_, cx| {
+                    let next = action.clone();
+                    desk_act.update(cx, |this, cx| {
+                        this.pending_push = None;
+                        this.run_git_in(key, next, cx);
+                    });
+                })
+                .into_any_element(),
+        )
+    }
+
     /// Open a file the agent named (`src/a.rs`, `/x/y.rs:12`), from the
     /// folder of the session on screen, in your editor.
     pub fn open_named(&self, named: &str) {
@@ -2715,21 +2855,42 @@ pub const EDITORS: [(&str, &str); 4] = [
 /// Set what the settings say where it is read as the window is drawn,
 /// not from the settings: as u0 starts and as they change.
 fn mirror(settings: &settings::Settings, cx: &mut gpui::App) {
+    u0ui::density::set_density(
+        cx,
+        match settings.density {
+            settings::Density::Comfortable => u0ui::density::Density::Comfortable,
+            settings::Density::Compact => u0ui::density::Density::Compact,
+        },
+    );
     theme::set_blue_orange(settings.blue_orange);
     crate::figures::set_math(settings.math);
+    crate::figures::set_diagram_width(settings.diagram_width);
+    crate::style::set_sizes(settings.text_size, settings.code_size);
     crate::i18n::set(settings.language.as_deref());
     theme::set_contrast(settings.contrast);
     theme::set_glass(settings.glass);
+    theme::set_glass_opacity(settings.glass_opacity);
     u0ui::motion::set_reduced_motion(
         cx,
-        match settings.motion {
-            settings::Motion::System => u0ui::motion::ReducedMotion::System,
-            settings::Motion::Reduce => u0ui::motion::ReducedMotion::Reduce,
-            settings::Motion::Full => u0ui::motion::ReducedMotion::Allow,
+        if !settings.panel_animations || settings.motion == settings::Motion::Reduce {
+            u0ui::motion::ReducedMotion::Reduce
+        } else {
+            match settings.motion {
+                settings::Motion::System => u0ui::motion::ReducedMotion::System,
+                settings::Motion::Reduce => u0ui::motion::ReducedMotion::Reduce,
+                settings::Motion::Full => u0ui::motion::ReducedMotion::Allow,
+            }
         },
     );
     theme::set_themes(settings.theme_dark.clone(), settings.theme_light.clone());
-    fonts::set_mono(cx, settings.mono);
+    fonts::set_faces(
+        cx,
+        settings.ui_font,
+        settings.mono,
+        settings.separate_fonts,
+        settings.prompt_font,
+        settings.terminal_font,
+    );
     theme::kit(cx);
 }
 

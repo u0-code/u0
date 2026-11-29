@@ -5,10 +5,28 @@
 //! Window and panel dimensions come from the design's `tokens.json` `"layout"`
 //! group.
 
+use std::sync::atomic::{AtomicU16, Ordering};
+
 use gpui::{Div, prelude::*, px};
 use u0ui::tokens::{self, TypeStyle};
 
 use crate::{fonts::Faces, theme, ui};
+
+static TEXT_SIZE: AtomicU16 = AtomicU16::new(14);
+static CODE_SIZE: AtomicU16 = AtomicU16::new(13);
+
+pub fn set_sizes(text: u16, code: u16) {
+    TEXT_SIZE.store(text.clamp(12, 20), Ordering::Relaxed);
+    CODE_SIZE.store(code.clamp(10, 18), Ordering::Relaxed);
+}
+
+pub fn text_size() -> f32 {
+    f32::from(TEXT_SIZE.load(Ordering::Relaxed))
+}
+
+pub fn code_size() -> f32 {
+    f32::from(CODE_SIZE.load(Ordering::Relaxed))
+}
 
 // ── Carbon productive type scale (px at 100% zoom, 1rem = 16px) ─────────
 
@@ -68,13 +86,15 @@ pub const WINDOW_MIN_WIDTH: f32 = tokens::WINDOW_MIN_WIDTH.px_value();
 /// `window-min-height` (520px): minimum window height.
 pub const WINDOW_MIN_HEIGHT: f32 = tokens::WINDOW_MIN_HEIGHT.px_value();
 
-/// Line height of `body-01` (`14/20` in Latin/Cyrillic, `14/22` in CJK).
+/// Line height of `body-01` (`14/20` in Latin/Cyrillic, `14/22` in CJK),
+/// scaled proportionally with `text_size()`.
 pub fn prose_line() -> f32 {
-    if crate::i18n::is_cjk() {
+    let base = if crate::i18n::is_cjk() {
         22.
     } else {
         PROSE_LINE
-    }
+    };
+    (base * (text_size() / PROSE)).round()
 }
 
 /// Line height of `label-01` (`12/16` in Latin/Cyrillic, `12/20` in CJK).

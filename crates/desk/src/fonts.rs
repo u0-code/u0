@@ -13,6 +13,8 @@ use u0ui::tokens::FontFamilyKey;
 pub struct Faces {
     pub ui: SharedString,
     pub mono: SharedString,
+    pub prompt: SharedString,
+    pub terminal: SharedString,
 }
 
 impl Global for Faces {}
@@ -21,9 +23,13 @@ impl Global for Faces {}
 /// `IBM Plex Mono`). Call after `u0ui::init(cx)` has registered the bundled
 /// font files.
 pub fn load(cx: &mut App) {
+    let ui: SharedString = FontFamilyKey::Sans.primary().into();
+    let mono: SharedString = FontFamilyKey::Mono.primary().into();
     cx.set_global(Faces {
-        ui: FontFamilyKey::Sans.primary().into(),
-        mono: FontFamilyKey::Mono.primary().into(),
+        prompt: ui.clone(),
+        terminal: mono.clone(),
+        ui,
+        mono,
     });
 }
 
@@ -69,11 +75,12 @@ pub trait Weighted: Styled + Sized {
 
 impl<E: Styled> Weighted for E {}
 
-/// Set code in `mono`, where this Mac has it (bundled `IBM Plex Mono` is
-/// always registered by `u0ui::init`); else keep `IBM Plex Mono`.
-pub fn set_mono(cx: &mut App, mono: crate::settings::CodeFont) {
-    let wanted = mono.family();
-    let chosen = if wanted == FontFamilyKey::Mono.primary()
+fn available<'a>(cx: &App, wanted: &'a str, fallback: &'a str) -> &'a str {
+    if wanted == fallback
+        || matches!(
+            wanted,
+            ".SystemUIFont" | "IBM Plex Sans" | "IBM Plex Mono" | "IBM Plex Serif"
+        )
         || cx
             .text_system()
             .all_font_names()
@@ -82,11 +89,58 @@ pub fn set_mono(cx: &mut App, mono: crate::settings::CodeFont) {
     {
         wanted
     } else {
-        FontFamilyKey::Mono.primary()
+        fallback
+    }
+}
+
+/// Resolve and install the UI, code, prompt and terminal font families from
+/// `Settings`, falling back to `u0ui`'s bundled IBM Plex faces when an optional
+/// system font is not installed on this Mac.
+pub fn set_faces(
+    cx: &mut App,
+    ui_font: crate::settings::UiFont,
+    mono: crate::settings::CodeFont,
+    separate: bool,
+    prompt: crate::settings::PromptFont,
+    terminal: crate::settings::TerminalFont,
+) {
+    use crate::settings::{PromptFont, TerminalFont, UiFont};
+    let sans_default = FontFamilyKey::Sans.primary();
+    let mono_default = FontFamilyKey::Mono.primary();
+    let ui_chosen = match ui_font {
+        UiFont::PlexSans => sans_default,
+        UiFont::System => ".SystemUIFont",
+        UiFont::Inter => available(cx, "Inter", sans_default),
     };
-    let mut current = faces(cx).clone();
-    current.mono = chosen.into();
-    cx.set_global(current);
+    let mono_chosen = if separate {
+        available(cx, mono.family(), mono_default)
+    } else {
+        mono_default
+    };
+    let prompt_chosen = if separate {
+        match prompt {
+            PromptFont::Interface => ui_chosen,
+            PromptFont::PlexSerif => FontFamilyKey::Serif.primary(),
+            PromptFont::PlexMono => mono_default,
+        }
+    } else {
+        ui_chosen
+    };
+    let terminal_chosen = if separate {
+        match terminal {
+            TerminalFont::CodeFont => mono_chosen,
+            TerminalFont::Menlo => available(cx, "Menlo", mono_chosen),
+            TerminalFont::FiraCode => available(cx, "Fira Code", mono_chosen),
+        }
+    } else {
+        mono_chosen
+    };
+    cx.set_global(Faces {
+        ui: ui_chosen.into(),
+        mono: mono_chosen.into(),
+        prompt: prompt_chosen.into(),
+        terminal: terminal_chosen.into(),
+    });
 }
 
 pub fn faces(cx: &App) -> &Faces {

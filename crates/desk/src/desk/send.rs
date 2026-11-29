@@ -182,6 +182,9 @@ impl Desk {
                 if let Some((request, no)) = waiting_reject {
                     self.telling = None;
                     self.reject_and_say(key, request, &no, &text, cx);
+                } else if self.settings.ask_follow_up {
+                    self.pending_follow_up = Some((key, text));
+                    cx.notify();
                 } else {
                     self.follow_up(key, &text, self.settings.steer, cx);
                 }

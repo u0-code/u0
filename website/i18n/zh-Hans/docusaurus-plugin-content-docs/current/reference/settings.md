@@ -26,10 +26,10 @@ u0 把设置保存在其主目录（`~/.u0`，或 `U0_HOME`）中的 `settings.j
 | `outside_acts` | 布尔值 | `false` | u0 之外的智能体是否可以通过 [u0 的工具](../tools-for-agents.md#access-levels)在线程中发言或停止其一轮，每次都在那里询问你。**设置 › 智能体 › u0 之外的智能体可以执行操作**。 |
 | `no_tools` | 智能体 ID 列表 | `[]` | 其线程不提供 [u0 的工具](../tools-for-agents.md)的智能体。开关在该智能体的页面中。 |
 | `check_agents` | bool | `true` | 每小时重新读取 ACP 注册表，查找更新的智能体版本。**关于**。 |
-| `hidden_models` | 映射：智能体 ID → 模型 ID 列表 | `{}` | 在模型选择器中隐藏的模型。 |
-| `custom_agents` | 映射：ID → `{name, command}` | `{}` | 在 ACP 注册表之外添加的独立自定义 ACP 智能体。 |
+| `hidden_models` | 映射：智能体 ID → 模型 ID 列表 | `{}` | 在模型选择器和新建线程模型菜单中隐藏的模型。 |
+| `custom_agents` | 映射：ID → `{name, command}` | `{}` | 在 ACP 注册表之外添加的独立自定义 ACP 智能体，按其命令行启动。 |
 | `health_check_mins` | 数字 | `5` | 后台智能体健康检查的分钟间隔。 |
-| `compact_idle` | bool | `true` | 在后台压缩空闲线程。 |
+| `compact_idle` | bool | `true` | 在后台释放空闲智能体进程，空闲线程保留其磁盘记录，再次输入时恢复。 |
 
 ## 项目 {#projects}
 
@@ -98,7 +98,7 @@ u0 把设置保存在其主目录（`~/.u0`，或 `U0_HOME`）中的 `settings.j
 | `merge` | `"squash"`、`"merge"`、`"rebase"` | `"squash"` | 从右侧栏合并拉取请求时使用的方式。**源代码管理与问题**。 |
 | `uncredit` | bool | `false` | 从压缩（squash）后的提交信息中去掉智能体的 `Co-authored-by` 行和署名脚注。**源代码管理与问题**。 |
 | `worktree_from` | `"origin_default"`、`"local_main"`、`"current_branch"` | `"origin_default"` | 线程未指定分支时新工作树的起点：远程默认分支（先获取）、同名的本地分支，或 `HEAD`。**工作树 › 新工作树起始于**。 |
-| `branch_template` | 字符串 | `"{type}/{thread}"` | 新工作树的分支命名模板。 |
+| `branch_template` | 字符串 | `"{type}/{thread}"` | 新工作树的分支命名模板（`{type}`、`{thread}`、`{user}`、`{date}`）。 |
 | `copy_untracked` | 字符串 | `""` | 你的未跟踪文件，用逗号分隔，每个都从仓库顶层算起（`.env, .env.local`），从你的检出复制到每个新工作树；它们可能含有机密。含 `..` 的名字、绝对路径或指向仓库外的链接会略过。**工作树 › 复制未跟踪的文件**。 |
 | `worktree_cleanup` | `"when_archived"`、`"when_merged"`、`"never"` | `"when_archived"` | 已完成工作树的清理时机。 |
 | `keep_dirty_worktrees` | bool | `true` | 清理工作树时跳过仍有未提交改动的工作树。 |
@@ -236,21 +236,21 @@ u0 把设置保存在其主目录（`~/.u0`，或 `U0_HOME`）中的 `settings.j
 | `cmd_click_urls` | bool | `true` | 按住 `⌘` 点击终端打印的地址时在网页打开的位置打开；按住 `⌥⌘` 点击则在你的浏览器中打开。 |
 | `dev_server` | `"show"`、`"open"`、`"ignore"` | `"show"` | 开发服务器启动时的处理方式。 |
 | `forward_port` | 数字 | `41873` | 转发远程开发服务器端口时的起始本地端口。**浏览器 › 开发服务器 › 转发的起始端口**。 |
-| `snapshots` | `{shortcut, keys, include_text, never_capture, sound, flash, animations}` | 见默认值 | 桌面窗口快照捕获与反馈设置。 |
+| `snapshots` | `{shortcut, keys, include_text, never_capture, sound, flash, animations}` | `shortcut: true`、`keys: "⌃+⇧+⌘+W"`、`include_text: false`、`never_capture: []`、`sound: false`、`flash: true`、`animations: true` | 桌面窗口快照快捷键、附加窗口标题上下文、排除应用列表（密码管理器和钥匙串访问始终排除）、快门音与闪烁反馈。**快照**。 |
 | `use_devices` | bool | `true` | 在右栏提供设备标签页。**模拟器与设备 › 使用设备**。 |
 | `agent_devices` | `"ask"`、`"allow"`、`"off"` | `"ask"` | 智能体能否通过 u0 的工具使用设备：每次操作都在线程中询问、始终允许，或完全不能。**模拟器与设备 › 智能体可以使用设备**。 |
 | `local_simulators` | bool | `true` | 智能体可以启动设备。**模拟器与设备 › 智能体启动设备**。 |
 | `max_simulators` | 数字 | `2` | 运行的设备达到这个数时，智能体不能再启动。**模拟器与设备 › 同时运行的设备**。 |
-| `machine_id` | `"color_and_name"`、`"name_only"`、`"off"` | `"color_and_name"` | 标题栏如何标识其他机器。 |
+| `machine_id` | `"color_and_name"`、`"name_only"`、`"off"` | `"color_and_name"` | 标题栏如何标识机器。 |
 | `hidden_servers` | 字符串列表 | `[]` | 在当前窗口侧边栏中暂时隐藏的已配对服务器名称。 |
 | `pr_sharing` | bool | `false` | 向只读配对的 Mac 共享拉取请求状态。 |
-| `phone_confirm`, `phone_live_activities`, `phone_dev_server` | bool | `false` | 已配对手机功能的预览开关。 |
-| `otlp_endpoint` | 字符串或 `null` | `null` | OpenTelemetry OTLP 收集器端点。 |
-| `agent_feedback` | bool | `false` | 允许智能体提交关于 u0 本身的反馈。 |
+| `phone_confirm`, `phone_live_activities`, `phone_dev_server` | bool | `false` | 已配对手机伴侣功能的已保存预览开关（**实验室**）。 |
+| `otlp_endpoint` | 字符串或 `null` | `null` | 可选 OpenTelemetry OTLP/HTTP JSON 收集器端点（`<endpoint>/v1/metrics`），随遥测批次一并导出。**遥测**。 |
+| `agent_feedback` | bool | `false` | 允许 u0 线程中的智能体通过 `u0_feedback` 将关于 u0 的反馈记录到 `<home>/logs/agent-feedback.jsonl`（先询问你）。**实验室**。 |
 | `workflows_enabled` | bool | `true` | 启用多阶段工作流。 |
 | `skipped_runs_days` | 数字 | `7` | 因并发限制跳过的运行在历史中保留的天数。 |
-| `fast_worktree` | bool | `true` | 在文件系统支持时使用写时复制克隆工作树。 |
-| `simlock_pools` | bool | `false` | 从共享 Simlock 池租用模拟器。 |
+| `fast_worktree` | bool | `true` | 在 macOS 上向新工作树复制未跟踪文件时使用 APFS 写时复制（`cp -c`）。**实验室**。 |
+| `simlock_pools` | bool | `false` | 存在 `SIMLOCK_SOCKET` 或 `simlock` 时在 `list_devices` 中报告共享 Simlock 模拟器池状态。**实验室**。 |
 
 ## 更新、日志、遥测 {#updates-logs-telemetry}
 

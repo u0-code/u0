@@ -359,14 +359,21 @@ pub enum Shot {
 }
 
 /// Capture `shot` with macOS's `screencapture`, for what you write.
-pub fn capture(shot: Shot, tx: Sender) {
+pub fn capture(shot: Shot, sound: bool, tx: Sender) {
     off(tx, move || {
         let path = scratch("capture", "png");
         let mut cmd = std::process::Command::new("screencapture");
         match shot {
-            Shot::Window(id) => cmd.args(["-l", &id.to_string(), "-x"]),
-            Shot::Chosen => cmd.args(["-i", "-W", "-x"]),
-        };
+            Shot::Window(id) => {
+                cmd.args(["-l", &id.to_string()]);
+            }
+            Shot::Chosen => {
+                cmd.args(["-i", "-W"]);
+            }
+        }
+        if !sound {
+            cmd.arg("-x");
+        }
         let shot = cmd.arg(&path).status();
         let bytes = shot
             .ok()

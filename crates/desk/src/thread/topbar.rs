@@ -303,24 +303,35 @@ impl Desk {
                     });
                 }
             });
-        if let Some(b) = &s.branch {
+        let details_mode = self.settings.thread_details;
+        let show_meta = details_mode != crate::settings::ThreadDetails::Hidden;
+        if show_meta && let Some(b) = &s.branch {
             head = head.branch(middle_truncate_branch(b, 28));
         }
         if !narrow {
-            head = head.project(self.project_name(&crate::desk::Place::project_of(s)));
-            if let Some(m) = self.machine(s.host) {
-                let status = match m.up {
-                    crate::hub::Up::On => ConnectionStatus::Connected,
-                    crate::hub::Up::Reaching => ConnectionStatus::Connecting,
-                    crate::hub::Up::Lost(_) => ConnectionStatus::Offline,
-                    crate::hub::Up::Refused(_) => ConnectionStatus::Error,
-                };
-                let kind = if s.host == crate::hub::Host::HERE {
-                    MachineKind::Laptop
-                } else {
-                    MachineKind::Server
-                };
-                head = head.environment(HeaderEnvironment::new(m.name.clone(), kind, status));
+            if show_meta {
+                head = head.project(self.project_name(&crate::desk::Place::project_of(s)));
+                if let Some(m) = self.machine(s.host)
+                    && self.settings.machine_id != crate::settings::MachineId::Off
+                {
+                    let status = match m.up {
+                        crate::hub::Up::On
+                            if self.settings.machine_id == crate::settings::MachineId::NameOnly =>
+                        {
+                            ConnectionStatus::Sleeping
+                        }
+                        crate::hub::Up::On => ConnectionStatus::Connected,
+                        crate::hub::Up::Reaching => ConnectionStatus::Connecting,
+                        crate::hub::Up::Lost(_) => ConnectionStatus::Offline,
+                        crate::hub::Up::Refused(_) => ConnectionStatus::Error,
+                    };
+                    let kind = if s.host == crate::hub::Host::HERE {
+                        MachineKind::Laptop
+                    } else {
+                        MachineKind::Server
+                    };
+                    head = head.environment(HeaderEnvironment::new(m.name.clone(), kind, status));
+                }
             }
             if crate::desk::lists::needs_you_why(s).is_some() {
                 head = head
@@ -347,6 +358,20 @@ impl Desk {
                     .status_label(crate::tr("Done"));
             }
         }
+        let hover_tip = (details_mode == crate::settings::ThreadDetails::OnHover).then(|| {
+            let proj = self.project_name(&crate::desk::Place::project_of(s));
+            let agent = self.name_of(&s.meta.agent);
+            match &s.branch {
+                Some(b) => SharedString::from(format!(
+                    "{proj} · {b} · {agent} ({})",
+                    Desk::shown(&s.meta.folder)
+                )),
+                None => SharedString::from(format!(
+                    "{proj} · {agent} ({})",
+                    Desk::shown(&s.meta.folder)
+                )),
+            }
+        });
         let desk = cx.entity();
         div()
             .id("chat-head-wrap")
@@ -358,6 +383,7 @@ impl Desk {
             // Not the bar's: a click here renames, it does not move the
             // window.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .when_some(hover_tip, |d, tip| d.tooltip(ui::tip(tip)))
             .context_menu(move |menu, _, cx| desk.read(cx).title_menu(menu, &desk, cx))
             .child(head)
             .into_any_element()

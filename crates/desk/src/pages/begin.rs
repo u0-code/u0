@@ -83,9 +83,14 @@ impl Desk {
                 &[("agent", &aname)],
             )
             .to_string();
+            let hidden = set.hidden_models.get(aid);
             listed.extend(
                 self.option_values(on, aid, &Category::Model)
                     .into_iter()
+                    .filter(|(id, _)| {
+                        set.default_model.as_deref() == Some(id.as_str())
+                            || !hidden.is_some_and(|h| h.contains(id))
+                    })
                     .map(|(id, name)| (name.into(), Some(id))),
             );
             for id in set.models.get(aid).into_iter().flatten() {

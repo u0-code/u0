@@ -116,31 +116,42 @@ impl Desk {
         s: &Session,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        if !self.composer.draft.also_run.is_empty() && s.is_draft() {
+        use crate::settings::EffortDisplay;
+        let display = self.settings.effort_display;
+        if display == EffortDisplay::Hidden
+            || (!self.composer.draft.also_run.is_empty() && s.is_draft())
+        {
             return None;
         }
         let (effort, levels) = (s.options.iter())
             .find(|o| o.category.as_ref() == Some(&Category::ThoughtLevel))
             .and_then(|o| crate::thread::select_choices(&o.kind))?;
         let at = levels.iter().position(|(_, _, on)| *on).unwrap_or_default();
+        let word = levels
+            .get(at)
+            .map_or_else(|| effort.clone(), |(_, name, _)| name.clone());
         let level = EffortLevel::among(at, levels.len());
+        let glyph = EffortGlyph::new(level).fast(speed(&s.options).is_some_and(|x| x.on));
         let open = self.picker_open();
         let desk = cx.entity();
-        Some(
-            ComposerControl::new("chip-effort", SharedString::from(effort))
-                .active(open)
-                .child(EffortGlyph::new(level).fast(speed(&s.options).is_some_and(|x| x.on)))
-                .on_click(move |window, cx| {
-                    desk.update(cx, |this, cx| {
-                        if this.picker_open() {
-                            this.close_popup(window, cx);
-                        } else {
-                            this.open_model(window, cx);
-                        }
-                    });
-                })
-                .into_any_element(),
-        )
+        let mut ctl = ComposerControl::new("chip-effort", SharedString::from(word.clone()))
+            .active(open)
+            .on_click(move |window, cx| {
+                desk.update(cx, |this, cx| {
+                    if this.picker_open() {
+                        this.close_popup(window, cx);
+                    } else {
+                        this.open_model(window, cx);
+                    }
+                });
+            });
+        ctl = match display {
+            EffortDisplay::Bars => ctl.child(glyph),
+            EffortDisplay::Word => ctl,
+            EffortDisplay::BarsAndWord => ctl.child(glyph).child(div().child(word)),
+            EffortDisplay::Hidden => return None,
+        };
+        Some(ctl.into_any_element())
     }
 
     /// Whether the picker is open, or a menu within it.
@@ -229,6 +240,8 @@ impl Desk {
         if mine && !models.iter().any(|m| m.current) {
             models.push(model(current.clone(), current, true, true));
         }
+        let hidden = self.settings_on(s.host).hidden_models.get(agent);
+        models.retain(|m| m.current || !hidden.is_some_and(|h| h.contains(&m.value)));
         models.sort_by_key(|m| !self.favourite(m));
         models
     }

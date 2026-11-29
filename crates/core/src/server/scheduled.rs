@@ -135,40 +135,140 @@ impl Shared {
             let mut due = every(TICK, TICK);
             let mut prs = every(PRS, PRS);
             let mut tidy = every(TICK, TIDY);
+            let mut minute = every(Duration::from_secs(60), Duration::from_secs(60));
+            let mut mins: u64 = 0;
+            let mut pr_ticks: u64 = 0;
             loop {
                 tokio::select! {
                     _ = due.tick() => this.run_due(),
-                    _ = prs.tick() => this.watch_prs(),
+                    _ = prs.tick() => {
+                        pr_ticks += 1;
+                        let pace = match Settings::load(&this.home).0.background_activity {
+                            crate::settings::BackgroundActivity::BatterySaver => 3,
+                            crate::settings::BackgroundActivity::Balanced
+                            | crate::settings::BackgroundActivity::FullSpeed => 1,
+                        };
+                        if pr_ticks.is_multiple_of(pace) {
+                            this.watch_prs();
+                        }
+                    }
                     _ = tidy.tick() => this.tidy_worktrees(),
+                    _ = minute.tick() => {
+                        mins += 1;
+                        if Settings::load(&this.home).0.background_activity
+                            == crate::settings::BackgroundActivity::FullSpeed
+                        {
+                            this.watch_prs();
+                        }
+                        this.periodic_maintenance(mins);
+                    }
                 }
             }
         });
     }
 
-    /// Take away the worktree of each session archived and left longer
-    /// than its project's settings say (`tidy_after`); git keeps one with
-    /// changes not committed, and its branch.
+    /// Background git fetches (`fetch_every` + `auto_pull` + `background_activity`)
+    /// and idle-agent compaction (`compact_idle` + `health_check_mins`).
+    fn periodic_maintenance(&self, mins: u64) {
+        let settings = Settings::load(&self.home).0;
+        let factor: u64 = match settings.background_activity {
+            crate::settings::BackgroundActivity::BatterySaver => 3,
+            crate::settings::BackgroundActivity::Balanced => 1,
+            crate::settings::BackgroundActivity::FullSpeed => 1,
+        };
+        if let Some(every_mins) = settings.fetch_every.filter(|&m| m > 0) {
+            let cadence = (u64::from(every_mins) * factor).max(1);
+            if mins.is_multiple_of(cadence) {
+                let projects: Vec<(std::path::PathBuf, bool)> = settings
+                    .folders
+                    .iter()
+                    .map(|dir| {
+                        let pull =
+                            settings.auto_pull || settings.prefs.get(dir).is_some_and(|p| p.pull);
+                        (dir.clone(), pull)
+                    })
+                    .collect();
+                if !projects.is_empty() {
+                    acp::runtime().spawn_blocking(move || {
+                        for (dir, pull) in projects {
+                            if let Err(e) = git::refresh(&dir, pull) {
+                                tracing::debug!("{}: {e}", dir.display());
+                            }
+                        }
+                    });
+                }
+            }
+        }
+        if settings.compact_idle {
+            let idle_cadence = (u64::from(settings.health_check_mins.max(5)) * factor).max(5);
+            if mins.is_multiple_of(idle_cadence) {
+                let mut agents = self.agents.lock().expect("agents");
+                agents.retain(|id, _| {
+                    let active = self.happened.any_busy_for(id);
+                    if !active {
+                        tracing::info!("stopping idle agent {id} (compact_idle)");
+                    }
+                    active
+                });
+            }
+        }
+    }
+
+    /// Take away the worktree of each session due according to its project's
+    /// `worktree_cleanup`, `tidy_after`, and `keep_dirty_worktrees` settings.
     fn tidy_worktrees(&self) {
+        use crate::settings::WorktreeCleanup;
         let settings = crate::settings::Settings::load(&self.home).0;
         let now = std::time::SystemTime::now();
-        let due: Vec<git::Worktree> = match &*self.index.lock().expect("index") {
-            Ok(index) => (index.sessions.iter())
-                .filter(|m| m.flags.archived)
-                .filter_map(|m| {
-                    let days = settings.of(&m.project).tidy_after?;
-                    let left = now.duration_since(m.updated).unwrap_or_default();
-                    let wt = m.worktree.clone()?;
-                    (left.as_secs() >= u64::from(days) * 86_400 && wt.path.exists()).then_some(wt)
-                })
-                .collect(),
-            Err(_) => return,
-        };
-        if due.is_empty() {
+        let candidates: Vec<(git::Worktree, WorktreeCleanup, bool)> =
+            match &*self.index.lock().expect("index") {
+                Ok(index) => (index.sessions.iter())
+                    .filter_map(|m| {
+                        let own = settings.of(&m.project);
+                        if own.worktree_cleanup == WorktreeCleanup::Never {
+                            return None;
+                        }
+                        let wt = m.worktree.clone()?;
+                        if !wt.path.exists() {
+                            return None;
+                        }
+                        match own.worktree_cleanup {
+                            WorktreeCleanup::WhenArchived => {
+                                if !m.flags.archived {
+                                    return None;
+                                }
+                                let days = own.tidy_after?;
+                                let left = now.duration_since(m.updated).unwrap_or_default();
+                                (left.as_secs() >= u64::from(days) * 86_400).then_some((
+                                    wt,
+                                    WorktreeCleanup::WhenArchived,
+                                    own.keep_dirty_worktrees,
+                                ))
+                            }
+                            WorktreeCleanup::WhenMerged => {
+                                let days = own.tidy_after.unwrap_or(0);
+                                let left = now.duration_since(m.updated).unwrap_or_default();
+                                (left.as_secs() >= u64::from(days) * 86_400).then_some((
+                                    wt,
+                                    WorktreeCleanup::WhenMerged,
+                                    own.keep_dirty_worktrees,
+                                ))
+                            }
+                            WorktreeCleanup::Never => None,
+                        }
+                    })
+                    .collect(),
+                Err(_) => return,
+            };
+        if candidates.is_empty() {
             return;
         }
         acp::runtime().spawn_blocking(move || {
-            for wt in due {
-                match git::remove_worktree(&wt) {
+            for (wt, mode, keep_dirty) in candidates {
+                if mode == WorktreeCleanup::WhenMerged && !git::worktree_merged(&wt) {
+                    continue;
+                }
+                match git::remove_worktree_with(&wt, keep_dirty) {
                     Ok(()) => tracing::info!("tidied away {}", wt.path.display()),
                     Err(why) => tracing::info!("{} was kept: {why}", wt.path.display()),
                 }

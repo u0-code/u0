@@ -241,11 +241,17 @@ pub fn new_worktree(
                 _ => git::base(dir, own.worktree_from),
             };
             sparse(dir, &from).and_then(|patterns| {
+                let formatted =
+                    git::format_branch(&own.branch_template, &own.branch_prefix, None, about);
+                let slug = git::slug(about);
+                let effective_prefix = formatted
+                    .strip_suffix(&slug)
+                    .map_or_else(|| own.branch_prefix.clone(), str::to_owned);
                 git::worktree(
                     dir,
                     about,
                     &under,
-                    &own.branch_prefix,
+                    &effective_prefix,
                     &from,
                     patterns.as_deref(),
                 )
@@ -253,7 +259,7 @@ pub fn new_worktree(
         }
     }?;
     git::submodules(&wt, own.submodules);
-    git::copy_untracked(&wt, &own.copy_untracked);
+    git::copy_untracked_with(&wt, &own.copy_untracked, own.fast_worktree);
     Ok(wt)
 }
 
@@ -348,6 +354,28 @@ pub fn git_action(
     key: u64,
     say: &dyn Fn(Event),
 ) -> Event {
+    git_action_with(
+        dir,
+        action,
+        prefix,
+        left_out,
+        key,
+        &Settings::default(),
+        say,
+    )
+}
+
+/// Same as [`git_action`], applying `own`'s commit-signing, git-hook, draft-PR
+/// and PR-template settings.
+pub fn git_action_with(
+    dir: &Path,
+    action: GitAction,
+    prefix: &str,
+    left_out: &[String],
+    key: u64,
+    own: &Settings,
+    say: &dyn Fn(Event),
+) -> Event {
     let step = |text: &str| {
         say(Event::GitStep {
             key,
@@ -364,17 +392,22 @@ pub fn git_action(
             && main.as_deref().map(|b| b.trim_start_matches("origin/")) == now.as_deref()
         {
             step("Making a branch");
-            git::branch_off(dir, &format!("{prefix}{}", git::slug(m)))?;
+            let name = git::format_branch(&own.branch_template, prefix, None, m);
+            git::branch_off(dir, &name)?;
         }
         Ok(())
     };
+    let sign = own.sign_commits;
+    let hooks = own.run_git_hooks;
     let result = match &action {
-        GitAction::Commit(m) => git::commit(dir, m, left_out).map(|id| format!("Committed {id}")),
+        GitAction::Commit(m) => {
+            git::commit_with(dir, m, left_out, sign, hooks).map(|id| format!("Committed {id}"))
+        }
         GitAction::CommitPush(m) => {
             step("Committing");
-            git::commit(dir, m, left_out).and_then(|id| {
+            git::commit_with(dir, m, left_out, sign, hooks).and_then(|id| {
                 step("Pushing");
-                git::push(dir).map(|_| format!("Committed {id} and pushed"))
+                git::push_with(dir, hooks).map(|_| format!("Committed {id} and pushed"))
             })
         }
         GitAction::PullRequest {
@@ -384,11 +417,16 @@ pub fn git_action(
         } => own_branch(message).and_then(|()| {
             step("Committing");
             // Nothing left to commit is no reason to stop.
-            let _ = git::commit(dir, message, left_out);
+            let _ = git::commit_with(dir, message, left_out, sign, hooks);
             step("Pushing");
-            git::push(dir).and_then(|_| {
+            let effective_body = if body.trim().is_empty() && own.pr_templates {
+                git::pr_template(dir).unwrap_or_default()
+            } else {
+                body.clone()
+            };
+            git::push_with(dir, hooks).and_then(|_| {
                 step("Opening the pull request");
-                git::pull_request(dir, title, body)
+                git::pull_request_with(dir, title, &effective_body, own.pr_drafts)
             })
         }),
         GitAction::Switch(b) => git::switch(dir, b).map(|()| format!("On {b}")),

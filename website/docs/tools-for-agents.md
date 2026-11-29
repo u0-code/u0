@@ -94,6 +94,7 @@ in **Settings › Agents** and switch them off. That agent's id is added to
 | `list_worktrees` | The worktrees u0 made of a project, in its worktrees' folders: each one's repository, path and branch. | Any agent |
 | `make_worktree` | Make a worktree of a project as a new thread's is made, from the remote's default branch, on a branch named for `about`: its path and branch. | Threads in u0; asks you first |
 | `remove_worktree` | Take away a worktree u0 made (`path`), unless a thread of u0's works in it or it holds what is not committed; its branch stays. | Threads in u0; asks you first |
+| `u0_feedback` | Record structured feedback (`summary`, `details`) about u0 itself in `<home>/logs/agent-feedback.jsonl` when **Settings › Labs › Agent feedback** (`agent_feedback`) is on. | Threads in u0; asks you first |
 
 Rather than call `events` again and again, an agent connected through
 `u0 --mcp` can subscribe to the resource `u0://events` (MCP's
@@ -112,7 +113,8 @@ There are two kinds of caller:
   `answer_request`, `add_project`, `review_pr`,
   `merge_pr`, `reply_to_thread`, `resolve_thread`, `rerun_ci`,
   `create_issue`, `comment_on_issue`, `set_issue_state`,
-  `start_workflow`, `change_task`, `make_worktree`, `remove_worktree`)
+  `start_workflow`, `change_task`, `make_worktree`, `remove_worktree`,
+  `u0_feedback`)
   first asks
   you on a permission card in that thread, the same card the
   agent's own questions use, with **Allow**, **Always allow** and

@@ -98,14 +98,15 @@ actions!(
         ZoomWindow,
         BringAllToFront,
         PairDevice,
-        ShowPairingCode
+        ShowPairingCode,
+        SnapshotWindow
     ]
 );
 
 /// Each action a binding of yours can name: its name, what it does, and
 /// the action. The keys page lists them in this order.
 type Make = fn() -> Box<dyn Action>;
-pub const ACTIONS: [(&str, &str, Make); 56] = [
+pub const ACTIONS: [(&str, &str, Make); 57] = [
     ("palette", "Go to anything", || Box::new(Palette)),
     ("new_session", "New thread", || Box::new(NewSession)),
     ("new_here", "New thread in this project", || {
@@ -223,6 +224,11 @@ pub const ACTIONS: [(&str, &str, Make); 56] = [
         "show_pairing_code",
         "Show pairing link: let another device control this Mac",
         || Box::new(ShowPairingCode),
+    ),
+    (
+        "snapshot_window",
+        "Capture a window into the composer",
+        || Box::new(SnapshotWindow),
     ),
 ];
 
@@ -481,8 +487,33 @@ pub fn yours(home: &Path) -> (Vec<Binding>, Option<String>) {
     }
 }
 
-/// Bind the window's keys, then `yours` over them.
-pub fn bind(cx: &mut App, yours: &[Binding]) {
+/// Convert a `KeyRecorder` combo (`"⌃+⇧+⌘+W"`) or GPUI key string
+/// (`"ctrl-shift-cmd-w"`) into GPUI's `KeyBinding::load` format.
+pub fn snapshot_keystroke(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if !trimmed.contains(['⌃', '⌥', '⇧', '⌘', '+']) {
+        return Some(trimmed.to_lowercase());
+    }
+    let parts: Vec<String> = trimmed
+        .split('+')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(|p| match p {
+            "⌃" => "ctrl".to_owned(),
+            "⌥" => "alt".to_owned(),
+            "⇧" => "shift".to_owned(),
+            "⌘" => "cmd".to_owned(),
+            other => other.to_lowercase(),
+        })
+        .collect();
+    (!parts.is_empty()).then(|| parts.join("-"))
+}
+
+/// Bind the window's keys, `snapshots` shortcut when enabled, then `yours` over them.
+pub fn bind(cx: &mut App, yours: &[Binding], snapshots: &crate::settings::Snapshots) {
     let composer = Some(crate::desk::mention::CONTEXT);
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
@@ -553,6 +584,12 @@ pub fn bind(cx: &mut App, yours: &[Binding]) {
         // Pasted as text, however long, not attached.
         KeyBinding::new("cmd-shift-v", gpui::component::input::Paste, composer),
     ]);
+    if snapshots.shortcut
+        && let Some(key) = snapshot_keystroke(&snapshots.keys)
+        && let Ok(kb) = KeyBinding::load(&key, Box::new(SnapshotWindow), None, false, None, cx)
+    {
+        cx.bind_keys([kb]);
+    }
     let yours: Vec<KeyBinding> = yours.iter().filter_map(|b| binding(cx, b)).collect();
     cx.bind_keys(yours);
 }
@@ -717,6 +754,9 @@ pub fn handle(cx: &mut App, shown: &Shown) {
     on::<ShowPairingCode>(cx, shown, |d, window, cx| {
         d.open_pairing_dialog(false, window, cx);
     });
+    on::<SnapshotWindow>(cx, shown, |d, _, cx| {
+        d.capture(None, cx);
+    });
     on::<ZoomWindow>(cx, shown, |_, window, _| window.zoom_window());
     cx.on_action(|_: &BringAllToFront, cx| cx.activate(true));
     cx.on_action(|_: &StopSpeaking, _| crate::voice::stop_speaking());
@@ -857,5 +897,19 @@ mod tests {
         assert!(gpui::KeyBindingContextPredicate::parse(&when).is_ok());
         assert!(gpui::KeyBindingContextPredicate::parse("Terminal &&").is_err());
         assert!(when.contains(crate::desk::runs::CONTEXT));
+    }
+
+    #[test]
+    fn snapshot_keystroke_converts_recorder_symbols_to_gpui_keys() {
+        assert_eq!(
+            snapshot_keystroke("⌃+⇧+⌘+W"),
+            Some("ctrl-shift-cmd-w".into())
+        );
+        assert_eq!(snapshot_keystroke("⌥+⌘+S"), Some("alt-cmd-s".into()));
+        assert_eq!(
+            snapshot_keystroke("cmd-shift-4"),
+            Some("cmd-shift-4".into())
+        );
+        assert_eq!(snapshot_keystroke("   "), None);
     }
 }

@@ -484,7 +484,15 @@ pub(crate) fn select_choices(kind: &SessionConfigKind) -> Option<(String, Choice
 impl Desk {
     /// An agent's name as the desk shows it.
     pub(crate) fn name_of(&self, id: &str) -> String {
-        self.entry(id).map_or(id, |e| e.name.as_str()).to_owned()
+        self.entry(id)
+            .map(|e| e.name.clone())
+            .or_else(|| self.settings.custom_agents.get(id).map(|c| c.name.clone()))
+            .or_else(|| {
+                self.machines
+                    .iter()
+                    .find_map(|m| m.settings.custom_agents.get(id).map(|c| c.name.clone()))
+            })
+            .unwrap_or_else(|| id.to_owned())
     }
 
     /// The short provider name shown in thread headers, composer placeholders,

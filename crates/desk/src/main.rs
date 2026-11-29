@@ -77,7 +77,9 @@ fn main() {
         u0ui::init(cx);
         fonts::load(cx);
         macos::set();
-        keys::bind(cx, &keys::yours(&settings::home()).0);
+        let home = settings::home();
+        let (startup_settings, _) = settings::Settings::load(&home);
+        keys::bind(cx, &keys::yours(&home).0, &startup_settings.snapshots);
         // Without a main menu macOS has no menu bar to show in full
         // screen, so there is no way out of it. AppKit adds Enter and
         // Exit Full Screen to the View menu, and the window list to

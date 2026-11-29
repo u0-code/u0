@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::sync::{
     Mutex, RwLock,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU8, Ordering},
 };
 
 use gpui::{App, Hsla, px, rgb};
@@ -28,6 +28,9 @@ static CONTRAST: AtomicBool = AtomicBool::new(false);
 
 /// Whether window surfaces let the desktop show through (`sidebar-material`).
 static GLASS: AtomicBool = AtomicBool::new(false);
+
+/// Opacity in percent (`20..=100`) when glass is enabled.
+static GLASS_OPACITY: AtomicU8 = AtomicU8::new(80);
 
 /// Chosen theme names `(dark, light)` from `Settings`; `None` selects the
 /// default Carbon theme for that mode (`G100` for dark, `White` for light).
@@ -113,6 +116,14 @@ pub fn glass() -> bool {
     GLASS.load(Ordering::Relaxed)
 }
 
+pub fn set_glass_opacity(pct: u8) {
+    GLASS_OPACITY.store(pct.clamp(20, 100), Ordering::Relaxed);
+}
+
+pub fn glass_opacity() -> f32 {
+    f32::from(GLASS_OPACITY.load(Ordering::Relaxed).clamp(20, 100)) / 100.
+}
+
 pub fn set_themes(dark: Option<String>, light: Option<String>) {
     *CHOSEN.lock().expect("the themes") = (dark, light);
 }
@@ -130,7 +141,7 @@ pub fn role(r: ColorRole) -> Hsla {
 
 fn glassy(colour: Hsla) -> Hsla {
     if glass() {
-        colour.opacity(0.82)
+        colour.opacity(glass_opacity())
     } else {
         colour
     }
@@ -146,7 +157,9 @@ pub fn bg() -> Hsla {
 /// Left sidebar surface (`sidebar-material` when glass is on, else `layer-01`).
 pub fn rail() -> Hsla {
     if glass() {
-        role(ColorRole::SidebarMaterial)
+        let mut c = role(ColorRole::SidebarMaterial);
+        c.a = glass_opacity();
+        c
     } else {
         role(ColorRole::Layer01)
     }
@@ -324,9 +337,14 @@ pub fn kit(cx: &mut App) {
     *CUSTOM.write().expect("custom theme") = overrides;
 
     if cx.try_global::<Theme>().is_some() {
-        let mono = crate::fonts::faces(cx).mono.clone();
+        let faces = crate::fonts::faces(cx).clone();
+        let text_px = px(crate::style::text_size());
+        let code_px = px(crate::style::code_size());
         Theme::update(cx, |t| {
-            t.mono_font_family = mono;
+            t.font_family = faces.ui;
+            t.mono_font_family = faces.mono;
+            t.font_size = text_px;
+            t.mono_font_size = code_px;
             t.notification.placement = gpui::Anchor::TopRight;
             t.notification.margins.top = px(50.);
             t.notification.margins.right = px(16.);

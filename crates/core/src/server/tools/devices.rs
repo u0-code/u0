@@ -74,9 +74,22 @@ impl Tools {
     /// is missing to have any.
     #[tool]
     async fn list_devices(&self) -> Result<String, String> {
-        self.devices_allowed()?;
-        let (found, missing) = off(devices::list).await?;
-        said(&serde_json::json!({"found": found, "missing": missing}))
+        let settings = self.devices_allowed()?;
+        let simlock_pools = settings.simlock_pools;
+        let (found, missing, pool_available) = off(move || {
+            let (found, missing) = devices::list();
+            let pool = simlock_pools
+                && (std::env::var_os("SIMLOCK_SOCKET").is_some()
+                    || which::which("simlock").is_ok());
+            (found, missing, pool)
+        })
+        .await?;
+        said(&serde_json::json!({
+            "found": found,
+            "missing": missing,
+            "simlock_pools": simlock_pools,
+            "pool_available": pool_available,
+        }))
     }
 
     /// What a running device shows now, as a picture.

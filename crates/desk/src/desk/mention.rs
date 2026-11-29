@@ -53,6 +53,28 @@ fn spelling(on: bool) -> Option<std::rc::Rc<dyn SpellChecker>> {
 /// The key context the composer's own keys (⌘S, ⇧⌘Return) apply under.
 pub const CONTEXT: &str = "Composer";
 
+/// Password managers and user-configured exclusions that are never captured.
+pub(crate) fn window_excluded(w: &crate::macos::WindowInfo, never: &[String]) -> bool {
+    const ALWAYS_NEVER: [&str; 6] = [
+        "keychain access",
+        "1password",
+        "bitwarden",
+        "passwords",
+        "lastpass",
+        "keepassxc",
+    ];
+    let app_low = w.app.to_lowercase();
+    let title_low = w.title.to_lowercase();
+    if ALWAYS_NEVER.iter().any(|p| app_low.contains(p)) {
+        return true;
+    }
+    never
+        .iter()
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+        .any(|pat| app_low.contains(&pat) || title_low.contains(&pat))
+}
+
 /// The line you type into, and what goes with it: the offer Return or Tab
 /// takes, what was named with `@` and images put in, waiting to be sent;
 /// how many pictures are still being read for it, and whether what is
@@ -1090,9 +1112,34 @@ impl Desk {
     /// to go with what you write.
     pub fn capture(&mut self, id: Option<u32>, cx: &mut Context<Self>) {
         self.popup = crate::desk::Popup::Closed;
+        let snap = self.settings.snapshots.clone();
+        let mut meta_text: Option<String> = None;
+        if let Some(wid) = id
+            && let Some(w) = crate::macos::windows().into_iter().find(|w| w.id == wid)
+        {
+            if window_excluded(&w, &snap.never_capture) {
+                self.trouble(
+                    crate::tr("That window is excluded in Settings › Snapshots"),
+                    None,
+                    None,
+                );
+                cx.notify();
+                return;
+            }
+            if snap.include_text {
+                meta_text = Some(if w.title.trim().is_empty() {
+                    format!("Window: {}", w.app)
+                } else {
+                    format!("Window: {} — {}", w.app, w.title)
+                });
+            }
+        }
+        self.pending_snapshot_text = meta_text;
+        self.pending_snapshot_flash = snap.flash;
         self.composer.reading += 1;
         hub::capture(
             id.map_or(hub::Shot::Chosen, hub::Shot::Window),
+            snap.sound,
             self.tx.clone(),
         );
         cx.notify();

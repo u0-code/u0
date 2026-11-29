@@ -63,6 +63,24 @@ impl Registry {
 /// adapter as "Claude Agent", and what that runs is your `claude`.
 const NAMES: [(&str, &str); 1] = [("claude-acp", "Claude Code")];
 
+/// Build a synthetic [`Entry`] for a standalone [`crate::settings::CustomAgent`]
+/// configured outside the ACP registry.
+pub fn custom_entry(id: &str, custom: &crate::settings::CustomAgent) -> Entry {
+    Entry {
+        id: id.to_owned(),
+        name: if custom.name.trim().is_empty() {
+            id.to_owned()
+        } else {
+            custom.name.trim().to_owned()
+        },
+        version: "custom".to_owned(),
+        website: None,
+        repository: None,
+        icon: None,
+        distribution: Distribution::default(),
+    }
+}
+
 /// One agent the registry lists.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Entry {

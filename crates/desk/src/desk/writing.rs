@@ -25,6 +25,9 @@ impl Desk {
                 let Some(p) = self.forge.folder.clone() else {
                     return;
                 };
+                if !self.settings_on(p.host).of(&p.folder).review_guides {
+                    return;
+                }
                 let Some(agent) = self.agent_for(&p) else {
                     return;
                 };
@@ -193,12 +196,16 @@ impl Desk {
                 let Some(wt) = s.meta.worktree.as_ref() else {
                     return;
                 };
+                let own = self.settings_on(s.host).of(&s.meta.folder);
                 let prefix = self.branch_prefix(s);
-                let name = if semantic {
-                    text
+                let (kind, branch_slug) = if semantic {
+                    text.split_once('/')
+                        .map_or((None, text.as_str()), |(k, rest)| (Some(k), rest))
                 } else {
-                    format!("{prefix}{text}")
+                    (None, text.as_str())
                 };
+                let name =
+                    crate::git::format_branch(&own.branch_template, &prefix, kind, branch_slug);
                 if wt.branch != name {
                     let call = Call::Git {
                         dir: wt.path.clone(),

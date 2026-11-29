@@ -256,8 +256,18 @@ pub fn base(dir: &Path, how: crate::settings::WorktreeBase) -> String {
 /// name that is not a path inside the repository (absolute, or with
 /// `..`), and a file that is a link to one outside it.
 pub fn copy_untracked(wt: &Worktree, names: &str) {
+    copy_untracked_with(wt, names, true);
+}
+
+/// Same as [`copy_untracked`]; when `fast` is on and the platform supports
+/// copy-on-write (`cp -c` on macOS APFS), clones each file without copying
+/// blocks, falling back to `std::fs::copy` across volumes.
+pub fn copy_untracked_with(wt: &Worktree, names: &str, fast: bool) {
     if !wt.repos.is_empty() {
-        return wt.repos.iter().for_each(|w| copy_untracked(w, names));
+        return wt
+            .repos
+            .iter()
+            .for_each(|w| copy_untracked_with(w, names, fast));
     }
     let inside = |path: &Path| {
         let top = wt.repo.canonicalize().ok();
@@ -282,11 +292,90 @@ pub fn copy_untracked(wt: &Worktree, names: &str) {
         let copied = to
             .parent()
             .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::copy(&from, &to).map(drop));
+            .and_then(|()| clone_or_copy(&from, &to, fast));
         if let Err(e) = copied {
             tracing::warn!("{name} was not copied into {}: {e}", wt.path.display());
         }
     }
+}
+
+fn clone_or_copy(from: &Path, to: &Path, fast: bool) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    if fast
+        && std::process::Command::new("cp")
+            .arg("-c")
+            .arg(from)
+            .arg(to)
+            .status()
+            .is_ok_and(|s| s.success())
+    {
+        return Ok(());
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = fast;
+    std::fs::copy(from, to).map(drop)
+}
+
+/// Format a worktree branch name from `template` (`{type}`, `{thread}`,
+/// `{user}`, `{date}`), `prefix` (used as `{type}` when `kind` is `None`),
+/// optional semantic `kind` (`feat`, `fix`, …), and `thread_slug`.
+pub fn format_branch(
+    template: &str,
+    prefix: &str,
+    kind: Option<&str>,
+    thread_slug: &str,
+) -> String {
+    let clean_slug = slug(thread_slug);
+    let trimmed = template.trim();
+    if trimmed.is_empty() || trimmed == "{type}/{thread}" {
+        return match kind {
+            Some(k) if !k.is_empty() => format!("{}/{clean_slug}", slug(k)),
+            _ => format!("{prefix}{clean_slug}"),
+        };
+    }
+    let kind_tok = kind
+        .filter(|k| !k.is_empty())
+        .map_or_else(|| prefix.trim_matches('/').to_owned(), slug);
+    let user_tok = std::env::var("USER")
+        .or_else(|_| std::env::var("USERNAME"))
+        .map_or_else(|_| "user".to_owned(), |u| slug(&u));
+    let date_tok = {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        civil_ymd(secs)
+    };
+    let raw = trimmed
+        .replace("{type}", &kind_tok)
+        .replace("{thread}", &clean_slug)
+        .replace("{user}", &user_tok)
+        .replace("{date}", &date_tok);
+    let parts: Vec<String> = raw
+        .split('/')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(slug)
+        .collect();
+    if parts.is_empty() {
+        format!("{prefix}{clean_slug}")
+    } else {
+        parts.join("/")
+    }
+}
+
+/// Convert Unix epoch seconds into `YYYY-MM-DD` (Howard Hinnant's `civil_from_days`).
+fn civil_ymd(secs: u64) -> String {
+    let z = i64::try_from(secs / 86_400).unwrap_or(0) + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097).cast_unsigned();
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe.cast_signed() + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    format!("{year:04}-{m:02}-{d:02}")
 }
 
 /// `text` as a short name, for a branch, a file or an id: its first six
@@ -533,16 +622,42 @@ pub fn pr_worktree(dir: &Path, number: u64, under: &Path) -> Result<Worktree, St
 /// refused, and git says so; its branch is kept. One of a folder of
 /// repositories goes each, then its links; what is not a link stays.
 pub fn remove_worktree(wt: &Worktree) -> Result<(), String> {
+    remove_worktree_with(wt, true)
+}
+
+/// Remove `wt`, keeping uncommitted local changes when `keep_dirty` is true
+/// and passing `--force` when `keep_dirty` is false.
+pub fn remove_worktree_with(wt: &Worktree, keep_dirty: bool) -> Result<(), String> {
     if wt.repos.is_empty() {
         let at = wt.path.to_string_lossy().into_owned();
-        return git(&wt.repo, &["worktree", "remove", &at], None).map(|_| ());
+        return if keep_dirty {
+            git(&wt.repo, &["worktree", "remove", &at], None).map(|_| ())
+        } else {
+            git(&wt.repo, &["worktree", "remove", "--force", &at], None).map(|_| ())
+        };
     }
     let mut done = Ok(());
     for each in wt.repos.iter().filter(|w| w.path.exists()) {
-        done = done.and(remove_worktree(each));
+        done = done.and(remove_worktree_with(each, keep_dirty));
     }
     unlink(&wt.path);
     done
+}
+
+/// Whether `wt`'s branch has been merged into its repository's default branch.
+pub fn worktree_merged(wt: &Worktree) -> bool {
+    if !wt.repos.is_empty() {
+        return wt.repos.iter().all(worktree_merged);
+    }
+    let Some(main) = default_branch(&wt.repo) else {
+        return false;
+    };
+    git(
+        &wt.repo,
+        &["merge-base", "--is-ancestor", &wt.branch, &main],
+        None,
+    )
+    .is_ok()
 }
 
 /// Check the worktree `wt` out again where it was, on its branch, after it
@@ -864,9 +979,34 @@ fn cut(counts: &str, text: &str) -> Vec<FileDiff> {
     out
 }
 
+/// The repository's template for a pull request's description, where it keeps one.
+pub fn pr_template(dir: &Path) -> Option<String> {
+    let top = root(dir)?;
+    [
+        ".github/pull_request_template.md",
+        ".github/PULL_REQUEST_TEMPLATE.md",
+        "pull_request_template.md",
+        "docs/pull_request_template.md",
+    ]
+    .iter()
+    .find_map(|p| std::fs::read_to_string(top.join(p)).ok())
+}
+
 /// Commit everything in `dir` with `message`, as you, on its branch; the
 /// new commit's short id.
 pub fn commit(dir: &Path, message: &str, left_out: &[String]) -> Result<String, String> {
+    commit_with(dir, message, left_out, false, true)
+}
+
+/// Same as [`commit`], signing with `-S` when `sign` is on and passing
+/// `--no-verify` when `hooks` is off.
+pub fn commit_with(
+    dir: &Path,
+    message: &str,
+    left_out: &[String],
+    sign: bool,
+    hooks: bool,
+) -> Result<String, String> {
     yours(dir, "git", &["add", "-A"])?;
     // The files you left out stay as they are, out of the commit.
     if !left_out.is_empty() {
@@ -874,18 +1014,45 @@ pub fn commit(dir: &Path, message: &str, left_out: &[String]) -> Result<String, 
         back.extend(left_out.iter().map(String::as_str));
         yours(dir, "git", &back)?;
     }
-    yours(dir, "git", &["commit", "-q", "-m", message])?;
+    let mut args = vec!["commit", "-q"];
+    if sign {
+        args.push("-S");
+    }
+    if !hooks {
+        args.push("--no-verify");
+    }
+    args.extend(["-m", message]);
+    yours(dir, "git", &args)?;
     yours(dir, "git", &["rev-parse", "--short", "HEAD"])
 }
 
 /// Push the branch `dir` is on to `origin`, setting it as upstream.
 pub fn push(dir: &Path) -> Result<String, String> {
-    yours(dir, "git", &["push", "-u", "origin", "HEAD"])
+    push_with(dir, true)
+}
+
+/// Same as [`push`], passing `--no-verify` when `hooks` is off.
+pub fn push_with(dir: &Path, hooks: bool) -> Result<String, String> {
+    if hooks {
+        yours(dir, "git", &["push", "-u", "origin", "HEAD"])
+    } else {
+        yours(dir, "git", &["push", "--no-verify", "-u", "origin", "HEAD"])
+    }
 }
 
 /// Open a pull request for the branch `dir` is on with `gh`, with `title`
 /// and `body`; its address.
 pub fn pull_request(dir: &Path, title: &str, body: &str) -> Result<String, String> {
+    pull_request_with(dir, title, body, false)
+}
+
+/// Same as [`pull_request`], opening as a draft when `draft` is on.
+pub fn pull_request_with(
+    dir: &Path,
+    title: &str,
+    body: &str,
+    draft: bool,
+) -> Result<String, String> {
     let remote = remote(dir);
     let kind = remote
         .as_ref()
@@ -902,7 +1069,7 @@ pub fn pull_request(dir: &Path, title: &str, body: &str) -> Result<String, Strin
     // other host (Bitbucket, GitLab without glab) by its page for a new
     // one, opened in the browser.
     if kind == Some(crate::forge::Host::GitLab) && which::which("glab").is_ok() {
-        let args = [
+        let mut args = vec![
             "mr",
             "create",
             "--title",
@@ -911,19 +1078,29 @@ pub fn pull_request(dir: &Path, title: &str, body: &str) -> Result<String, Strin
             body,
             "--yes",
         ];
+        if draft {
+            args.push("--draft");
+        }
         return yours(dir, "glab", &args).map(|o| last_url(&o));
     }
     if kind == Some(crate::forge::Host::GitHub)
         || remote.as_ref().is_some_and(|(h, _)| h.contains("github"))
         || remote.is_none()
     {
-        let args = ["pr", "create", "--title", title, "--body", body];
+        let mut args = vec!["pr", "create", "--title", title, "--body", body];
+        if draft {
+            args.push("--draft");
+        }
         return yours(dir, "gh", &args).map(|o| last_url(&o));
     }
     let (host, path) = remote.ok_or("the repository has no remote")?;
     let branch = branch(dir).ok_or("the folder is on no branch")?;
     Ok(if kind == Some(crate::forge::Host::Bitbucket) {
         format!("https://{host}/{path}/pull-requests/new?source={branch}")
+    } else if draft {
+        format!(
+            "https://{host}/{path}/-/merge_requests/new?merge_request[source_branch]={branch}&merge_request[draft]=1"
+        )
     } else {
         format!("https://{host}/{path}/-/merge_requests/new?merge_request[source_branch]={branch}")
     })

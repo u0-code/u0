@@ -246,6 +246,23 @@ impl Shared {
         }
     }
 
+    /// Pause runs that were going when the server stopped (`continue_after_restart` off).
+    pub(super) fn pause_interrupted(&self) {
+        let going: Vec<u64> = match &*self.runs.lock().expect("runs") {
+            Ok(all) => (all.runs.iter())
+                .filter(|r| r.state == State::Going)
+                .map(|r| r.id)
+                .collect(),
+            Err(_) => Vec::new(),
+        };
+        for id in going {
+            self.end(
+                id,
+                State::Paused("Paused on restart (Continue after restart is off).".into()),
+            );
+        }
+    }
+
     /// Run the run `id`'s steps from the one it is at, while it goes.
     fn advance(&self, id: u64) {
         let this = self.clone();

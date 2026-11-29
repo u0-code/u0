@@ -63,6 +63,9 @@ impl Desk {
             (!urgent, self.name_of(&s.entry.id).to_lowercase())
         });
         for slot in slots {
+            if settings.custom_agents.contains_key(&slot.entry.id) {
+                continue;
+            }
             cards.push(self.provider_instance_card(faces, host, slot, cx));
         }
         for (custom_id, custom) in &settings.custom_agents {
@@ -649,8 +652,11 @@ impl Desk {
                         .on_click(move |_, _, cx| {
                             let key = cid.clone();
                             desk_del.update(cx, |this, cx| {
-                                this.settings_on_mut(host).custom_agents.remove(&key);
+                                let set = this.settings_on_mut(host);
+                                set.custom_agents.remove(&key);
+                                set.enabled.retain(|e| e != &key);
                                 this.save_settings_on(host);
+                                this.fill_slots(host);
                                 cx.notify();
                             });
                         }),
@@ -740,10 +746,15 @@ impl Desk {
                                         if id.is_empty() {
                                             return;
                                         }
-                                        this.settings_on_mut(host)
-                                            .custom_agents
-                                            .insert(id, CustomAgent { name, command });
+                                        let set = this.settings_on_mut(host);
+                                        set.custom_agents
+                                            .insert(id.clone(), CustomAgent { name, command });
+                                        if !set.enabled.contains(&id) {
+                                            set.enabled.push(id);
+                                        }
                                         this.save_settings_on(host);
+                                        this.fill_slots(host);
+                                        this.look_here(host);
                                         this.pages.custom_agent_name.update(cx, |i, cx| {
                                             i.set_value("", window, cx);
                                         });

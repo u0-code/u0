@@ -76,7 +76,7 @@ pub struct Grid {
 /// The grid of a terminal's text set as `size` says.
 pub fn grid(window: &Window, faces: &Faces, size: crate::settings::TermSize) -> Grid {
     let (size, line) = size.points();
-    let font = gpui::font(faces.mono.clone());
+    let font = gpui::font(faces.terminal.clone());
     let id = window.text_system().resolve_font(&font);
     let cell = window
         .text_system()
@@ -426,7 +426,7 @@ impl Desk {
         let (rows, cursor) = t.rows();
         let term_ink = theme::role(ColorRole::TerminalText);
         let font = |bold: bool| gpui::Font {
-            family: faces.mono.clone(),
+            family: faces.terminal.clone(),
             features: gpui::FontFeatures::default(),
             fallbacks: Some(crate::fonts::fallbacks(FontWeight::NORMAL)),
             weight: if bold {
@@ -475,7 +475,7 @@ impl Desk {
         let origin = t.origin.clone();
         let mut screen = div()
             .relative()
-            .font_family(faces.mono.clone())
+            .font_family(faces.terminal.clone())
             .text_size(px(points))
             .line_height(px(line))
             .whitespace_nowrap()

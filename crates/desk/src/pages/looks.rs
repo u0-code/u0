@@ -5,7 +5,6 @@
 use gpui::{AnyElement, Context, ParentElement as _, SharedString, Styled as _, rems};
 use u0ui::{
     components::button::{Button as CarbonButton, ButtonSize, ButtonVariant},
-    density::{self, Density},
     u0::primitives::Stepper,
 };
 
@@ -402,10 +401,6 @@ impl Desk {
     fn layout_sgroup(&self, defaults: &Settings, cx: &mut Context<Self>) -> SGroup {
         let current_density = self.settings.density;
         let def_density = defaults.density;
-        let to_kit = |d: crate::settings::Density| match d {
-            crate::settings::Density::Comfortable => Density::Comfortable,
-            crate::settings::Density::Compact => Density::Compact,
-        };
         let desk_density_reset = cx.entity();
         let desk_density_pick = cx.entity();
         let density_row = self
@@ -415,10 +410,10 @@ impl Desk {
                 crate::tr("Row height and spacing in lists, panels and settings."),
             )
             .modified(current_density != def_density, move |_, cx| {
-                density::set_density(cx, to_kit(def_density));
                 desk_density_reset.update(cx, |this, cx| {
                     this.settings.density = def_density;
                     this.save_settings();
+                    this.settings_took(cx);
                     cx.notify();
                 });
             })
@@ -432,10 +427,10 @@ impl Desk {
                 ],
                 current_density,
                 move |picked, _, cx| {
-                    density::set_density(cx, to_kit(picked));
                     desk_density_pick.update(cx, |this, cx| {
                         this.settings.density = picked;
                         this.save_settings();
+                        this.settings_took(cx);
                         cx.notify();
                     });
                 },

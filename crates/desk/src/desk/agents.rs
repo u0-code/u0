@@ -151,13 +151,18 @@ impl Desk {
     /// Look at what of each agent the registry lists is on `host`, for the
     /// pages that show it.
     pub(crate) fn look_here(&self, host: Host) {
-        self.call(
-            host,
-            Call::Here {
-                agents: self.registry.agents.clone(),
-                commands: self.settings_on(host).commands.clone(),
-            },
-        );
+        let settings = self.settings_on(host);
+        let mut agents = self.registry.agents.clone();
+        let mut commands = settings.commands.clone();
+        for (id, custom) in &settings.custom_agents {
+            if !agents.iter().any(|e| &e.id == id) {
+                agents.push(crate::registry::custom_entry(id, custom));
+            }
+            commands
+                .entry(id.clone())
+                .or_insert_with(|| custom.command.clone());
+        }
+        self.call(host, Call::Here { agents, commands });
     }
 
     /// Ask what u0 runs on `host`, and which are the agents, for
@@ -191,11 +196,24 @@ impl Desk {
     /// registry again.
     pub(crate) fn check_agents(&mut self) {
         self.health_tick += 1;
-        if self.health_tick.is_multiple_of(5) {
-            // What each server says is there restages them, and starts
-            // those that can start.
-            for m in &self.machines {
-                self.look_here(m.host);
+        let hosts: Vec<Host> = self.machines.iter().map(|m| m.host).collect();
+        for host in hosts {
+            let mins = self.settings_on(host).health_check_mins.max(1);
+            if self.health_tick.is_multiple_of(mins) {
+                self.look_here(host);
+            }
+            if self.settings_on(host).compact_idle && self.health_tick.is_multiple_of(15) {
+                let idle: Vec<String> = self
+                    .slots
+                    .iter()
+                    .filter(|s| {
+                        s.host == host && s.running() && !self.agent_busy(host, &s.entry.id)
+                    })
+                    .map(|s| s.entry.id.clone())
+                    .collect();
+                for id in idle {
+                    self.let_go(host, &id);
+                }
             }
         }
         if self.settings.check_agents && self.health_tick.is_multiple_of(60) {
@@ -287,17 +305,35 @@ impl Desk {
         self.slots = others;
         let settings = self.settings_on(host);
         let mut filled = Vec::new();
-        for id in &settings.enabled {
+        let mut ids: Vec<String> = settings.enabled.clone();
+        for cid in settings.custom_agents.keys() {
+            if !ids.contains(cid) {
+                ids.push(cid.clone());
+            }
+        }
+        for id in &ids {
             if let Some(at) = old.iter().position(|s| &s.entry.id == id) {
                 filled.push(old.remove(at));
-            } else if let Some(entry) = crate::registry::entry_of(&self.registry, id) {
+            } else if let Some(entry) =
+                crate::registry::entry_of(&self.registry, id).or_else(|| {
+                    settings
+                        .custom_agents
+                        .get(id)
+                        .map(|c| crate::registry::custom_entry(id, c))
+                })
+            {
+                let cmd = settings
+                    .commands
+                    .get(id)
+                    .cloned()
+                    .or_else(|| settings.custom_agents.get(id).map(|c| c.command.clone()));
                 filled.push(Slot::new(
                     host,
                     entry,
                     // An account beside the first is installed as its agent is.
                     (self.here_on(host, id))
                         .or_else(|| self.here_on(host, crate::registry::instance(id).0)),
-                    settings.commands.get(id).cloned(),
+                    cmd,
                 ));
             }
         }

@@ -1281,12 +1281,26 @@ impl Event {
                         .collect()
                 }),
             }),
+            Self::Prs { folder: at, .. } => {
+                if roots.pr_sharing {
+                    folder(at)
+                } else {
+                    Told::Not
+                }
+            }
+            Self::Forge {
+                folder: at, kind, ..
+            } => {
+                if *kind == crate::github::Kind::Pr && !roots.pr_sharing {
+                    Told::Not
+                } else {
+                    folder(at)
+                }
+            }
             Self::FileRead { path: at, .. }
             | Self::Folders { dir: at, .. }
             | Self::Held { folder: at, .. }
             | Self::Files { folder: at, .. }
-            | Self::Prs { folder: at, .. }
-            | Self::Forge { folder: at, .. }
             | Self::Cloned { dir: at, .. } => folder(at),
             Self::Record { .. }
             | Self::Found { .. }

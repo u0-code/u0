@@ -469,7 +469,9 @@ impl Desk {
             ));
         }
 
-        if self.settings.rich_composer {
+        if self.settings.rich_composer
+            && self.settings.composer_context == crate::settings::ComposerContext::Chips
+        {
             for (n, m) in self.composer.mentions.iter().enumerate() {
                 if !typed.contains(&m.token) {
                     continue;
@@ -537,7 +539,10 @@ impl Desk {
     /// suggestion accept, `Escape`, `↑`/`↓` prompt recall, image/long paste).
     fn composer_line(&self, cx: &mut Context<Self>) -> Div {
         let desk = cx.entity().downgrade();
+        let prompt_face = crate::fonts::faces(cx).prompt.clone();
         div()
+            .font_family(prompt_face)
+            .text_size(px(crate::style::text_size()))
             .key_context(mention::CONTEXT)
             .on_action(cx.listener(|this, _: &Stash, window, cx| this.stash_typed(window, cx)))
             .on_action(cx.listener(|this, _: &SendAside, window, cx| {
@@ -1203,7 +1208,11 @@ impl Desk {
                 })
                 .content(move |_, window, cx| {
                     let desk = desk.clone();
-                    let wins = crate::macos::windows();
+                    let never = desk.read(cx).settings.snapshots.never_capture.clone();
+                    let wins: Vec<_> = crate::macos::windows()
+                        .into_iter()
+                        .filter(|w| !crate::desk::mention::window_excluded(w, &never))
+                        .collect();
                     PopupMenu::build(window, cx, move |mut menu, window, cx| {
                         let row =
                             |icon: &str,

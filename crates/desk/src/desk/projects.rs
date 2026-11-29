@@ -450,12 +450,13 @@ impl Desk {
         }
         self.fetched = Some(std::time::Instant::now());
         for m in &self.machines {
+            let auto_pull = self.settings_on(m.host).auto_pull;
             let projects: Vec<(PathBuf, bool)> = self
                 .projects()
                 .into_iter()
                 .filter(|p| p.host == m.host && !self.is_scratch(p))
                 .map(|p| {
-                    let pull = self.prefs(&p).pull;
+                    let pull = self.prefs(&p).pull || auto_pull;
                     (p.folder, pull)
                 })
                 .filter(|(_, pull)| due || *pull)

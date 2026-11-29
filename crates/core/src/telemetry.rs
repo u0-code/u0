@@ -615,11 +615,18 @@ impl Telemetry {
 
     /// Send what is due, now and every hour from now on, off the window's
     /// thread; and count a panic as a crash, written at once. Nothing,
-    /// with nowhere to send to.
+    /// with nowhere to send to and no OTLP endpoint configured.
     pub fn start(self: &Arc<Self>) {
-        let Some(endpoint) = self.endpoint.clone() else {
+        if cfg!(test) {
             return;
-        };
+        }
+        let configured_otlp = crate::settings::Settings::load(&self.home)
+            .0
+            .otlp_endpoint
+            .is_some_and(|u| !u.trim().is_empty());
+        if self.endpoint.is_none() && !configured_otlp {
+            return;
+        }
         let this = self.clone();
         let before = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |panic| {
@@ -634,34 +641,121 @@ impl Telemetry {
             before(panic);
         }));
         let this = self.clone();
+        let endpoint = self.endpoint.clone();
         std::thread::spawn(move || {
             loop {
-                this.send_due(&endpoint);
+                this.send_due(endpoint.as_deref());
                 std::thread::sleep(LOOK);
             }
         });
     }
 
-    /// Send the batches due to `endpoint`, as the settings' level says.
-    fn send_due(&self, endpoint: &str) {
-        let level = crate::settings::Settings::load(&self.home).0.telemetry;
+    /// Send the batches due to `endpoint` (and any configured `otlp_endpoint`),
+    /// as the settings' level says.
+    fn send_due(&self, endpoint: Option<&str>) {
+        let settings = crate::settings::Settings::load(&self.home).0;
+        let level = settings.telemetry;
+        let otlp = settings
+            .otlp_endpoint
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if endpoint.is_none() && otlp.is_none() {
+            return;
+        }
         let facts = Facts::here(&self.home);
         let batches = self
             .change(|kept| due(kept, level, today(), &facts))
             .unwrap_or_default();
         for batch in batches {
-            let body = serde_json::to_vec(&batch).expect("a batch serializes");
-            let sent = crate::http::call(
-                "POST",
-                endpoint,
-                &[("Content-Type", "application/json")],
-                Some(body),
-            );
-            if !matches!(sent, Ok((true, _))) {
-                tracing::debug!("a telemetry batch did not go; it is dropped");
+            if let Some(endpoint) = endpoint {
+                let body = serde_json::to_vec(&batch).expect("a batch serializes");
+                let sent = crate::http::call(
+                    "POST",
+                    endpoint,
+                    &[("Content-Type", "application/json")],
+                    Some(body),
+                );
+                if !matches!(sent, Ok((true, _))) {
+                    tracing::debug!("a telemetry batch did not go; it is dropped");
+                }
+            }
+            if let Some(otlp_url) = &otlp {
+                let target = if otlp_url.ends_with("/v1/metrics") {
+                    otlp_url.clone()
+                } else {
+                    format!("{}/v1/metrics", otlp_url.trim_end_matches('/'))
+                };
+                if target.starts_with("http://") || target.starts_with("https://") {
+                    let payload =
+                        serde_json::to_vec(&otlp_payload(&batch)).expect("OTLP payload serializes");
+                    let sent = crate::http::call(
+                        "POST",
+                        &target,
+                        &[("Content-Type", "application/json")],
+                        Some(payload),
+                    );
+                    if !matches!(sent, Ok((true, _))) {
+                        tracing::debug!("an OTLP metrics export did not go; it is dropped");
+                    }
+                }
             }
         }
     }
+}
+
+/// Format a telemetry [`Batch`] as an OpenTelemetry OTLP/HTTP JSON
+/// `ExportMetricsServiceRequest` (`resourceMetrics`).
+fn otlp_payload(batch: &Batch) -> serde_json::Value {
+    let v = serde_json::to_value(batch).expect("a batch serializes");
+    let ts_ns = (store::secs(std::time::SystemTime::now()) * 1_000_000_000).to_string();
+    let gauge = |name: &str, value: u64| {
+        serde_json::json!({
+            "name": name,
+            "gauge": {
+                "dataPoints": [{
+                    "timeUnixNano": ts_ns,
+                    "asInt": value.to_string(),
+                }]
+            }
+        })
+    };
+    let mut metrics = Vec::new();
+    for (field, metric_name) in [
+        ("level", "u0.telemetry.level"),
+        ("turns", "u0.turns"),
+        ("worktrees", "u0.worktrees"),
+        ("tasks", "u0.tasks"),
+        ("runs", "u0.workflow_runs"),
+        ("crashes", "u0.crashes"),
+        ("memory_mb", "u0.memory_mb"),
+    ] {
+        if let Some(val) = v.get(field).and_then(serde_json::Value::as_u64) {
+            metrics.push(gauge(metric_name, val));
+        }
+    }
+    let str_field = |key: &str| {
+        v.get(key)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+    };
+    serde_json::json!({
+        "resourceMetrics": [{
+            "resource": {
+                "attributes": [
+                    {"key": "service.name", "value": {"stringValue": "u0"}},
+                    {"key": "service.version", "value": {"stringValue": str_field("version")}},
+                    {"key": "os.description", "value": {"stringValue": str_field("os")}},
+                    {"key": "host.arch", "value": {"stringValue": str_field("arch")}},
+                ]
+            },
+            "scopeMetrics": [{
+                "scope": {"name": "u0.telemetry"},
+                "metrics": metrics,
+            }]
+        }]
+    })
 }
 
 #[cfg(test)]
@@ -867,6 +961,27 @@ mod tests {
     fn a_level_above_three_is_refused() {
         assert!(serde_json::from_str::<Level>("4").is_err());
         assert_eq!(serde_json::from_str::<Level>("2").unwrap(), Level::Usage);
+    }
+
+    #[test]
+    fn otlp_payload_maps_batch_counts_and_build_attributes() {
+        let b = batch(Level::Detailed, "inst-1", &used(), &facts());
+        let otlp = otlp_payload(&b);
+        let attrs = &otlp["resourceMetrics"][0]["resource"]["attributes"];
+        assert!(
+            attrs
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|a| a["key"] == "service.name" && a["value"]["stringValue"] == "u0")
+        );
+        let names: Vec<&str> = otlp["resourceMetrics"][0]["scopeMetrics"][0]["metrics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["name"].as_str())
+            .collect();
+        assert!(names.contains(&"u0.turns") && names.contains(&"u0.memory_mb"));
     }
 
     #[test]

@@ -4,7 +4,7 @@
 //! alone in a folder of u0's and let go once it answers. What each kind
 //! asks, and what of the answer is kept, is said here once.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
@@ -113,6 +113,19 @@ impl Ask {
     /// `yours`, then what it is written from. It reads git: it is made off
     /// the window's thread.
     pub fn prompt(&self, yours: &str) -> Result<String, String> {
+        self.prompt_with(yours, crate::settings::CommitStyle::default(), true)
+    }
+
+    /// Same as [`Self::prompt`], following `commit_style` on commit messages
+    /// and loading the repository's pull request template when `pr_templates`
+    /// is on.
+    pub fn prompt_with(
+        &self,
+        yours: &str,
+        commit_style: crate::settings::CommitStyle,
+        pr_templates: bool,
+    ) -> Result<String, String> {
+        use crate::settings::CommitStyle;
         let (task, from) = match self {
             Self::Title { said } => (
                 TITLE.to_owned(),
@@ -133,8 +146,19 @@ impl Ask {
             Self::Commit { dir } => {
                 let subjects: Vec<String> =
                     git::log(dir, 10).into_iter().map(|c| c.subject).collect();
+                let style_note = match commit_style {
+                    CommitStyle::MatchHistory => "",
+                    CommitStyle::Conventional => {
+                        " Format the subject as Conventional Commits (<type>: <description>, \
+                         such as feat:, fix:, refactor:, docs:, test: or chore:)."
+                    }
+                    CommitStyle::Plain => {
+                        " Write a plain imperative subject without a Conventional Commits type \
+                         prefix."
+                    }
+                };
                 (
-                    COMMIT.to_owned(),
+                    format!("{COMMIT}{style_note}"),
                     format!(
                         "Recent subjects:\n{}\n\nThe changes:\n{}",
                         subjects.join("\n"),
@@ -143,7 +167,7 @@ impl Ask {
                 )
             }
             Self::Pr { dir, message } => {
-                let body = match template(dir) {
+                let body = match pr_templates.then(|| git::pr_template(dir)).flatten() {
                     Some(t) => format!(
                         "The description follows the repository's template, its HTML \
                          comments left out:\n{t}"
@@ -242,20 +266,6 @@ fn cut(text: &str) -> &str {
     &text[..text.floor_char_boundary(SAID)]
 }
 
-/// The repository's template for a pull request's description, where it
-/// keeps one.
-fn template(dir: &Path) -> Option<String> {
-    let top = git::root(dir)?;
-    [
-        ".github/pull_request_template.md",
-        ".github/PULL_REQUEST_TEMPLATE.md",
-        "pull_request_template.md",
-        "docs/pull_request_template.md",
-    ]
-    .iter()
-    .find_map(|p| std::fs::read_to_string(top.join(p)).ok())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -302,5 +312,19 @@ mod tests {
         assert!(prompt.ends_with("What the user asks for:\nwarm paper, dark ink"));
         let json = r#"{"name": "Paper", "themes": []}"#;
         assert_eq!(dark.take(&format!("```json\n{json}\n```")), json);
+    }
+
+    #[test]
+    fn branch_template_substitutes_tokens_and_collapses_slashes() {
+        assert_eq!(
+            git::format_branch("{type}/{thread}", "u0/", None, "Fix checkout!"),
+            "u0/fix-checkout"
+        );
+        assert_eq!(
+            git::format_branch("{type}/{thread}", "u0/", Some("feat"), "Add search"),
+            "feat/add-search"
+        );
+        let dated = git::format_branch("{type}/{date}/{thread}", "u0/", Some("fix"), "Auth bug");
+        assert!(dated.starts_with("fix/20") && dated.ends_with("/auth-bug"));
     }
 }
