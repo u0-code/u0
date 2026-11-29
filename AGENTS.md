@@ -541,7 +541,11 @@ Changes are committed straight to `main`, one change per commit, and pushed,
 except a fix for an issue: it goes in as a pull request that says
 `Fixes #<n>`, reviewed, then squashed into one commit on `main` at once
 (`gh pr merge --squash --delete-branch`; the repository allows no other
-merge), so the issue links to what fixed it. No CI checks a
+merge), so the issue links to what fixed it. When the issue was opened by
+someone other than the commit author, credit the reporter on both the PR
+commit(s) and the squash merge commit with a `Co-authored-by:` trailer
+resolved from GitHub (`gh issue view <n> --json author --jq .author.login`
+and `gh api users/<login> --jq '"\(.name // .login) <\(.id)+\(.login)@users.noreply.github.com>"'`). No CI checks a
 change. `just check` before each commit is what stands in for that. CI only builds: each push to `main`
 has `.github/workflows/app.yml` build u0.app with `bundle.sh` and replace
 the `nightly` prerelease with it, which `Casks/u0@nightly.rb` installs;
