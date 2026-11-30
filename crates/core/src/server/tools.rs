@@ -342,6 +342,18 @@ impl Tools {
             _ => Err(NOT_HERE.into()),
         }
     }
+
+    /// `folder` for a tool that reads pull requests: refused for a paired
+    /// read-only device when `pr_sharing` is off (`access::Roots::narrow`).
+    fn pr_folder(&self, folder: Option<PathBuf>) -> Result<PathBuf, String> {
+        let folder = self.folder(folder)?;
+        if matches!(self.caller(), Some(Caller::Device(Scope::Read)))
+            && !self.shared.roots().pr_sharing
+        {
+            return Err("Pull requests are not shared with read-only devices".into());
+        }
+        Ok(folder)
+    }
 }
 
 /// What `work` gives, done on a thread of its own: it waits on git, a

@@ -351,6 +351,14 @@ impl Desk {
                 .find(|&h| !self.setting_locked_on(h, &["folders"]))
                 .unwrap_or(Host::HERE);
         }
+        if self.setting_locked_on(self.onboarding.host, &["folders"]) {
+            self.onboarding.host = self
+                .machines
+                .iter()
+                .map(|m| m.host)
+                .find(|&h| !self.setting_locked_on(h, &["folders"]))
+                .unwrap_or(Host::HERE);
+        }
     }
 
     /// What the desk has of the server `host` read from it again: as it is
@@ -1040,6 +1048,26 @@ impl Desk {
             }
             Event::Record { key, events } => {
                 self.record_read(key, events);
+                if let Some((title, body)) = self
+                    .sessions
+                    .at(key)
+                    .filter(|s| !s.items.is_empty())
+                    .map(|s| (s.meta.title.clone(), super::mention::said_in(s)))
+                {
+                    let uri = format!("u0://session/{key}");
+                    let full = format!("The thread “{title}”:\n\n{body}");
+                    for sess in &mut self.sessions.all {
+                        for block in &mut sess.attached {
+                            if let agent_client_protocol::v1::schema::ContentBlock::Resource(r) =
+                                block
+                                && let agent_client_protocol::v1::schema::EmbeddedResourceResource::TextResourceContents(t) = &mut r.resource
+                                && t.uri == uri
+                            {
+                                t.text.clone_from(&full);
+                            }
+                        }
+                    }
+                }
                 self.read_to_reveal(key, cx);
             }
             Event::Used(used) => self.used.extend(used),

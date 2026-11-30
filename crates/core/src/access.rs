@@ -441,18 +441,7 @@ impl Roots {
         if let Call::Search { records, .. } | Call::Used { records } = &mut call {
             records.retain(|(_, agent, id)| self.hold_session(agent, id));
         }
-        if !self.pr_sharing
-            && matches!(
-                call,
-                Call::ReadPr { .. }
-                    | Call::PrText { .. }
-                    | Call::ListPrs { .. }
-                    | Call::Forge {
-                        kind: crate::github::Kind::Pr,
-                        ..
-                    }
-            )
-        {
+        if !self.pr_sharing && call.reads_pr() {
             return None;
         }
         let reads = call.reads()?;
@@ -821,6 +810,26 @@ pub(crate) mod tests {
                     folder: proj.clone()
                 })
                 .is_none()
+        );
+        assert!(
+            closed
+                .narrow(Call::Pictures {
+                    folder: proj.clone(),
+                    kind: crate::github::Kind::Pr,
+                    number: 1,
+                    urls: vec!["https://example.com/a.png".into()],
+                })
+                .is_none()
+        );
+        assert!(
+            closed
+                .narrow(Call::Pictures {
+                    folder: proj.clone(),
+                    kind: crate::github::Kind::Issue,
+                    number: 1,
+                    urls: vec!["https://example.com/a.png".into()],
+                })
+                .is_some()
         );
         std::fs::write(
             home.path().join("settings.json"),

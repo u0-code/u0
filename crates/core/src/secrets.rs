@@ -97,7 +97,11 @@ pub fn set_ref(home: &Path, mut entry: SecretRef, value: Option<&str>) -> Result
                 set(&ref_account(&name), Some(v))?;
             } else {
                 let default_ref = format!("u0 / {}", ref_account(&name));
-                if entry.reference.as_deref() != Some(default_ref.as_str()) {
+                if entry
+                    .reference
+                    .as_deref()
+                    .is_some_and(|r| r != default_ref.as_str())
+                {
                     let _ = set(&ref_account(&name), None);
                 }
             }
@@ -247,11 +251,14 @@ fn resolve_secret_ref(r: &SecretRef) -> Option<String> {
         SecretSource::OnePassword => r.reference.clone().and_then(|v| resolve(v).ok()),
         SecretSource::Plain => get(&ref_account(&r.name)).ok().flatten(),
         SecretSource::Keychain => {
-            let raw = r
+            let Some(raw) = r
                 .reference
                 .as_deref()
                 .map(str::trim)
-                .filter(|s| !s.is_empty())?;
+                .filter(|s| !s.is_empty())
+            else {
+                return get(&ref_account(&r.name)).ok().flatten();
+            };
             let (svc, acct) = raw.split_once('/')?;
             let (svc, acct) = (svc.trim(), acct.trim());
             if svc.is_empty() || acct.is_empty() {
@@ -464,6 +471,31 @@ mod tests {
             "secret leaked to disk: {on_disk}"
         );
         assert_eq!(load_refs(home.path()).unwrap(), [entry]);
+        assert_eq!(
+            get(&ref_account("STRIPE_TEST_KEY")).unwrap().as_deref(),
+            Some("sk_test_12345")
+        );
+        assert_eq!(
+            project_env(
+                home.path(),
+                &crate::settings::Settings::default(),
+                Some(Path::new("/p/api-server")),
+            ),
+            vec![("STRIPE_TEST_KEY".to_owned(), "sk_test_12345".to_owned())]
+        );
+        // Updating projects or switching Plain -> Keychain (`value: None`, `reference: None`)
+        // preserves the default `u0 / ref/<name>` Keychain entry.
+        set_ref(
+            home.path(),
+            SecretRef {
+                name: "STRIPE_TEST_KEY".into(),
+                source: SecretSource::Keychain,
+                reference: None,
+                projects: Vec::new(),
+            },
+            None,
+        )
+        .unwrap();
         assert_eq!(
             get(&ref_account("STRIPE_TEST_KEY")).unwrap().as_deref(),
             Some("sk_test_12345")

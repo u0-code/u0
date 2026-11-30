@@ -237,6 +237,18 @@ impl Desk {
         }
     }
 
+    /// Ensure the record of `key` is loaded before quoting or mentioning its
+    /// transcript in another session.
+    pub(crate) fn ensure_session_read(&mut self, key: u64) {
+        if self
+            .sessions
+            .at(key)
+            .is_some_and(|s| !s.recorded && s.items.is_empty() && s.meta.id.is_some())
+        {
+            self.read_record(key);
+        }
+    }
+
     /// Ask the server for the record of the closed session `key` (see
     /// `record_read`).
     pub(crate) fn read_record(&mut self, key: u64) {

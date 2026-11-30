@@ -104,7 +104,7 @@ fn bearer(said: &str) -> Option<&str> {
 
 impl Shared {
     /// Let `who` in by a new key: the key.
-    fn let_in(&self, who: Caller) -> String {
+    pub(in crate::server) fn let_in(&self, who: Caller) -> String {
         let key = crate::access::random::<32>();
         self.let_in_by(key.clone(), who);
         key

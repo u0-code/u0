@@ -61,10 +61,16 @@ impl Desk {
         }
 
         if writable {
-            for slot in self
-                .slots_on(cur_host)
-                .filter(|x| matches!(x.auth, Auth::Needed(_)))
-            {
+            let shown_agent = self
+                .session()
+                .cloned()
+                .or_else(|| self.unbegun())
+                .filter(|s| s.host == cur_host && s.state != crate::session::State::SignIn)
+                .map(|s| s.meta.agent);
+            for slot in self.slots_on(cur_host).filter(|x| {
+                matches!(x.auth, Auth::Needed(_))
+                    && Some(x.entry.id.as_str()) != shown_agent.as_deref()
+            }) {
                 let (host, id) = (slot.host, slot.entry.id.clone());
                 let name = self.name_of(&id);
                 let desk = cx.entity();

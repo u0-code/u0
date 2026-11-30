@@ -721,9 +721,12 @@ impl Desk {
             .session_forge_place(s)
             .unwrap_or_else(|| super::Place::project_of(s));
         for other in self.sessions.all.iter().filter(|o| {
-            o.meta.project == s.meta.project
+            o.host == s.host
+                && o.meta.project == s.meta.project
                 && o.key != s.key
-                && (o.recorded || !o.items.is_empty())
+                && o.parent.is_none()
+                && o.beside.is_none()
+                && (o.meta.id.is_some() || o.recorded || !o.items.is_empty())
         }) {
             if query.is_empty() || found(&other.meta.title) {
                 offers.push(Offer::Session {
@@ -876,6 +879,9 @@ impl Desk {
         let line = replace_offered_word(&text, &token);
         self.put_line(&line, window, cx);
         if !matches!(offer, Offer::Command { .. }) {
+            if let Offer::Session { key, .. } = &offer {
+                self.ensure_session_read(*key);
+            }
             if let Offer::Pr { number, .. } = &offer
                 && let Some(place) = self.session().and_then(|s| self.session_forge_place(s))
             {
@@ -1265,6 +1271,9 @@ impl Desk {
             format!("{typed} {token} ")
         };
         self.put_line(&line, window, cx);
+        if let Offer::Session { key, .. } = &what {
+            self.ensure_session_read(*key);
+        }
         self.composer.draft.mentions.push(Mention {
             token,
             what,
@@ -1433,7 +1442,7 @@ fn text_resource(uri: &str, text: &str) -> ContentBlock {
 }
 
 /// What was said in `s`, you and the agent in turn, the last of it.
-fn said_in(s: &Session) -> String {
+pub(crate) fn said_in(s: &Session) -> String {
     let out = said(s, "Agent");
     let from = out.len().saturating_sub(30);
     out[from..].join("\n\n")

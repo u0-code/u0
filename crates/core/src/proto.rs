@@ -663,6 +663,24 @@ impl Call {
     /// is added: a device that may only read is let make those that read
     /// (`access::Scope::Read`), of what lies in a project or its worktree
     /// (`access::Roots::narrow`).
+    /// Whether this call reads pull request state (`Settings::pr_sharing`).
+    pub fn reads_pr(&self) -> bool {
+        matches!(
+            self,
+            Self::ReadPr { .. }
+                | Self::PrText { .. }
+                | Self::ListPrs { .. }
+                | Self::Forge {
+                    kind: crate::github::Kind::Pr,
+                    ..
+                }
+                | Self::Pictures {
+                    kind: crate::github::Kind::Pr,
+                    ..
+                }
+        )
+    }
+
     pub fn reads(&self) -> Option<Reads<'_>> {
         use crate::{github::Ask, share::Share, telemetry::Ask as Count};
         Some(match self {

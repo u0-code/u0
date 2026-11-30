@@ -213,6 +213,7 @@ impl Desk {
                 .child(
                     div().flex_1().child(
                         Input::new("output-find-input", &self.find.input)
+                            .placeholder(crate::tr("Find in thread"))
                             .size(FieldSize::Sm)
                             .layer(LayerLevel::Two),
                     ),

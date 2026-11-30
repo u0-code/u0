@@ -70,15 +70,49 @@ pub struct Find {
 
 impl Find {
     pub fn new(window: &mut Window, cx: &mut Context<Desk>) -> Self {
-        let input =
-            cx.new(|cx| InputState::new(window, cx).placeholder(crate::tr("Find in thread")));
+        let input = cx.new(|cx| InputState::new(window, cx));
         cx.subscribe(&input, |this, _, e: &InputEvent, cx| match e {
             InputEvent::Change => {
-                this.find.at = usize::MAX;
-                cx.notify();
+                this.find.at = 0;
+                if this.find.open {
+                    let output_open = this.panes.right
+                        && matches!(this.surface(), Some(crate::aside::Surface::Output(_)));
+                    if output_open {
+                        if let Some(crate::aside::Surface::Output(id)) = this.surface()
+                            && let Some(s) = this.session()
+                        {
+                            let q = this.find.input.read(cx).value().trim().to_lowercase();
+                            if !q.is_empty() {
+                                let full = Desk::tool_output_text(s, &id);
+                                if let Some((first, _)) = crate::thread::output::lines(&full)
+                                    .into_iter()
+                                    .enumerate()
+                                    .find(|(_, l)| l.text.to_lowercase().contains(&q))
+                                {
+                                    this.output_scroll
+                                        .scroll_to_item(first, gpui::ScrollStrategy::Center);
+                                }
+                            }
+                        }
+                        cx.notify();
+                    } else if let Some(&first) = this.find_hits(cx).first() {
+                        this.reveal_item(first, cx);
+                    } else {
+                        cx.notify();
+                    }
+                } else {
+                    cx.notify();
+                }
             }
-            // Return goes on to the next found, ⇧Return back.
-            InputEvent::PressEnter { shift, .. } => this.find_next(*shift, cx),
+            // In Surface::Output, the plain Input emits PressEnter; ThreadFindBar
+            // handles Enter / Shift+Enter itself via on_next / on_previous.
+            InputEvent::PressEnter { shift, .. } => {
+                let output_open = this.panes.right
+                    && matches!(this.surface(), Some(crate::aside::Surface::Output(_)));
+                if output_open {
+                    this.find_next(*shift, cx);
+                }
+            }
             _ => {}
         })
         .detach();
@@ -726,13 +760,13 @@ impl Desk {
     /// Put the composer's selected text into the find bar and open it (⌘E).
     pub fn use_selection_for_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let chosen = self.composer.input.read(cx).selected_value().to_string();
+        self.find.open = true;
         if !chosen.is_empty() {
             self.find
                 .input
                 .update(cx, |i, cx| i.set_value(&chosen, window, cx));
-            self.find.at = usize::MAX;
+            self.find.at = 0;
         }
-        self.find.open = true;
         window.focus(
             &gpui::Focusable::focus_handle(self.find.input.read(cx), cx),
             cx,

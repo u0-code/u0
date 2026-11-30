@@ -544,6 +544,15 @@ impl Desk {
         p.clone()
     }
 
+    /// Whether a scratch session can be started on `host` right now.
+    pub(crate) fn can_scratch_on(&self, host: Host) -> bool {
+        !self.is_read_only_host(host)
+            && self
+                .machine(host)
+                .is_some_and(|m| m.up == crate::hub::Up::On)
+            && !self.home_on(host).as_os_str().is_empty()
+    }
+
     /// Begin a session in a folder of its own, with no project yet, on the
     /// server of the session on screen (with none, this Mac): it is listed
     /// under Scratch until you name it, which makes it a project where it
@@ -558,14 +567,14 @@ impl Desk {
                     .then_some(self.onboarding.host)
             })
             .unwrap_or(Host::HERE);
-        let host = if self
-            .machines
-            .iter()
-            .any(|m| m.host == candidate && !self.is_read_only_host(m.host))
-        {
+        let host = if self.can_scratch_on(candidate) {
             candidate
         } else {
-            Host::HERE
+            self.machines
+                .iter()
+                .map(|m| m.host)
+                .find(|&h| self.can_scratch_on(h))
+                .unwrap_or(Host::HERE)
         };
         self.new_scratch_on(host, window, cx);
     }
@@ -573,7 +582,7 @@ impl Desk {
     /// Begin a session on `host` in a scratch folder of its own there:
     /// Scratch's draft, where it keeps one, is brought back instead.
     pub fn new_scratch_on(&mut self, host: Host, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_read_only_host(host) {
+        if !self.can_scratch_on(host) {
             return;
         }
         if let Some(key) = self.draft_in(&Place::new(host, self.scratch_dir(host))) {
@@ -586,7 +595,7 @@ impl Desk {
     /// Make a scratch folder on `host`, there, listed as Scratch: none
     /// before u0's home there is known.
     pub(crate) fn scratch(&mut self, host: Host) -> Option<Place> {
-        if self.is_read_only_host(host) || self.home_on(host).as_os_str().is_empty() {
+        if !self.can_scratch_on(host) {
             return None;
         }
         let at = crate::when::stamp(std::time::SystemTime::now());

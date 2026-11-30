@@ -241,7 +241,7 @@ impl Tools {
     /// number, title, state, author, branch, review and checks.
     #[tool]
     async fn list_prs(&self, Parameters(ask): Parameters<ListPrs>) -> Result<String, String> {
-        let folder = self.folder(ask.folder)?;
+        let folder = self.pr_folder(ask.folder)?;
         let state = ask.state.unwrap_or_else(|| "open".into());
         if !["open", "closed", "merged", "all"].contains(&state.as_str()) {
             return Err("state is open, closed, merged or all".into());
@@ -258,7 +258,7 @@ impl Tools {
     /// `diff`, its patch too.
     #[tool]
     async fn read_pr(&self, Parameters(ask): Parameters<ReadPr>) -> Result<String, String> {
-        let folder = self.folder(ask.folder)?;
+        let folder = self.pr_folder(ask.folder)?;
         let Answer::Viewed(_, read) = asked(folder.clone(), Ask::View(ask.number)).await? else {
             return Err("The host said nothing of it".into());
         };
@@ -367,7 +367,7 @@ impl Tools {
     /// GitHub Actions.
     #[tool]
     async fn pr_checks(&self, Parameters(ask): Parameters<Checks>) -> Result<String, String> {
-        let folder = self.folder(ask.folder)?;
+        let folder = self.pr_folder(ask.folder)?;
         let Answer::Viewed(_, read) = asked(folder, Ask::View(ask.number)).await? else {
             return Err("The host said nothing of it".into());
         };
@@ -378,7 +378,7 @@ impl Tools {
     /// failed: the end of its log.
     #[tool]
     async fn ci_log(&self, Parameters(ask): Parameters<CiLog>) -> Result<String, String> {
-        let folder = self.folder(ask.folder)?;
+        let folder = self.pr_folder(ask.folder)?;
         run_id(&ask.run)?;
         match asked(folder, Ask::Log(ask.run)).await? {
             Answer::Logged(_, log) => log,
@@ -537,6 +537,36 @@ mod tests {
         ] {
             client.call(tool, &args);
             assert_eq!(client.result(), (OUTSIDE.to_owned(), true), "{tool}");
+        }
+    }
+
+    #[test]
+    fn a_read_only_device_reads_no_pull_requests_when_pr_sharing_is_off() {
+        let home = tempfile::tempdir().unwrap();
+        let project = home.path().join("p");
+        repo_at(&project, &[("a.txt", "a")]);
+        let settings = json!({"enabled": [], "folders": [project], "pr_sharing": false});
+        std::fs::write(home.path().join("settings.json"), settings.to_string()).unwrap();
+        let (srv, _said) = server(home.path());
+        let key = srv
+            .shared
+            .let_in(super::super::Caller::Device(crate::access::Scope::Read));
+        let mut client = Client::new(home.path(), Some(&key));
+        for (tool, args) in [
+            ("list_prs", json!({"folder": project})),
+            ("read_pr", json!({"folder": project, "number": 1})),
+            ("pr_checks", json!({"folder": project, "number": 1})),
+            ("ci_log", json!({"folder": project, "run": "1"})),
+        ] {
+            client.call(tool, &args);
+            assert_eq!(
+                client.result(),
+                (
+                    "Pull requests are not shared with read-only devices".to_owned(),
+                    true
+                ),
+                "{tool}"
+            );
         }
     }
 }

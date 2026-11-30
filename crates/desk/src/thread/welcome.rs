@@ -808,17 +808,14 @@ impl Desk {
         let writable_machines: Vec<(Host, String)> = self
             .machines
             .iter()
-            .filter(|m| !self.is_read_only_host(m.host))
+            .filter(|m| m.up == crate::hub::Up::On && !self.setting_locked_on(m.host, &["folders"]))
             .map(|m| (m.host, m.name.clone()))
             .collect();
-        let host = if writable_machines
+        let host = writable_machines
             .iter()
-            .any(|(h, _)| *h == self.onboarding.host)
-        {
-            self.onboarding.host
-        } else {
-            Host::HERE
-        };
+            .find(|(h, _)| *h == self.onboarding.host)
+            .or_else(|| writable_machines.first())
+            .map_or(Host::HERE, |(h, _)| *h);
         let multi_machine = writable_machines.len() > 1;
         let folder_val = self.onboarding.folder.read(cx).value().trim().to_owned();
         let url_val = self.onboarding.repo_url.read(cx).value().trim().to_owned();
@@ -1227,6 +1224,7 @@ impl Desk {
                         Button::new("np-scratch", crate::tr("Start without a project (⌥⌘N)"))
                             .variant(ButtonVariant::Ghost)
                             .size(ButtonSize::Sm)
+                            .disabled(!self.can_scratch_on(host))
                             .on_click(move |_, window, cx| {
                                 desk_scratch.update(cx, |d, cx| d.new_scratch_on(host, window, cx));
                             }),
@@ -1256,11 +1254,11 @@ impl Desk {
                             .disabled(!can_submit)
                             .on_click(move |_, window, cx| {
                                 desk_add.update(cx, |d, cx| {
-                                    let h = if d
-                                        .machines
-                                        .iter()
-                                        .any(|m| m.host == host && !d.is_read_only_host(m.host))
-                                    {
+                                    let h = if d.machines.iter().any(|m| {
+                                        m.host == host
+                                            && m.up == crate::hub::Up::On
+                                            && !d.setting_locked_on(m.host, &["folders"])
+                                    }) {
                                         host
                                     } else {
                                         Host::HERE

@@ -808,6 +808,7 @@ impl Desk {
         let token = mention::token_of(&title);
         s.meta.unsent = format!("Go on with the work in {token} ");
         self.sessions.all.push(s);
+        self.ensure_session_read(key);
         self.show(new, window, cx);
         self.composer.draft.mentions.push(mention::Mention {
             token,
@@ -834,6 +835,7 @@ impl Desk {
         }
         let title = s.meta.title.clone();
         let token = mention::token_of(&title);
+        self.ensure_session_read(key);
         self.show(origin, window, cx);
         let typed = self.typed(cx);
         let line = format!("{typed}What was done in a branch of this thread, {token}: ");
@@ -862,7 +864,9 @@ impl Desk {
         }
         (self.sessions.all.iter())
             .find(|o| {
-                o.meta.agent == s.meta.agent && o.meta.id.as_ref().is_some_and(|i| *i.0 == *from)
+                o.host == s.host
+                    && o.meta.agent == s.meta.agent
+                    && o.meta.id.as_ref().is_some_and(|i| *i.0 == *from)
             })
             .map(|o| o.key)
     }
@@ -1437,19 +1441,7 @@ fn is_read_only_scope(host: hub::Host, scope: crate::access::Scope) -> bool {
 /// `Scope::Read` (`access::Roots::narrow`): only calls that read, and PR
 /// reads only when `pr_sharing` is switched on there.
 pub(crate) fn may_call_read_only(call: &crate::proto::Call, pr_sharing: bool) -> bool {
-    use crate::proto::Call;
-    call.reads().is_some()
-        && (pr_sharing
-            || !matches!(
-                call,
-                Call::ReadPr { .. }
-                    | Call::PrText { .. }
-                    | Call::ListPrs { .. }
-                    | Call::Forge {
-                        kind: crate::github::Kind::Pr,
-                        ..
-                    }
-            ))
+    call.reads().is_some() && (pr_sharing || !call.reads_pr())
 }
 
 #[cfg(test)]
