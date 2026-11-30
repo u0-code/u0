@@ -53,12 +53,18 @@ pub fn doctor(home: &Path) -> (String, bool) {
     );
     let known = registry::kept(home);
     for agent in &kept.enabled {
-        let found = known.as_ref().and_then(|r| registry::entry_of(r, agent));
+        let found = registry::resolve_agent(known.as_ref(), &kept, agent);
         check(
             &format!("agent {agent}"),
             found.map_or_else(
                 || Err("Not in the registry kept: open u0 to read it again.".into()),
-                |e| Ok(format!("{} {}", e.name, e.version)),
+                |(e, _)| {
+                    if let Some(c) = kept.custom_agents.get(agent) {
+                        Ok(format!("{} (custom: {})", e.name, c.command))
+                    } else {
+                        Ok(format!("{} {}", e.name, e.version))
+                    }
+                },
             ),
         );
     }

@@ -716,20 +716,9 @@ impl Desk {
                 }),
             )
             .on_scroll(cx.listener(move |this, e: &gpui::ScrollEvent, _, _| {
-                if this.sims.wheeled.is_some_and(|at| at.elapsed() < WHEELED) {
-                    return;
+                if let Some(host) = this.sims.asked_host {
+                    this.scroll_device_on(host, scrolled.clone(), e);
                 }
-                let delta = e.delta.pixel_delta(px(16.));
-                let (dx, dy) = (f32::from(delta.x), f32::from(delta.y));
-                let toward = match (dx.abs() >= dy.abs(), dx > 0., dy > 0.) {
-                    _ if dx.abs().max(dy.abs()) < 1. => return,
-                    (false, _, true) => Toward::Up,
-                    (false, _, false) => Toward::Down,
-                    (true, true, _) => Toward::Left,
-                    (true, false, _) => Toward::Right,
-                };
-                this.sims.wheeled = Some(Instant::now());
-                this.device_act(scrolled.clone(), Act::Scroll { toward });
             }));
 
         let mut rail_items = vec![
@@ -834,5 +823,29 @@ impl Desk {
                 .text_color(theme::role(ColorRole::TextSecondary)),
             )
             .child(type_row)
+    }
+
+    /// Throttled wheel/trackpad scroll on `device` on `host` (`WHEELED` = 400ms).
+    pub(super) fn scroll_device_on(&mut self, host: Host, device: Device, e: &gpui::ScrollEvent) {
+        if self.sims.wheeled.is_some_and(|at| at.elapsed() < WHEELED) {
+            return;
+        }
+        let delta = e.delta.pixel_delta(px(16.));
+        let (dx, dy) = (f32::from(delta.x), f32::from(delta.y));
+        let toward = match (dx.abs() >= dy.abs(), dx > 0., dy > 0.) {
+            _ if dx.abs().max(dy.abs()) < 1. => return,
+            (false, _, true) => Toward::Up,
+            (false, _, false) => Toward::Down,
+            (true, true, _) => Toward::Left,
+            (true, false, _) => Toward::Right,
+        };
+        self.sims.wheeled = Some(Instant::now());
+        self.call(
+            host,
+            Call::Device {
+                device,
+                act: Act::Scroll { toward },
+            },
+        );
     }
 }

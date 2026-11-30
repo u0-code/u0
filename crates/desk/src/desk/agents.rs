@@ -20,20 +20,78 @@ impl Desk {
     /// Start the agent `id` on `host` with the command typed on its page,
     /// or, with none, the registry's way; it starts again with it at once.
     pub fn save_command(&mut self, host: Host, id: &str, cx: &mut Context<Self>) {
-        if self.setting_locked_on(host, &["commands"]) {
+        let is_custom = self.settings_on(host).custom_agents.contains_key(id);
+        let keys: &[&str] = if is_custom {
+            &["commands", "custom_agents"]
+        } else {
+            &["commands"]
+        };
+        if self.setting_locked_on(host, keys) {
             return;
         }
         let line = self.pages.command.read(cx).value().trim().to_owned();
-        let commands = &mut self.settings_on_mut(host).commands;
-        if line.is_empty() {
-            commands.remove(id);
+        if is_custom {
+            if line.is_empty() {
+                return;
+            }
+            let set = self.settings_on_mut(host);
+            set.commands.remove(id);
+            if let Some(ca) = set.custom_agents.get_mut(id) {
+                ca.command.clone_from(&line);
+            }
+            if let Some(slot) = self.slot_mut(host, id) {
+                slot.command = Some(line);
+            }
         } else {
-            commands.insert(id.to_owned(), line.clone());
-        }
-        if let Some(slot) = self.slot_mut(host, id) {
-            slot.command = (!line.is_empty()).then_some(line);
+            let commands = &mut self.settings_on_mut(host).commands;
+            if line.is_empty() {
+                commands.remove(id);
+            } else {
+                commands.insert(id.to_owned(), line.clone());
+            }
+            if let Some(slot) = self.slot_mut(host, id) {
+                slot.command = (!line.is_empty()).then_some(line);
+            }
         }
         self.start_again(host, id, cx);
+    }
+
+    /// Purge Keychain secrets (`env/<id>/<var>`) and per-agent settings maps
+    /// when a secondary account or custom agent `id` on `host` is removed.
+    pub(crate) fn purge_agent_state(&mut self, host: Host, id: &str) {
+        self.let_go(host, id);
+        let secret_vars: Vec<String> = {
+            let settings = self.settings_on_mut(host);
+            settings.enabled.retain(|e| e != id);
+            settings.commands.remove(id);
+            settings.models.remove(id);
+            settings.hidden_models.remove(id);
+            settings.default_modes.remove(id);
+            settings.no_tools.retain(|a| a != id);
+            settings.favourites.retain(|f| f.agent != id);
+            if settings.default_agent.as_deref() == Some(id) {
+                settings.default_agent = None;
+            }
+            settings
+                .env
+                .remove(id)
+                .into_iter()
+                .flatten()
+                .filter_map(|(k, v)| v.is_none().then_some(k))
+                .collect()
+        };
+        for var in secret_vars {
+            self.call(
+                host,
+                Call::Secret {
+                    account: crate::secrets::env_account(id, &var),
+                    value: None,
+                },
+            );
+        }
+        if self.pages.on == host && self.pages.agent.as_deref() == Some(id) {
+            self.pages.agent = None;
+        }
     }
 
     /// Read this Mac's settings again, where they did not read as u0
@@ -726,7 +784,13 @@ impl Desk {
         }
         let folder = self.home_on(host).join("accounts").join(&id);
         let settings = self.settings_on_mut(host);
-        let mut env = settings.env.get(agent).cloned().unwrap_or_default();
+        let mut env: std::collections::BTreeMap<String, Option<String>> = settings
+            .env
+            .get(agent)
+            .into_iter()
+            .flatten()
+            .filter_map(|(k, v)| Some((k.clone(), Some(v.as_ref()?.clone()))))
+            .collect();
         env.insert(var.to_owned(), Some(folder.display().to_string()));
         settings.env.insert(id.clone(), env);
         if let Some(command) = settings.commands.get(agent).cloned() {
@@ -755,10 +819,7 @@ impl Desk {
             return;
         }
         let agent = crate::registry::instance(id).0.to_owned();
-        let settings = self.settings_on_mut(host);
-        settings.enabled.retain(|e| e != id);
-        settings.env.remove(id);
-        settings.commands.remove(id);
+        self.purge_agent_state(host, id);
         self.save_settings_on(host);
         self.fill_slots(host);
         self.open_agent(host, &agent, window, cx);

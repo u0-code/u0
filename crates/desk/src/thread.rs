@@ -1125,6 +1125,11 @@ impl Desk {
                         desk_term.update(cx, |this, cx| {
                             this.focus_session(key, window, cx);
                             this.reveal_terminals(cx);
+                            if this.session_terminals().is_empty() {
+                                this.open_terminal(None, window, cx);
+                            } else {
+                                window.focus(&this.drawer.focus, cx);
+                            }
                         });
                     })
                     .on_work_locally(move |window, cx| {

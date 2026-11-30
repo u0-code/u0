@@ -736,15 +736,12 @@ impl Shared {
         if let Some(agent) = self.running(id) {
             return Ok(agent);
         }
-        let entry = registry::entry_of(&registry::kept(&self.home).unwrap_or_default(), id)
-            .ok_or_else(|| format!("{id} is not in the registry here"))?;
         let settings = Settings::load(&self.home).0;
-        let launch = registry::launch_with(
-            &entry,
-            &self.home,
-            settings.commands.get(id).map(String::as_str),
-        )
-        .map_err(|m| m.say(&entry.name))?;
+        let (entry, cmd) =
+            registry::resolve_agent(registry::kept(&self.home).as_ref(), &settings, id)
+                .ok_or_else(|| format!("{id} is not in the registry here"))?;
+        let launch =
+            registry::launch_with(&entry, &self.home, cmd).map_err(|m| m.say(&entry.name))?;
         let env = settings.env.get(id).cloned().unwrap_or_default();
         let started = self.launch(id, launch, env).await;
         let (agent, result) = match started {

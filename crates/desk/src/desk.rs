@@ -2297,7 +2297,11 @@ impl Desk {
         } else {
             host
         };
-        let c = (self.settings_on(host).commands.get(id))
+        let set = self.settings_on(host);
+        let c = set
+            .commands
+            .get(id)
+            .or_else(|| set.custom_agents.get(id).map(|ca| &ca.command))
             .cloned()
             .unwrap_or_default();
         self.pages

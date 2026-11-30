@@ -350,7 +350,13 @@ impl Desk {
 
     pub fn cancel_clone(&mut self, cx: &mut Context<Self>) {
         if self.adding.cloning.is_some() {
-            self.call(self.adding.on, crate::proto::Call::CancelClone);
+            let host = self.adding.on;
+            if self.settings_readonly(host) {
+                self.adding.cloning = None;
+                self.adding.url = None;
+            } else {
+                self.call(host, crate::proto::Call::CancelClone);
+            }
         }
         cx.notify();
     }

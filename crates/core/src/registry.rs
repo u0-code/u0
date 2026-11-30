@@ -573,6 +573,25 @@ pub fn entry_of(registry: &Registry, id: &str) -> Option<Entry> {
     Some(entry)
 }
 
+/// Resolve `id` against `registry` or `settings.custom_agents`, returning its
+/// [`Entry`] and any configured command (`settings.commands`, else
+/// `custom_agents[id].command`).
+pub fn resolve_agent<'a>(
+    registry: Option<&Registry>,
+    settings: &'a crate::settings::Settings,
+    id: &str,
+) -> Option<(Entry, Option<&'a str>)> {
+    let entry = registry
+        .and_then(|r| entry_of(r, id))
+        .or_else(|| settings.custom_agents.get(id).map(|c| custom_entry(id, c)))?;
+    let cmd = settings
+        .commands
+        .get(id)
+        .or_else(|| settings.custom_agents.get(id).map(|c| &c.command))
+        .map(String::as_str);
+    Some((entry, cmd))
+}
+
 /// What installs a runner's package: npm for npx's, uv for uvx's.
 fn installer(runner: &str) -> &'static str {
     if runner == "npx" { "npm" } else { "uv" }

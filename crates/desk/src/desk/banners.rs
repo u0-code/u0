@@ -119,12 +119,12 @@ impl Desk {
     /// Whether the settings shown on `host` are read-only (unreadable file,
     /// broken local policy, read-only paired server, or offline server).
     pub(crate) fn settings_readonly(&self, host: Host) -> bool {
-        match self.machine(host) {
-            Some(m) if host != Host::HERE => {
-                m.refused.is_some() || m.up != Up::On || m.scope == crate::access::Scope::Read
-            }
-            _ => self.settings_refused.is_some() || crate::policy::current().is_err(),
+        if host == Host::HERE {
+            return self.settings_refused.is_some() || crate::policy::current().is_err();
         }
+        self.machine(host).is_none_or(|m| {
+            m.refused.is_some() || m.up != Up::On || m.scope == crate::access::Scope::Read
+        })
     }
 
     /// Whether this Mac's policy locks `key` on `host` (remote servers enforce

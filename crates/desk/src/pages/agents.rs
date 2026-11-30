@@ -665,9 +665,8 @@ impl Desk {
                         .on_click(move |_, _, cx| {
                             let key = cid.clone();
                             desk_del.update(cx, |this, cx| {
-                                let set = this.settings_on_mut(host);
-                                set.custom_agents.remove(&key);
-                                set.enabled.retain(|e| e != &key);
+                                this.settings_on_mut(host).custom_agents.remove(&key);
+                                this.purge_agent_state(host, &key);
                                 this.save_settings_on(host);
                                 this.fill_slots(host);
                                 cx.notify();
@@ -760,9 +759,28 @@ impl Desk {
                                         if name.is_empty() || command.is_empty() {
                                             return;
                                         }
-                                        let id = crate::git::slug(&name);
-                                        if id.is_empty() {
+                                        let base = crate::git::slug(&name);
+                                        if base.is_empty() {
                                             return;
+                                        }
+                                        let is_registry_id = |cand: &str, d: &Self| {
+                                            d.registry.agents.iter().any(|e| e.id == cand)
+                                                || crate::registry::known(cand).is_some()
+                                        };
+                                        let mut id = if is_registry_id(&base, this) {
+                                            format!("custom-{base}")
+                                        } else {
+                                            base.clone()
+                                        };
+                                        let mut n = 2u32;
+                                        while is_registry_id(&id, this)
+                                            || this
+                                                .settings_on(host)
+                                                .custom_agents
+                                                .contains_key(&id)
+                                        {
+                                            id = format!("{base}-{n}");
+                                            n += 1;
                                         }
                                         let set = this.settings_on_mut(host);
                                         set.custom_agents

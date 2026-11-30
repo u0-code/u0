@@ -35321,3 +35321,13 @@ _version: 2
   pt-BR: "Alterar projetos"
   ru: "Изменить проекты"
   sv: "Ändra projekt"
+"Started with %{command}.":
+  zh-CN: "使用 %{command} 启动。"
+  de: "Wird mit %{command} gestartet."
+  es: "Iniciado con %{command}."
+  fr: "Démarré avec %{command}."
+  ja: "%{command} で起動します。"
+  ko: "%{command} 명령으로 시작합니다."
+  pt-BR: "Iniciado com %{command}."
+  ru: "Запускается командой %{command}."
+  sv: "Startas med %{command}."

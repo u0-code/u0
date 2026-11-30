@@ -295,12 +295,15 @@ impl Desk {
                         Err(why) => (crate::settings::Settings::default(), Some(why)),
                     };
                 }
-                if host != Host::HERE
-                    && scope == crate::access::Scope::Read
-                    && self.pages.on == host
-                {
-                    self.set_settings_host(Host::HERE);
-                    self.reload_after_host_reset(window, cx);
+                if host != Host::HERE && scope == crate::access::Scope::Read {
+                    if self.adding.on == host {
+                        self.adding.cloning = None;
+                        self.adding.url = None;
+                    }
+                    if self.pages.on == host {
+                        self.set_settings_host(Host::HERE);
+                        self.reload_after_host_reset(window, cx);
+                    }
                 }
                 if resumed {
                     if matches!(was, hub::Up::Lost(_)) {
@@ -313,6 +316,10 @@ impl Desk {
             State::Lost(why) => {
                 m.lost_since.get_or_insert_with(std::time::SystemTime::now);
                 let was = std::mem::replace(&mut m.up, hub::Up::Lost(why.clone()));
+                if self.adding.on == host {
+                    self.adding.cloning = None;
+                    self.adding.url = None;
+                }
                 if was == hub::Up::On {
                     self.trouble(
                         crate::tr_with("Lost %{name}; reaching it again", &[("name", &name)]),

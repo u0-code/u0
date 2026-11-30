@@ -63,7 +63,7 @@ use u0ui::{
 use super::{diff::file_status_of, fine};
 use crate::{
     desk::{Desk, Surface},
-    devices::{Act, Key, Toward},
+    devices::{Act, Key},
     fonts::Faces,
     git::Scope,
     markdown,
@@ -2314,22 +2314,7 @@ impl Desk {
                     }),
                 )
                 .on_scroll(cx.listener(move |this, e: &gpui::ScrollEvent, _, _| {
-                    let delta = e.delta.pixel_delta(px(16.));
-                    let (dx, dy) = (f32::from(delta.x), f32::from(delta.y));
-                    let toward = match (dx.abs() >= dy.abs(), dx > 0., dy > 0.) {
-                        _ if dx.abs().max(dy.abs()) < 1. => return,
-                        (false, _, true) => Toward::Up,
-                        (false, _, false) => Toward::Down,
-                        (true, true, _) => Toward::Left,
-                        (true, false, _) => Toward::Right,
-                    };
-                    this.call(
-                        host,
-                        Call::Device {
-                            device: scrolled.clone(),
-                            act: Act::Scroll { toward },
-                        },
-                    );
+                    this.scroll_device_on(host, scrolled.clone(), e);
                 }))
                 .into_any_element()
         } else {

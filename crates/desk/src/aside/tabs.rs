@@ -230,10 +230,11 @@ impl Desk {
 
     /// Show the `n`th tab.
     fn show_tab(&mut self, n: usize, cx: &mut Context<Self>) {
+        let was_diff = self.surface() == Some(Surface::Diff);
         if let Some(c) = self.column_mut() {
             c.on = n.min(c.tabs.len().saturating_sub(1));
         }
-        if self.surface() != Some(Surface::Diff) {
+        if !was_diff || self.surface() != Some(Surface::Diff) {
             self.panes.whole = false;
         }
         cx.notify();
@@ -241,10 +242,11 @@ impl Desk {
 
     /// Close the tabs `which` picks, by place.
     pub fn close_tabs(&mut self, which: impl Fn(usize) -> bool, cx: &mut Context<Self>) {
+        let was_diff = self.surface() == Some(Surface::Diff);
         if let Some(c) = self.column_mut() {
             c.close(which);
         }
-        if self.surface() != Some(Surface::Diff) {
+        if !was_diff || self.surface() != Some(Surface::Diff) {
             self.panes.whole = false;
         }
         cx.notify();
@@ -253,7 +255,10 @@ impl Desk {
     /// Close the tab shown in the right column (⌘W), returning whether a
     /// closable tab was open to close.
     pub fn close_shown(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.panes.right
+        if self.page == crate::desk::Page::Thread
+            && !self.pages.open
+            && !self.welcome_shown()
+            && self.panes.right
             && let Some(s) = self.session()
             && let Some(c) = self.column()
             && let Some(on) = c.shown_index(|surf| self.surface_visible(Some(s), surf))
@@ -272,6 +277,7 @@ impl Desk {
         if self.session().is_none() {
             return;
         }
+        let was_diff = self.surface() == Some(Surface::Diff);
         let allowed: Vec<Surface> = {
             let sess = self.session();
             self.column()
@@ -287,17 +293,35 @@ impl Desk {
         if let Some(c) = self.column_mut() {
             c.reopen(|s| allowed.contains(s));
         }
-        if self.surface() != Some(Surface::Diff) {
+        if !was_diff || self.surface() != Some(Surface::Diff) {
             self.panes.whole = false;
         }
         self.panes.right = true;
         cx.notify();
     }
 
+    fn can_open_surfaces_menu(&self) -> bool {
+        self.page == crate::desk::Page::Thread
+            && !self.pages.open
+            && !self.palette.open
+            && !self.welcome_shown()
+            && self.session().is_some()
+            && (!self.panes.whole || self.surface() != Some(Surface::Diff))
+    }
+
     /// Open or close the Open… menu (⌘T), the column shown for it.
     pub fn toggle_surfaces(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
-        self.ensure_thread_session(window, cx);
-        if self.session().is_none() {
+        if self.pages.open || self.palette.open || self.welcome_shown() {
+            return;
+        }
+        if self.page != crate::desk::Page::Thread {
+            self.ensure_thread_session(window, cx);
+        }
+        if !self.can_open_surfaces_menu() {
+            if self.popup == Popup::Surfaces {
+                self.popup = Popup::Closed;
+                cx.notify();
+            }
             return;
         }
         self.popup = if self.popup == Popup::Surfaces {
@@ -338,7 +362,14 @@ impl Desk {
     /// Open what the letter `key` stands for in the Open… menu, while it
     /// is open: true when it stood for one.
     pub(crate) fn surface_key(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
-        if self.popup != Popup::Surfaces || key.modifiers.modified() {
+        if self.popup != Popup::Surfaces {
+            return false;
+        }
+        if !self.panes.right || !self.can_open_surfaces_menu() {
+            self.popup = Popup::Closed;
+            return false;
+        }
+        if key.modifiers.modified() {
             return false;
         }
         let Some((_, _, letter)) = self

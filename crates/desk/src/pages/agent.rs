@@ -304,23 +304,26 @@ impl Desk {
             _ => ("Ready", BadgeVariant::Green),
         };
 
-        // What it is: the adapter the registry gives, and your CLI it drives.
-        let what = match entry.way() {
-            Way::Archive => entry.distribution.binary[&crate::registry::platform()]
-                .cmd
-                .trim_start_matches("./")
-                .to_owned(),
-            Way::Runner { package, .. } => package.to_owned(),
-            Way::None => entry.id.clone(),
+        let mut sub = if let Some(ca) = self.settings_on(host).custom_agents.get(id) {
+            format!("{} · {}", crate::tr("Custom ACP command"), ca.command)
+        } else {
+            let what = match entry.way() {
+                Way::Archive => entry.distribution.binary[&crate::registry::platform()]
+                    .cmd
+                    .trim_start_matches("./")
+                    .to_owned(),
+                Way::Runner { package, .. } => package.to_owned(),
+                Way::None => entry.id.clone(),
+            };
+            crate::tr_with(
+                "%{what} %{version}, from the ACP registry",
+                &[
+                    ("what", &what),
+                    ("version", installed.as_ref().unwrap_or(&entry.version)),
+                ],
+            )
+            .to_string()
         };
-        let mut sub = crate::tr_with(
-            "%{what} %{version}, from the ACP registry",
-            &[
-                ("what", &what),
-                ("version", installed.as_ref().unwrap_or(&entry.version)),
-            ],
-        )
-        .to_string();
         if let Some(cli) = self.here_on(host, id).and_then(|h| h.cli.clone()) {
             let version = (self.machine(host))
                 .and_then(|m| m.cli_versions.get(&cli))
@@ -1253,25 +1256,40 @@ impl Desk {
             Some(Way::Runner { runner, package }) => format!("{runner} -y {package}"),
             _ => String::new(),
         };
-        let custom_cmd = self.settings_on(host).commands.get(id);
-        let about = match custom_cmd {
-            Some(c) => crate::tr_with(
-                "Started with %{command}; clear it to go back to the registry's way.",
-                &[("command", &clean_cmd_preview(c))],
-            ),
-            None => crate::tr_with(
-                "Empty: the registry's way (%{command}).",
-                &[("command", &registry)],
-            ),
+        let set = self.settings_on(host);
+        let custom_cmd = set.commands.get(id);
+        let standalone_custom = set.custom_agents.get(id);
+        let about = if let Some(ca) = standalone_custom {
+            crate::tr_with(
+                "Started with %{command}.",
+                &[("command", &clean_cmd_preview(&ca.command))],
+            )
+        } else {
+            match custom_cmd {
+                Some(c) => crate::tr_with(
+                    "Started with %{command}; clear it to go back to the registry's way.",
+                    &[("command", &clean_cmd_preview(c))],
+                ),
+                None => crate::tr_with(
+                    "Empty: the registry's way (%{command}).",
+                    &[("command", &registry)],
+                ),
+            }
         };
-        let acp_error = match (custom_cmd.is_some(), self.stage_of(host, id)) {
+        let acp_error = match (
+            custom_cmd.is_some() || standalone_custom.is_some(),
+            self.stage_of(host, id),
+        ) {
             (true, Some(Stage::Failed(why))) => Some(SharedString::from(why)),
             _ => None,
         };
         let a = id.to_owned();
-        let command = self
+        let mut command = self
             .srow("commands", crate::tr("Command"), about)
             .error(acp_error);
+        if standalone_custom.is_some() {
+            command = command.also_policy_key("custom_agents");
+        }
         let held = command.is_locked();
         SettingsSection::new(crate::tr("Use this command"))
             .description(crate::tr(

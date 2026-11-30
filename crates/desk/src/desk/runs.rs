@@ -558,7 +558,10 @@ impl Desk {
 
     /// Whether a terminal surface (bottom drawer or right-column `Terminal` tab) is currently visible.
     pub(crate) fn terminal_shown(&self) -> bool {
-        self.session().is_some()
+        self.page == super::Page::Thread
+            && !self.pages.open
+            && !self.welcome_shown()
+            && self.session().is_some()
             && self.guest_machine().is_none()
             && (self.terminals_beside() || (self.drawer.open && !self.panes.whole))
     }

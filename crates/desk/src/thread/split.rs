@@ -240,7 +240,7 @@ impl Desk {
         }
         let narrow_head = header_width < 460.;
         let narrow_box = header_width < 560.;
-        let terminal_open = self.drawer.open && self.has_writable_composer();
+        let terminal_open = self.terminal_shown();
         bar.child(
             div()
                 .flex()
