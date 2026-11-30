@@ -23,7 +23,7 @@ use std::{
 
 use agent_client_protocol::v1::schema::{ToolCallContent, ToolKind};
 use gpui::component::{
-    input::{Editor, EditorState, InputEvent, InputState},
+    input::{Editor, EditorState, GutterStyle, InputEvent, InputState},
     scroll::ScrollableElement as _,
 };
 use gpui::{
@@ -187,6 +187,15 @@ impl Viewer {
             note,
         }
     }
+}
+
+/// Borderless code editor for the Files tab with comfortable gutter spacing.
+fn source_editor(state: &Entity<EditorState>, readonly: bool) -> Editor {
+    Editor::new(state)
+        .bordered(false)
+        .readonly(readonly)
+        .gutter_style(GutterStyle::default().with_gap(px(16.)))
+        .h_full()
 }
 
 /// Reconstruct the prior text of a single deleted file from its unified diff patch.
@@ -1323,12 +1332,7 @@ impl Desk {
                         .flex_1()
                         .min_h(px(0.))
                         .bg(theme::role(ColorRole::Background))
-                        .child(
-                            Editor::new(&self.viewer.editor)
-                                .bordered(false)
-                                .readonly(readonly_editor)
-                                .h_full(),
-                        )
+                        .child(source_editor(&self.viewer.editor, readonly_editor))
                         .into_any_element()
                 };
 
@@ -1455,12 +1459,7 @@ impl Desk {
                     div()
                         .flex_1()
                         .min_h(px(0.))
-                        .child(
-                            Editor::new(&self.viewer.editor)
-                                .bordered(false)
-                                .readonly(readonly_editor)
-                                .h_full(),
-                        )
+                        .child(source_editor(&self.viewer.editor, readonly_editor))
                         .into_any_element()
                 };
 
@@ -1576,12 +1575,10 @@ impl Desk {
                     .bg(theme::role(ColorRole::Background))
                     .child(warn)
                     .child(
-                        div().flex_1().min_h(px(0.)).child(
-                            Editor::new(&self.viewer.editor)
-                                .bordered(false)
-                                .readonly(readonly_editor)
-                                .h_full(),
-                        ),
+                        div()
+                            .flex_1()
+                            .min_h(px(0.))
+                            .child(source_editor(&self.viewer.editor, readonly_editor)),
                     )
                     .child(foot)
                     .into_any_element()
@@ -1591,12 +1588,7 @@ impl Desk {
                 .flex_1()
                 .min_h(px(0.))
                 .bg(theme::role(ColorRole::Background))
-                .child(
-                    Editor::new(&self.viewer.editor)
-                        .bordered(false)
-                        .readonly(readonly_editor)
-                        .h_full(),
-                )
+                .child(source_editor(&self.viewer.editor, readonly_editor))
                 .into_any_element(),
 
             Some(Shown::Table {
@@ -1654,12 +1646,10 @@ impl Desk {
                         .bg(theme::role(ColorRole::Background))
                         .child(bar)
                         .child(
-                            div().flex_1().min_h(px(0.)).child(
-                                Editor::new(&self.viewer.editor)
-                                    .bordered(false)
-                                    .readonly(readonly_editor)
-                                    .h_full(),
-                            ),
+                            div()
+                                .flex_1()
+                                .min_h(px(0.))
+                                .child(source_editor(&self.viewer.editor, readonly_editor)),
                         )
                         .into_any_element()
                 } else {

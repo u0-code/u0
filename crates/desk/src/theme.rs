@@ -348,6 +348,11 @@ pub fn kit(cx: &mut App) {
             t.notification.placement = gpui::Anchor::TopRight;
             t.notification.margins.top = px(50.);
             t.notification.margins.right = px(16.);
+            // Keep the line-number gutter on the same background as the editor
+            // body so text and caret do not press against a contrasting slab.
+            std::sync::Arc::make_mut(&mut t.highlight_theme)
+                .style
+                .editor_gutter_background = None;
             if custom.is_some() {
                 let c = &mut t.colors;
                 c.background = bg();
