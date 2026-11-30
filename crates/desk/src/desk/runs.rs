@@ -918,7 +918,7 @@ impl Desk {
             || self.drawer.command.focus_handle(cx).is_focused(window)
             || self.drawer.preview.focus_handle(cx).is_focused(window);
         if form_focused {
-            if self.drawer.open {
+            if self.terminal_shown() {
                 window.focus(&self.drawer.focus, cx);
             } else if self.has_writable_composer() {
                 window.focus(&self.composer.input.focus_handle(cx), cx);

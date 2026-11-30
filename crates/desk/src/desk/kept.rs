@@ -420,10 +420,7 @@ impl Desk {
             worktrees,
             under,
             projects: self.settings_on(host).folders.clone(),
-            uids: there()
-                .filter(|s| !s.turns.is_empty())
-                .map(Session::uid)
-                .collect(),
+            uids: there().map(Session::uid).collect(),
         }
     }
 

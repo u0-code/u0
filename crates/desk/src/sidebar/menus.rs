@@ -96,11 +96,7 @@ impl Desk {
                                 .is_some_and(|s| s.meta.flags.pinned.is_some())
                         });
                     let all_busy = writable_keys.is_empty()
-                        || writable_keys.iter().all(|&k| {
-                            d.sessions
-                                .at(k)
-                                .is_none_or(|s| matches!(s.state, State::Working | State::Opening))
-                        });
+                        || writable_keys.iter().all(|&k| d.session_tree_busy(k));
                     Plan::Chosen {
                         keys,
                         writable_keys,
@@ -192,7 +188,7 @@ impl Desk {
 
     fn facts(&self, s: &Session) -> Facts {
         let now = store::secs(SystemTime::now());
-        let busy = matches!(s.state, State::Working | State::Opening);
+        let busy = self.session_tree_busy(s.key);
         Facts {
             key: s.key,
             local: s.host == Host::HERE,

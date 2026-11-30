@@ -151,7 +151,7 @@ fn surface_allowed_for_guest(surface: &Surface, pr_sharing: bool) -> bool {
 }
 
 impl Desk {
-    fn details_in_aside(&self) -> bool {
+    pub(crate) fn details_in_aside(&self) -> bool {
         self.settings.thread_details == crate::settings::ThreadDetails::RightPanel
     }
 

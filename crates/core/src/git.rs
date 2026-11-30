@@ -703,7 +703,8 @@ pub fn remove_worktree_with(wt: &Worktree, keep_dirty: bool) -> Result<(), Strin
     done
 }
 
-/// Whether `wt`'s branch has been merged into its repository's default branch.
+/// Whether `wt`'s branch has made at least one commit beyond its creation point
+/// and been merged into its repository's default branch.
 pub fn worktree_merged(wt: &Worktree) -> bool {
     if !wt.repos.is_empty() {
         return wt.repos.iter().all(worktree_merged);
@@ -711,6 +712,30 @@ pub fn worktree_merged(wt: &Worktree) -> bool {
     let Some(main) = default_branch(&wt.repo) else {
         return false;
     };
+    let branch_ref = format!("refs/heads/{}", wt.branch);
+    let Ok(tip) = git(&wt.repo, &["rev-parse", "--verify", &branch_ref], None) else {
+        return false;
+    };
+    let tip = tip.trim();
+    if let Ok(reflog) = git(&wt.repo, &["log", "--format=%H", "-g", &branch_ref], None) {
+        let shas: Vec<&str> = reflog
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
+        if let Some(&created) = shas.last() {
+            if tip == created {
+                return false;
+            }
+        } else if git(&wt.repo, &["rev-parse", "--verify", &main], None)
+            .is_ok_and(|m| m.trim() == tip)
+        {
+            return false;
+        }
+    } else if git(&wt.repo, &["rev-parse", "--verify", &main], None).is_ok_and(|m| m.trim() == tip)
+    {
+        return false;
+    }
     git(
         &wt.repo,
         &["merge-base", "--is-ancestor", &wt.branch, &main],
@@ -2688,6 +2713,87 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn worktree_merged_is_false_on_fresh_zero_commit_branch_until_a_commit_is_merged() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = root.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"], None).unwrap();
+        std::fs::write(repo.join("README.md"), "init\n").unwrap();
+        git(&repo, &["add", "README.md"], None).unwrap();
+        git(
+            &repo,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@e",
+                "commit",
+                "-m",
+                "init",
+            ],
+            None,
+        )
+        .unwrap();
+
+        let under = root.path().join("wts");
+        let wt = worktree(&repo, "fix-bug", &under, "u0/", "HEAD", None, &[]).unwrap();
+        assert!(!worktree_merged(&wt));
+
+        // Even if main advances, a 0-commit worktree branch is not "merged".
+        std::fs::write(repo.join("OTHER.md"), "next\n").unwrap();
+        git(&repo, &["add", "OTHER.md"], None).unwrap();
+        git(
+            &repo,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@e",
+                "commit",
+                "-m",
+                "advance main",
+            ],
+            None,
+        )
+        .unwrap();
+        assert!(!worktree_merged(&wt));
+
+        // Once a commit is made on wt.branch and merged into main, worktree_merged is true.
+        std::fs::write(wt.path.join("FIX.md"), "done\n").unwrap();
+        git(&wt.path, &["add", "FIX.md"], None).unwrap();
+        git(
+            &wt.path,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@e",
+                "commit",
+                "-m",
+                "fix it",
+            ],
+            None,
+        )
+        .unwrap();
+        assert!(!worktree_merged(&wt));
+        git(
+            &repo,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@e",
+                "merge",
+                "--no-edit",
+                &wt.branch,
+            ],
+            None,
+        )
+        .unwrap();
+        assert!(worktree_merged(&wt));
     }
 }
 

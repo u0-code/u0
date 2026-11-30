@@ -1284,6 +1284,11 @@ impl Server {
         self.ask(id, request, move |r| {
             if let Ok(r) = &r {
                 shared.records.open(&agent, r.session_id.clone());
+                if let Some(opts) = &r.config_options {
+                    shared
+                        .records
+                        .set_options(&agent, &r.session_id, opts.clone());
+                }
                 shared.bind(&tools, r.session_id.clone());
             }
             Event::Opened {
@@ -1444,20 +1449,34 @@ impl Server {
             }
         };
         if resumed {
+            let (records, agent_id, sid) =
+                (self.shared.records.clone(), id.to_owned(), session.clone());
             let request = ResumeSessionRequest::new(session, folder)
                 .additional_directories(also)
                 .mcp_servers(given);
             self.ask_after(id, before, request, move |r| {
+                if let Ok(r) = &r
+                    && let Some(opts) = &r.config_options
+                {
+                    records.set_options(&agent_id, &sid, opts.clone());
+                }
                 loaded(r.map(|r| Opened {
                     modes: r.modes,
                     options: r.config_options,
                 }))
             });
         } else {
+            let (records, agent_id, sid) =
+                (self.shared.records.clone(), id.to_owned(), session.clone());
             let request = LoadSessionRequest::new(session, folder)
                 .additional_directories(also)
                 .mcp_servers(given);
             self.ask_after(id, before, request, move |r| {
+                if let Ok(r) = &r
+                    && let Some(opts) = &r.config_options
+                {
+                    records.set_options(&agent_id, &sid, opts.clone());
+                }
                 loaded(r.map(|r| Opened {
                     modes: r.modes,
                     options: r.config_options,
@@ -1519,6 +1538,11 @@ impl Server {
         self.ask(id, request, move |r| {
             if let Ok(r) = &r {
                 shared.records.open(&agent, r.session_id.clone());
+                if let Some(opts) = &r.config_options {
+                    shared
+                        .records
+                        .set_options(&agent, &r.session_id, opts.clone());
+                }
                 shared.bind(&tools, r.session_id.clone());
             }
             Event::Forked {

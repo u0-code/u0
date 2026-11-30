@@ -272,6 +272,15 @@ impl Shared {
                         other.folder.starts_with(&wt.path)
                             || other.worktree.as_ref().is_some_and(|w| w.path == wt.path)
                     };
+                    if index.sessions.iter().any(|other| {
+                        shares_wt(other)
+                            && other
+                                .id
+                                .as_ref()
+                                .is_some_and(|id| self.happened.busy(&other.agent, id))
+                    }) {
+                        return None;
+                    }
                     let latest = index
                         .sessions
                         .iter()
@@ -937,6 +946,9 @@ impl Shared {
         let id = opened.session_id.clone();
         self.bind(&tools, id.clone());
         self.records.open(&task.agent, id.clone());
+        if let Some(opts) = &opened.config_options {
+            self.records.set_options(&task.agent, &id, opts.clone());
+        }
         choose_model(agent, &id, opened.config_options, task.model.clone())
             .await
             .map_err(|f| f.message)?;
@@ -980,9 +992,30 @@ impl Shared {
             let request = ResumeSessionRequest::new(id.clone(), meta.folder.clone())
                 .additional_directories(meta.also.clone())
                 .mcp_servers(given);
-            if let Err(f) = agent.request(request).await {
-                return Err(failed(f.message));
+            let resumed = agent
+                .request(request)
+                .await
+                .map_err(|f| failed(f.message))?;
+            if let Some(opts) = &resumed.config_options {
+                self.records.set_options(&task.agent, &id, opts.clone());
             }
+        }
+        choose_model(
+            agent,
+            &id,
+            self.records.options(&task.agent, &id),
+            task.model.clone(),
+        )
+        .await
+        .map_err(|f| failed(f.message))?;
+        if let Some(mode) = &task.mode {
+            agent
+                .request(SetSessionModeRequest::new(
+                    id.clone(),
+                    SessionModeId::new(mode.clone()),
+                ))
+                .await
+                .map_err(|f| failed(f.message))?;
         }
         Ok(meta)
     }

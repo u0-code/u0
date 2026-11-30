@@ -268,6 +268,10 @@ pub struct Desk {
     pub adding: projects::Adding,
     /// No window of u0's is in front.
     pub behind: bool,
+    /// Sessions visible in the active foreground window on the last frame.
+    pub last_visible_sessions: Vec<u64>,
+    /// Whole-session forks / side chats `(origin_key, child_key)` awaiting `origin_key`'s record.
+    pub pending_origin_backfill: HashSet<(u64, u64)>,
     /// What keeps the Mac awake while an agent works, when it is kept so.
     pub awake: Option<std::process::Child>,
     pub drawer: runs::Drawer,
@@ -542,6 +546,13 @@ impl Desk {
         )
         .detach();
 
+        cx.observe_window_activation(window, |this, window, cx| {
+            this.behind = !window.is_window_active();
+            this.sync_seen_sessions();
+            cx.notify();
+        })
+        .detach();
+
         // In the window, for what comes back to change what is typed there.
         cx.spawn_in(window, async move |this, cx| {
             while let Some(msg) = rx.recv().await {
@@ -660,6 +671,8 @@ impl Desk {
             pages,
             adding: projects::Adding::default(),
             behind: false,
+            last_visible_sessions: Vec::new(),
+            pending_origin_backfill: HashSet::new(),
             awake: None,
             files: HashMap::new(),
             drawer: runs::Drawer::new(window, cx),
@@ -1204,7 +1217,8 @@ impl Desk {
     }
 
     /// Whether the session `key` is currently visible in a thread or side-chat
-    /// pane (not covered by Settings, another page, or a widened right column).
+    /// pane (not covered by Settings, another page, a widened right column, or
+    /// collapsed into the split rail).
     pub(crate) fn session_on_screen(&self, key: u64) -> bool {
         if self.pages.open || self.page != Page::Thread {
             return false;
@@ -1215,7 +1229,18 @@ impl Desk {
         if self.panes.whole && self.panes.right {
             return false;
         }
-        self.current == Some(key) || self.split.is_some_and(|sp| sp.other == key)
+        self.current == Some(key)
+            || (!self.panes.right && self.split.is_some_and(|sp| sp.other == key))
+    }
+
+    /// Whether interactive permission / elicitation cards of `key` are visible
+    /// (`Surface::Side` renders messages only, not approval cards).
+    pub(crate) fn session_prompts_on_screen(&self, key: u64) -> bool {
+        if self.pages.open || self.page != Page::Thread || (self.panes.whole && self.panes.right) {
+            return false;
+        }
+        self.current == Some(key)
+            || (!self.panes.right && self.split.is_some_and(|sp| sp.other == key))
     }
 
     /// Clear `unread` and any expired `snoozed` timestamp when `key` is shown.
@@ -1229,7 +1254,39 @@ impl Desk {
             if !self.is_read_only_host(host) {
                 self.save_index();
             }
+            self.show_badge();
         }
+    }
+
+    /// Mark any session that just transitioned onto the active foreground
+    /// screen as seen without disturbing an already-visible thread marked unread.
+    pub(crate) fn sync_seen_sessions(&mut self) {
+        let mut now_visible = Vec::with_capacity(3);
+        if !self.behind {
+            let side_key = self
+                .panes
+                .right
+                .then(|| self.surface())
+                .flatten()
+                .and_then(|surf| match surf {
+                    Surface::Side(k) => Some(k),
+                    _ => None,
+                });
+            for k in [self.current, self.split.map(|sp| sp.other), side_key]
+                .into_iter()
+                .flatten()
+            {
+                if self.session_on_screen(k) && !now_visible.contains(&k) {
+                    now_visible.push(k);
+                }
+            }
+        }
+        for &k in &now_visible {
+            if !self.last_visible_sessions.contains(&k) {
+                self.mark_session_seen(k);
+            }
+        }
+        self.last_visible_sessions = now_visible;
     }
 
     /// Focus `key` without breaking an active split pane when `key` is
@@ -1540,20 +1597,39 @@ impl Desk {
             return;
         };
         let s = self.sessions.all.remove(at);
+        self.pending_origin_backfill
+            .retain(|&(from_k, child_k)| from_k != key && child_k != key);
         let prefix = self.branch_prefix(&s);
         if let Some(id) = s.meta.id.clone() {
+            if matches!(s.state, State::Working | State::Opening) {
+                self.call(
+                    s.host,
+                    Call::Cancel {
+                        agent: s.meta.agent.clone(),
+                        session: id.clone(),
+                    },
+                );
+            }
             self.unkeep(s.host, s.meta.agent.clone(), id, keep_out);
         }
-        // Its checkpoints go with it.
-        if s.checkpoints() {
-            let (dir, uid) = (
+        // Its checkpoints go with it, even if unopened in this launch.
+        let ck_dir = s.meta.worktree.as_ref().map_or_else(
+            || {
                 s.meta
-                    .worktree
-                    .as_ref()
-                    .map_or_else(|| s.meta.project.clone(), |w| w.repo.clone()),
-                s.uid(),
+                    .git_repo
+                    .clone()
+                    .unwrap_or_else(|| s.meta.project.clone())
+            },
+            |w| w.repo.clone(),
+        );
+        if (s.meta.id.is_some() || s.checkpoints()) && !ck_dir.as_os_str().is_empty() {
+            self.call(
+                s.host,
+                Call::DropCheckpoints {
+                    dir: ck_dir,
+                    uid: s.uid(),
+                },
             );
-            self.call(s.host, Call::DropCheckpoints { dir, uid });
         }
         // Its worktree goes too, unless another session or workflow run works
         // in it, or you kept it.
@@ -2095,7 +2171,7 @@ impl Desk {
             cx.notify();
         } else if self.pages.open {
             self.close_settings(window, cx);
-        } else if self.drawer.open && self.drawer.writing.is_some() {
+        } else if self.terminal_shown() && self.drawer.writing.is_some() {
             self.close_script_form(window, cx);
         } else if self.find.open && self.page == Page::Thread {
             self.toggle_find(window, cx);
@@ -2675,6 +2751,8 @@ impl Render for Desk {
         if let Some((session, dictated)) = self.composer.pending_dictated.take() {
             self.deliver_dictated(session, &dictated, window, cx);
         }
+        self.behind = !window.is_window_active();
+        self.sync_seen_sessions();
         if std::mem::take(&mut self.review.pending_clear_message) {
             self.review
                 .message

@@ -25,7 +25,7 @@ use u0ui::{
 };
 
 use super::{Desk, lists, rank};
-use crate::{fonts::Faces, session::State, theme, ui, when};
+use crate::{fonts::Faces, theme, ui, when};
 
 mod pages;
 mod said;
@@ -274,9 +274,7 @@ impl Desk {
         if thread_visible && active_composer {
             areas.push(Area::Composer);
         }
-        if thread_visible
-            && self.drawer.open
-            && !self.terminals_beside()
+        if self.terminal_shown()
             && self
                 .session()
                 .is_some_and(|s| !self.is_read_only_host(s.host))
@@ -804,7 +802,7 @@ impl Desk {
                             Act::Sub(Sub::Link),
                         ));
                     }
-                    if !matches!(s.state, State::Working | State::Opening) {
+                    if !self.session_tree_busy(s.key) {
                         if s.meta.flags.archived {
                             rows.push(Row::new("undo-2", crate::tr("Restore"), Act::Restore));
                         } else {

@@ -1060,22 +1060,21 @@ impl Desk {
             }
             Event::Record { key, events } => {
                 self.record_read(key, events);
-                if let Some((
-                    origin_host,
-                    origin_id,
-                    title,
-                    body,
-                    origin_items,
-                    origin_marks,
-                    origin_plan,
-                )) = self
+                let mut waiting_children = Vec::new();
+                self.pending_origin_backfill.retain(|&(from_k, child_k)| {
+                    if from_k == key {
+                        waiting_children.push(child_k);
+                        false
+                    } else {
+                        true
+                    }
+                });
+                if let Some((title, body, origin_items, origin_marks, origin_plan)) = self
                     .sessions
                     .at(key)
                     .filter(|s| !s.items.is_empty())
                     .map(|s| {
                         (
-                            s.host,
-                            s.meta.id.as_ref().map(|id| id.0.to_string()),
                             s.meta.title.clone(),
                             super::mention::said_in(s),
                             s.items.clone(),
@@ -1100,26 +1099,17 @@ impl Desk {
                                 t.text.clone_from(&full);
                             }
                         }
-                        if sess.beside == Some((key, 0)) {
+                        if waiting_children.contains(&sess.key) {
                             sess.items.splice(0..0, origin_items.clone());
                             for (idx, _) in &mut sess.marks {
                                 *idx += added;
                             }
                             sess.marks.splice(0..0, origin_marks.clone());
-                            sess.beside = Some((key, added));
-                            sess.cancel_pending();
-                        } else if sess.beside.is_none()
-                            && sess.host == origin_host
-                            && origin_id.is_some()
-                            && sess.meta.from == origin_id
-                            && sess.items.is_empty()
-                        {
-                            sess.items.clone_from(&origin_items);
-                            sess.marks.clone_from(&origin_marks);
-                            if sess.plan.is_none() {
+                            if sess.beside.is_some_and(|(up, _)| up == key) {
+                                sess.beside = Some((key, added));
+                            } else if sess.plan.is_none() {
                                 sess.plan.clone_from(&origin_plan);
                             }
-                            sess.cancel_pending();
                         }
                     }
                 }
@@ -1584,7 +1574,7 @@ impl Desk {
         if self.settings.announcements != crate::settings::Announcements::Off {
             crate::macos::announce(&format!("{name}: {}", crate::tr("Asks before it goes on")));
         }
-        let away = !self.session_on_screen(key);
+        let away = !self.session_prompts_on_screen(key);
         if !self.settings.notify_on.asks {
             // Not told, as you asked.
         } else if self.behind {

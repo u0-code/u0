@@ -68,7 +68,7 @@ impl Desk {
     ) {
         match self.settings.open_subagents {
             SubagentPlace::Split => self.open_beside(child_key, window, cx),
-            SubagentPlace::RightPanel => {
+            SubagentPlace::RightPanel if self.details_in_aside() => {
                 if let Some(pk) = parent_key {
                     self.focus_session(pk, window, cx);
                 }
@@ -78,7 +78,9 @@ impl Desk {
                     self.open_surface(crate::aside::Surface::Details, cx);
                 }
             }
-            SubagentPlace::NewWindow => self.show(child_key, window, cx),
+            SubagentPlace::RightPanel | SubagentPlace::NewWindow => {
+                self.show(child_key, window, cx);
+            }
         }
     }
 
@@ -112,7 +114,8 @@ impl Desk {
         let statuses: Vec<SubagentStatus> = entries.iter().map(|(_, st)| *st).collect();
         let fold_key = format!("subbar-open-{}-{}", s.key, children[0]);
         let default_open = self.settings.view == View::Verbose
-            || self.settings.open_subagents != SubagentPlace::RightPanel;
+            || self.settings.open_subagents != SubagentPlace::RightPanel
+            || !self.details_in_aside();
         let open = default_open != self.expanded.contains(&fold_key);
         let toggle_key = fold_key.clone();
         let desk = cx.entity();
@@ -141,7 +144,9 @@ impl Desk {
         .on_view_all(move |window, cx| {
             desk.update(cx, |this, cx| {
                 this.toggle(&toggle_key, cx);
-                if this.settings.open_subagents == SubagentPlace::RightPanel {
+                if this.settings.open_subagents == SubagentPlace::RightPanel
+                    && this.details_in_aside()
+                {
                     this.focus_session(parent_key, window, cx);
                     this.open_surface(crate::aside::Surface::Details, cx);
                 }

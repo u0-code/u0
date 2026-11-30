@@ -455,9 +455,7 @@ impl Desk {
     pub fn archive_many(&mut self, mut keys: Vec<u64>, cx: &mut Context<Self>) {
         keys.retain(|&k| {
             self.sessions.at(k).is_some_and(|s| {
-                self.can_organize_session(s)
-                    && !s.meta.flags.archived
-                    && !matches!(s.state, State::Working | State::Opening)
+                self.can_organize_session(s) && !s.meta.flags.archived && !self.session_tree_busy(k)
             })
         });
         if keys.is_empty() {
@@ -478,10 +476,10 @@ impl Desk {
         }
     }
 
-    fn goes_with_deleted(&self, mut cur: u64, deleting: &[u64]) -> bool {
+    fn goes_with_keys(&self, mut cur: u64, keys: &[u64], include_undo: bool) -> bool {
         let mut depth = 0usize;
         loop {
-            if deleting.contains(&cur) || self.deleting(cur) {
+            if keys.contains(&cur) || (include_undo && self.deleting(cur)) {
                 return true;
             }
             depth += 1;
@@ -496,6 +494,20 @@ impl Desk {
             };
             cur = up;
         }
+    }
+
+    fn goes_with_deleted(&self, cur: u64, deleting: &[u64]) -> bool {
+        self.goes_with_keys(cur, deleting, true)
+    }
+
+    /// Whether `key` or any of its descendant subagents / side chats currently has
+    /// an active turn (`State::Working | State::Opening`).
+    pub(crate) fn session_tree_busy(&self, key: u64) -> bool {
+        let target = [key];
+        self.sessions.all.iter().any(|o| {
+            matches!(o.state, State::Working | State::Opening)
+                && self.goes_with_keys(o.key, &target, false)
+        })
     }
 
     /// Whether any session or active workflow run on `host` is currently running
@@ -567,9 +579,9 @@ impl Desk {
     /// back; until then it is only hidden.
     pub fn ask_delete(&mut self, mut keys: Vec<u64>, window: &mut Window, cx: &mut Context<Self>) {
         keys.retain(|&k| {
-            self.sessions.at(k).is_some_and(|s| {
-                self.can_organize_session(s) && !matches!(s.state, State::Working | State::Opening)
-            })
+            self.sessions
+                .at(k)
+                .is_some_and(|s| self.can_organize_session(s) && !self.session_tree_busy(k))
         });
         if keys.is_empty() {
             return;
@@ -1149,8 +1161,8 @@ impl Desk {
             }
         };
         let end = at.unwrap_or(origin.items.len());
-        let unrecorded_whole = at.is_none() && !origin.recorded && origin.items.is_empty();
-        let yours = if unrecorded_whole {
+        let pending_origin = at.is_none() && origin.items.is_empty() && origin.meta.id.is_some();
+        let yours = if at.is_none() {
             usize::MAX
         } else {
             origin.items[..end]
@@ -1199,7 +1211,8 @@ impl Desk {
         s.options = r.config_options.unwrap_or_default();
         s.state = State::Idle;
         s.cancel_pending();
-        if unrecorded_whole {
+        if pending_origin {
+            self.pending_origin_backfill.insert((from, key));
             self.ensure_session_read(from);
         }
         // Its record: the origin's, with what is not yet written, up to

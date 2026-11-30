@@ -76,6 +76,8 @@ impl Desk {
                     other,
                     other_left: false,
                 });
+                self.mark_session_seen(cur);
+                self.mark_session_seen(other);
                 self.refresh_git(other);
                 self.look(other);
                 if self.sessions.at(other).is_some_and(|s| {
@@ -177,6 +179,7 @@ impl Desk {
             self.reset_review_draft();
             self.drawer.writing = None;
             self.current = Some(other);
+            self.mark_session_seen(other);
             self.refresh_git(other);
             self.look(other);
             if self.sessions.at(other).is_some_and(|s| {

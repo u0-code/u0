@@ -43,6 +43,31 @@ impl Records {
         (self.open.lock().expect("records")).contains_key(&(agent.to_owned(), id.clone()))
     }
 
+    /// Remember the latest `config_options` reported for `(agent, id)`.
+    pub fn set_options(
+        &self,
+        agent: &str,
+        id: &SessionId,
+        options: Vec<agent_client_protocol::v1::schema::SessionConfigOption>,
+    ) {
+        let mut open = self.open.lock().expect("records");
+        if let Some(thread) = open.get_mut(&(agent.to_owned(), id.clone())) {
+            thread.options = options;
+        }
+    }
+
+    /// Known `config_options` for `(agent, id)`, if open and non-empty.
+    pub fn options(
+        &self,
+        agent: &str,
+        id: &SessionId,
+    ) -> Option<Vec<agent_client_protocol::v1::schema::SessionConfigOption>> {
+        let open = self.open.lock().expect("records");
+        open.get(&(agent.to_owned(), id.clone()))
+            .map(|t| t.options.clone())
+            .filter(|o| !o.is_empty())
+    }
+
     /// The sessions of `agent` are open with it no more: it stopped.
     pub fn close(&self, agent: &str) {
         (self.open.lock().expect("records")).retain(|(a, _), _| a != agent);

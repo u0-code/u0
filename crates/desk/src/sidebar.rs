@@ -602,13 +602,9 @@ impl Desk {
             .iter()
             .copied()
             .filter(|&k| {
-                self.sessions.at(k).is_some_and(|s| {
-                    !s.meta.flags.archived
-                        && !matches!(
-                            s.state,
-                            crate::session::State::Working | crate::session::State::Opening
-                        )
-                })
+                self.sessions
+                    .at(k)
+                    .is_some_and(|s| !s.meta.flags.archived && !self.session_tree_busy(k))
             })
             .collect();
         let can_settle = !settle_keys.is_empty();
@@ -662,13 +658,7 @@ impl Desk {
                                 .iter()
                                 .copied()
                                 .filter(|&k| {
-                                    d.sessions.at(k).is_some_and(|s| {
-                                        !matches!(
-                                            s.state,
-                                            crate::session::State::Working
-                                                | crate::session::State::Opening
-                                        )
-                                    })
+                                    d.sessions.at(k).is_some_and(|_| !d.session_tree_busy(k))
                                 })
                                 .collect();
                             if !idle.is_empty() {

@@ -432,26 +432,47 @@ impl Shared {
         else {
             unreachable!("an agent step")
         };
-        let agent = agent
-            .clone()
-            .or_else(|| flow.agent.clone())
-            .ok_or("Name an agent for it")?;
-        let shared_wt = project.is_none().then(|| run.worktree.clone()).flatten();
+        let continued = match after {
+            Some(earlier) => {
+                let (earlier_agent, id) = (run.done.iter())
+                    .find(|d| &d.name == earlier)
+                    .and_then(|d| d.session.clone())
+                    .ok_or_else(|| format!("“{earlier}” has no thread to go on in"))?;
+                if let Some(explicit) = agent.as_deref()
+                    && explicit != earlier_agent
+                {
+                    return Err(format!(
+                        "“{earlier}” ran on {earlier_agent}, so this step cannot switch to {explicit}"
+                    ));
+                }
+                let earlier_project =
+                    (self.index.lock().expect("index").as_ref().ok()).and_then(|i| {
+                        i.sessions
+                            .iter()
+                            .find(|m| m.agent == earlier_agent && m.id.as_ref() == Some(&id))
+                            .map(|m| m.project.clone())
+                    });
+                Some((earlier_agent, id, earlier_project))
+            }
+            None => None,
+        };
+        let agent = match &continued {
+            Some((earlier_agent, _, _)) => earlier_agent.clone(),
+            None => agent
+                .clone()
+                .or_else(|| flow.agent.clone())
+                .ok_or("Name an agent for it")?,
+        };
+        let shared_wt = (continued.is_none() && project.is_none())
+            .then(|| run.worktree.clone())
+            .flatten();
         let project = project
             .clone()
+            .or_else(|| continued.as_ref().and_then(|(_, _, p)| p.clone()))
             .or_else(|| run.worktree.as_ref().map(|w| w.repo.clone()))
             .or_else(|| flow.project.clone())
             .ok_or("Name a project for it")?;
-        let session = match after {
-            Some(earlier) => Some(
-                (run.done.iter())
-                    .find(|d| &d.name == earlier)
-                    .and_then(|d| d.session.clone())
-                    .map(|(_, id)| id)
-                    .ok_or_else(|| format!("“{earlier}” has no thread to go on in"))?,
-            ),
-            None => None,
-        };
+        let session = continued.map(|(_, id, _)| id);
         let task = Task {
             model: model.clone(),
             mode: mode.clone(),

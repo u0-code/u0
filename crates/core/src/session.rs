@@ -1147,16 +1147,7 @@ impl Session {
         let loose = self.checkpoint_refs_dir_in(common_git);
         let mut packed = Vec::new();
         if let Ok(text) = std::fs::read_to_string(common_git.join("packed-refs")) {
-            let uid = self.uid();
-            let exact_prefix = format!("refs/u0/checkpoints/{uid}/");
-            let secs = self
-                .meta
-                .begun
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs());
-            let time_prefix = (secs > 0).then(|| format!("refs/u0/checkpoints/{secs}-"));
-            let mut by_uid: std::collections::BTreeMap<String, Vec<(String, String)>> =
-                std::collections::BTreeMap::new();
+            let exact_prefix = format!("refs/u0/checkpoints/{}/", self.uid());
             for line in text.lines() {
                 let line = line.trim();
                 if line.is_empty() || line.starts_with('#') || line.starts_with('^') {
@@ -1170,52 +1161,15 @@ impl Session {
                 }
                 if let Some(leaf) = refname.strip_prefix(&exact_prefix) {
                     packed.push((leaf.to_owned(), sha.to_owned()));
-                } else if packed.is_empty()
-                    && let Some(tp) = &time_prefix
-                    && refname.starts_with(tp)
-                    && let Some(rest) = refname.strip_prefix("refs/u0/checkpoints/")
-                    && let Some((owner, leaf)) = rest.split_once('/')
-                {
-                    by_uid
-                        .entry(owner.to_owned())
-                        .or_default()
-                        .push((leaf.to_owned(), sha.to_owned()));
                 }
-            }
-            if packed.is_empty() && by_uid.len() == 1 {
-                packed = by_uid.into_values().next().unwrap_or_default();
             }
         }
         (loose.is_some() || !packed.is_empty()).then_some((loose, packed))
     }
 
     fn checkpoint_refs_dir_in(&self, common_git: &std::path::Path) -> Option<PathBuf> {
-        let refs_root = common_git.join("refs/u0/checkpoints");
-        let exact = refs_root.join(self.uid());
-        if exact.is_dir() {
-            return Some(exact);
-        }
-        let secs = self
-            .meta
-            .begun
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        if secs == 0 {
-            return None;
-        }
-        let prefix = format!("{secs}-");
-        let mut matches = std::fs::read_dir(&refs_root)
-            .ok()?
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                p.is_dir()
-                    && p.file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.starts_with(&prefix))
-            });
-        let first = matches.next()?;
-        matches.next().is_none().then_some(first)
+        let exact = common_git.join("refs/u0/checkpoints").join(self.uid());
+        exact.is_dir().then_some(exact)
     }
 
     fn take(&mut self, e: store::Event) {
@@ -2170,8 +2124,17 @@ impl Session {
             .count()
     }
 
-    /// The name its checkpoints are kept under: unique across runs.
+    /// The name its checkpoints are kept under: deterministic from `(agent, id)`
+    /// once opened so checkpoints survive restarts, else `{secs}-{key}`.
     pub fn uid(&self) -> String {
+        if let Some(id) = &self.meta.id {
+            let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+            ctx.update(self.meta.agent.as_bytes());
+            ctx.update(&[0]);
+            ctx.update(id.0.as_bytes());
+            let digest = ctx.finish();
+            return data_encoding::HEXLOWER.encode(&digest.as_ref()[..16]);
+        }
         let secs = self
             .meta
             .begun
@@ -3133,5 +3096,15 @@ mod tests {
         assert!(s.asks());
         s.ended(Ok(StopReason::EndTurn), Vec::new());
         assert!(!s.asks());
+    }
+
+    #[test]
+    fn session_uid_stays_identical_across_restarts_once_assigned_an_agent_id() {
+        let mut s1 = Session::new(11, "claude", PathBuf::from("/tmp/p"));
+        s1.meta.id = Some(agent_client_protocol::v1::schema::SessionId::new(
+            "sess-abc",
+        ));
+        let reloaded = Session::stored(999, crate::servers::Host::HERE, s1.meta.clone());
+        assert_eq!(s1.uid(), reloaded.uid());
     }
 }

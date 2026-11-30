@@ -157,8 +157,33 @@ impl Tools {
         if ask.said().is_empty() {
             return Err("Say what to change: pin, archive, title or tags".into());
         }
+        let target_busy = || {
+            self.shared.happened.busy(&ask.agent, &id)
+                || (self.shared.index.lock().expect("index").as_ref()).is_ok_and(|idx| {
+                    idx.sessions
+                        .iter()
+                        .find(|m| m.agent == ask.agent && m.id.as_ref() == Some(&id))
+                        .is_some_and(|m| {
+                            m.subagents.iter().any(|(sub, _)| {
+                                self.shared
+                                    .happened
+                                    .busy(&ask.agent, &SessionId::new(sub.clone()))
+                            })
+                        })
+                })
+        };
+        if ask.archive == Some(true) && target_busy() {
+            return Err(
+                "A turn is running in this thread: wait until it finishes before archiving.".into(),
+            );
+        }
         let title = |s: &str| format!("Organise {s}: {}", ask.said());
         (self.allowed_on("organize_session", title, &ask, &ask.agent, &id)).await?;
+        if ask.archive == Some(true) && target_busy() {
+            return Err(
+                "A turn is running in this thread: wait until it finishes before archiving.".into(),
+            );
+        }
         // Read again as it is now, once you allowed it: what changed in it
         // while the card was open stays.
         let mut changed = None;
