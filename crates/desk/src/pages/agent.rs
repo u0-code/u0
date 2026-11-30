@@ -828,6 +828,7 @@ impl Desk {
                         .child(
                             div().w(px(300.)).child(
                                 CarbonInput::new("agent-account-input", &self.pages.account)
+                                    .placeholder(crate::tr("Work"))
                                     .layer(LayerLevel::Two)
                                     .size(FieldSize::Sm)
                                     .disabled(held),
@@ -1157,6 +1158,7 @@ impl Desk {
                 .child(
                     div().w(px(200.)).flex_none().child(
                         CarbonInput::new("agent-var-name", &self.pages.var_name)
+                            .placeholder("NAME")
                             .layer(LayerLevel::Two)
                             .size(FieldSize::Sm)
                             .disabled(held),
@@ -1296,6 +1298,7 @@ impl Desk {
                         .child(
                             div().w(px(240.)).font_family(faces.mono.clone()).child(
                                 CarbonInput::new("agent-command-input", &self.pages.command)
+                                    .placeholder("/path/to/agent --acp")
                                     .layer(LayerLevel::Two)
                                     .size(FieldSize::Sm)
                                     .disabled(held),
@@ -1358,6 +1361,7 @@ impl Desk {
                     .child(
                         div().w(px(300.)).font_family(faces.mono.clone()).child(
                             CarbonInput::new("agent-model-input", &self.pages.model)
+                                .placeholder(crate::tr("a model id"))
                                 .layer(LayerLevel::Two)
                                 .size(FieldSize::Sm)
                                 .disabled(held),

@@ -527,6 +527,7 @@ impl Desk {
                         SharedString::from(format!("forge-token-{n}")),
                         &self.pages.tokens[n],
                     )
+                    .placeholder(crate::tr("a token"))
                     .layer(LayerLevel::Two)
                     .size(FieldSize::Sm)
                     .password(true)

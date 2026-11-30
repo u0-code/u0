@@ -135,11 +135,6 @@ impl Happenings {
         (self.turning.borrow()).contains(&(agent.to_owned(), id.clone()))
     }
 
-    /// Whether any turn goes on in any session of `agent`.
-    pub fn any_busy_for(&self, agent: &str) -> bool {
-        self.turning.borrow().iter().any(|(a, _)| a == agent)
-    }
-
     /// Wait, `most` at the longest, until no turn goes on in the session
     /// `id` of `agent`: whether none does.
     pub async fn idle(&self, agent: &str, id: &SessionId, most: Duration) -> bool {

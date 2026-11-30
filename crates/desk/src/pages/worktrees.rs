@@ -81,6 +81,7 @@ impl Desk {
                     "branch_template",
                     "Worktree branch naming",
                     "Template using {type}, {thread}, {user}, {date}. Default: {type}/{thread}.",
+                    "{type}/{thread}",
                     |p| &p.branch_template_input,
                     |s| &mut s.branch_template,
                     faces,
@@ -103,6 +104,7 @@ impl Desk {
                     "copy_untracked",
                     "Copy untracked files",
                     "Comma-separated paths copied from your checkout into each new worktree.",
+                    ".env",
                     |p| &p.copy_untracked,
                     |s| &mut s.copy_untracked,
                     faces,
@@ -183,11 +185,16 @@ impl Desk {
         clippy::too_many_arguments,
         reason = "a text setting row binds its key, copy, field and the setting it writes"
     )]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "srow key, copy, placeholder, state accessor, settings accessor, and fonts"
+    )]
     fn text_srow(
         &self,
         id: &'static str,
         title: &'static str,
         about: &'static str,
+        placeholder: &'static str,
         field: fn(&super::Pages) -> &gpui::Entity<u0ui::components::input::InputState>,
         of: fn(&mut Settings) -> &mut String,
         faces: &Faces,
@@ -257,7 +264,7 @@ impl Desk {
                 });
             },
         )
-        .text_input(field(&self.pages), faces, true)
+        .text_input(field(&self.pages), placeholder, faces, true)
     }
 
     fn worktree_location_srow(&self, scoped: bool, faces: &Faces, cx: &mut Context<Self>) -> SRow {
@@ -307,6 +314,7 @@ impl Desk {
                 .child(
                     div().w(px(220.)).font_family(faces.mono.clone()).child(
                         CarbonInput::new("worktrees-dir-input", &self.pages.worktree_dir_input)
+                            .placeholder("~/.u0/worktrees")
                             .layer(LayerLevel::Two)
                             .size(FieldSize::Sm)
                             .disabled(locked),

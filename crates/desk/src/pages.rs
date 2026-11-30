@@ -247,8 +247,8 @@ pub struct Pages {
 
 impl Pages {
     pub fn new(settings: &Settings, window: &mut Window, cx: &mut Context<Desk>) -> Self {
-        let field = |placeholder: &'static str, window: &mut Window, cx: &mut Context<Desk>| {
-            cx.new(|cx| InputState::new(window, cx).placeholder(crate::tr(placeholder)))
+        let field = |_: &'static str, window: &mut Window, cx: &mut Context<Desk>| {
+            cx.new(|cx| InputState::new(window, cx))
         };
         let settings_search = field("Search settings", window, cx);
         // Filter the open page first (including an open Agent subpage);
@@ -295,11 +295,8 @@ impl Pages {
             cx.notify();
         })
         .detach();
-        let copy_untracked = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(".env")
-                .default_value(settings.copy_untracked.clone())
-        });
+        let copy_untracked =
+            cx.new(|cx| InputState::new(window, cx).default_value(settings.copy_untracked.clone()));
         cx.subscribe(&copy_untracked, |this, input, e: &InputEvent, cx| {
             if let InputEvent::Change = e {
                 let keys: &[&str] = if this.pages.scope.is_some() {
@@ -327,11 +324,8 @@ impl Pages {
             }
         })
         .detach();
-        let snoozes = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(crate::tr("1h, tomorrow"))
-                .default_value(settings.snoozes.join(", "))
-        });
+        let snoozes =
+            cx.new(|cx| InputState::new(window, cx).default_value(settings.snoozes.join(", ")));
         cx.subscribe(&snoozes, |this, input, e: &InputEvent, cx| {
             if let InputEvent::Change = e {
                 if this.settings_refused.is_some()
@@ -356,9 +350,7 @@ impl Pages {
         cx.subscribe(&keys_search, |_, _, _: &InputEvent, cx| cx.notify())
             .detach();
         let snap_never_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(crate::tr("1Password, Keychain Access"))
-                .default_value(settings.snapshots.never_capture.join(", "))
+            InputState::new(window, cx).default_value(settings.snapshots.never_capture.join(", "))
         });
         cx.subscribe(&snap_never_input, |this, input, e: &InputEvent, cx| {
             if let InputEvent::Change = e {
@@ -388,11 +380,7 @@ impl Pages {
             .worktrees
             .as_ref()
             .map_or_else(|| "~/.u0/worktrees".into(), |p| Desk::shown(p));
-        let worktree_dir_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("~/.u0/worktrees")
-                .default_value(wt_default)
-        });
+        let worktree_dir_input = cx.new(|cx| InputState::new(window, cx).default_value(wt_default));
         cx.subscribe(&worktree_dir_input, |this, input, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Blur | InputEvent::PressEnter { .. }) {
                 if this.edited_locked(&["worktrees"]) {
@@ -416,11 +404,8 @@ impl Pages {
             }
         })
         .detach();
-        let branch_template_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("{type}/{thread}")
-                .default_value(settings.branch_template.clone())
-        });
+        let branch_template_input = cx
+            .new(|cx| InputState::new(window, cx).default_value(settings.branch_template.clone()));
         cx.subscribe(&branch_template_input, |this, input, e: &InputEvent, cx| {
             if let InputEvent::Change = e {
                 let keys: &[&str] = if this.pages.scope.is_some() {
@@ -450,7 +435,6 @@ impl Pages {
         .detach();
         let otlp_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("http://localhost:4318")
                 .default_value(settings.otlp_endpoint.clone().unwrap_or_default())
         });
         cx.subscribe(&otlp_input, |this, input, e: &InputEvent, cx| {
@@ -468,11 +452,7 @@ impl Pages {
             }
         })
         .detach();
-        let secret_new_val = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(crate::tr("Secret value or op://vault/item/field"))
-                .masked(true)
-        });
+        let secret_new_val = cx.new(|cx| InputState::new(window, cx).masked(true));
         Self {
             open: false,
             tab: Tab::General,
@@ -491,11 +471,7 @@ impl Pages {
             model: field("a model id", window, cx),
             var_name: field("NAME", window, cx),
             account: field("Work", window, cx),
-            var_value: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(crate::tr("value, or op://vault/item/field"))
-                    .masked(true)
-            }),
+            var_value: cx.new(|cx| InputState::new(window, cx).masked(true)),
             var_secret: true,
             project: None,
             period: Some(7),
@@ -518,21 +494,12 @@ impl Pages {
             troubles: Vec::new(),
             install_id: None,
 
-            tokens: crate::forge::Host::ALL.map(|_| {
-                cx.new(|cx| {
-                    InputState::new(window, cx)
-                        .placeholder(crate::tr("a token"))
-                        .masked(true)
-                })
-            }),
+            tokens: crate::forge::Host::ALL
+                .map(|_| cx.new(|cx| InputState::new(window, cx).masked(true))),
             on: crate::hub::Host::HERE,
             shared: None,
             named_host: field("u0.example.com", window, cx),
-            named_token: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(crate::tr("Tunnel token"))
-                    .masked(true)
-            }),
+            named_token: cx.new(|cx| InputState::new(window, cx).masked(true)),
             servers: crate::servers::Servers::default(),
             servers_refused: None,
             sent: Default::default(),
@@ -653,7 +620,7 @@ impl Pages {
 /// you type.
 fn instructions_field(
     now: &str,
-    placeholder: &'static str,
+    _: &'static str,
     key: &'static str,
     set: fn(&mut crate::settings::Writer) -> &mut String,
     window: &mut Window,
@@ -662,7 +629,6 @@ fn instructions_field(
     let input = cx.new(|cx| {
         TextareaState::new(window, cx)
             .auto_grow(2, 8)
-            .placeholder(crate::tr(placeholder))
             .default_value(now.to_owned())
     });
     cx.subscribe(&input, move |this, input, e: &InputEvent, cx| {

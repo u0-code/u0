@@ -267,9 +267,7 @@ impl Forge {
             }
         })
         .detach();
-        let team = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(crate::tr("A Linear team's key, such as ENG"))
-        });
+        let team = cx.new(|cx| InputState::new(window, cx));
         cx.subscribe(&team, |this: &mut Desk, _, e: &InputEvent, cx| {
             if matches!(e, InputEvent::PressEnter { .. }) {
                 this.forge.binding = false;
@@ -277,11 +275,7 @@ impl Forge {
             }
         })
         .detach();
-        let line = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(2, 10)
-                .placeholder(crate::tr("Leave a comment"))
-        });
+        let line = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 10));
         // ⌘↵ says it; the Comment button waits for words.
         cx.subscribe_in(
             &line,
@@ -314,12 +308,8 @@ impl Forge {
             tab: Tab::Summary,
             patch: None,
             line,
-            title: cx.new(|cx| InputState::new(window, cx).placeholder(crate::tr("Title"))),
-            body: cx.new(|cx| {
-                TextareaState::new(window, cx)
-                    .auto_grow(4, 16)
-                    .placeholder(crate::tr("What it is about"))
-            }),
+            title: cx.new(|cx| InputState::new(window, cx)),
+            body: cx.new(|cx| TextareaState::new(window, cx).auto_grow(4, 16)),
             editing: false,
             creating: false,
             doing: None,

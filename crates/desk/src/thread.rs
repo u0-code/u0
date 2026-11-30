@@ -729,7 +729,11 @@ impl Desk {
                         let Some(val) = val else { return };
                         if val.as_ref() == "__scratch__" {
                             desk_proj.update(cx, |this, cx| {
-                                this.new_scratch_on(cur_host, window, cx);
+                                if this.can_scratch_on(cur_host) {
+                                    this.new_scratch_on(cur_host, window, cx);
+                                } else {
+                                    this.new_scratch(window, cx);
+                                }
                             });
                             return;
                         }
@@ -778,7 +782,7 @@ impl Desk {
         let envs: Vec<SharedString> = self
             .machines
             .iter()
-            .filter(|m| !self.is_read_only_host(m.host))
+            .filter(|m| m.up == crate::hub::Up::On && !self.is_read_only_host(m.host))
             .map(|m| machine_label(m.host, &m.name))
             .collect();
         let cur_env = self
@@ -847,7 +851,7 @@ impl Desk {
                     let target = this
                         .machines
                         .iter()
-                        .filter(|m| !this.is_read_only_host(m.host))
+                        .filter(|m| m.up == crate::hub::Up::On && !this.is_read_only_host(m.host))
                         .find(|m| {
                             let label = if m.host == Host::HERE {
                                 crate::tr("This Mac")

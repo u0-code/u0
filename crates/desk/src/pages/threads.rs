@@ -418,6 +418,7 @@ impl Desk {
                 .child(
                     div().w(px(200.)).child(
                         CarbonInput::new("threads-snoozes-input", &self.pages.snoozes)
+                            .placeholder(crate::tr("1h, tomorrow"))
                             .layer(LayerLevel::Two)
                             .size(FieldSize::Sm)
                             .disabled(snooze_locked),

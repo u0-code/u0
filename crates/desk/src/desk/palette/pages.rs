@@ -474,11 +474,16 @@ impl Desk {
                     return Some(vec![(String::new(), Vec::new())]);
                 };
                 let host = s.host;
+                let is_draft = s.is_draft();
                 let current_agent = Some(s.meta.agent.as_str());
                 let rows = self
                     .slots
                     .iter()
-                    .filter(|slot| slot.host == host)
+                    .filter(|slot| {
+                        slot.host == host
+                            && slot.usable()
+                            && (is_draft || current_agent != Some(slot.entry.id.as_str()))
+                    })
                     .map(|slot| {
                         let id = slot.entry.id.clone();
                         let base = crate::registry::instance(&id).0;

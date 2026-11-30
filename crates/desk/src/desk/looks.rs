@@ -456,10 +456,7 @@ impl Desk {
             cx.notify();
             return;
         }
-        let input = cx.new(|cx| {
-            gpui::component::input::InputState::new(window, cx)
-                .placeholder(crate::tr("Describe it: warm paper, dark ink, amber links"))
-        });
+        let input = cx.new(|cx| gpui::component::input::InputState::new(window, cx));
         cx.subscribe_in(
             &input,
             window,

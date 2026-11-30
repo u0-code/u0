@@ -698,44 +698,74 @@ impl Desk {
     /// The name typed for what is being renamed: it sticks. An empty one
     /// leaves a session's as it was, and gives a project back its
     /// folder's.
-    pub fn finish_rename(&mut self, text: &str, cx: &mut Context<Self>) {
+    pub fn finish_rename(
+        &mut self,
+        text: &str,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
         let text = text.trim().to_owned();
-        match self.renaming.take() {
-            Some(Renaming::Session { key, .. }) => {
+        let Some(was) = self.renaming.take() else {
+            return;
+        };
+        match &was {
+            Renaming::Session { key, .. } => {
                 if !text.is_empty()
-                    && let Some(s) = self.sessions.at_mut(key)
+                    && let Some(s) = self.sessions.at_mut(*key)
                 {
                     s.meta.title = text;
                     s.meta.renamed = true;
                 }
                 self.save_index();
             }
-            Some(Renaming::Project(folder)) => {
-                self.set_prefs(&folder, cx, |p| p.name = (!text.is_empty()).then_some(text));
+            Renaming::Project(folder) => {
+                self.set_prefs(folder, cx, |p| p.name = (!text.is_empty()).then_some(text));
             }
             // Two letters at most, or one emoji however it is made.
-            Some(Renaming::Mark(folder)) => {
+            Renaming::Mark(folder) => {
                 let text: String =
                     unicode_segmentation::UnicodeSegmentation::graphemes(text.as_str(), true)
                         .take(2)
                         .collect();
-                let colour = match self.prefs(&folder).icon {
+                let colour = match self.prefs(folder).icon {
                     Some(crate::settings::Icon::Mark { colour, .. }) => colour,
                     _ => 5,
                 };
-                self.set_prefs(&folder, cx, |p| {
+                self.set_prefs(folder, cx, |p| {
                     p.icon =
                         (!text.is_empty()).then_some(crate::settings::Icon::Mark { text, colour });
                 });
             }
-            None => return,
+        }
+        if let Some(w) = window {
+            self.restore_after_rename(&was, w, cx);
         }
         cx.notify();
     }
 
-    pub fn cancel_rename(&mut self, cx: &mut Context<Self>) {
-        self.renaming = None;
-        cx.notify();
+    pub fn cancel_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(was) = self.renaming.take() {
+            self.restore_after_rename(&was, window, cx);
+            cx.notify();
+        }
+    }
+
+    fn restore_after_rename(&self, was: &Renaming, window: &mut Window, cx: &mut Context<Self>) {
+        let from_topbar = matches!(was, Renaming::Session { here: true, .. });
+        if from_topbar && self.has_writable_composer() {
+            window.focus(
+                &gpui::Focusable::focus_handle(self.composer.input.read(cx), cx),
+                cx,
+            );
+        } else if self.left_shown {
+            let fh = self.side.read(cx).focus_handle(cx);
+            window.focus(&fh, cx);
+        } else if self.has_writable_composer() {
+            window.focus(
+                &gpui::Focusable::focus_handle(self.composer.input.read(cx), cx),
+                cx,
+            );
+        }
     }
 
     /// Whether `host` is a paired remote server whose access is read-only
@@ -781,7 +811,12 @@ impl Desk {
         let Some(origin) = self.sessions.at(key) else {
             return;
         };
-        if self.is_read_only_host(origin.host) {
+        if self.is_read_only_host(origin.host)
+            || origin.meta.agent == agent
+            || !self
+                .slot(origin.host, agent)
+                .is_some_and(crate::hub::Slot::usable)
+        {
             return;
         }
         let wt_gone = self.worktree_removed(origin);

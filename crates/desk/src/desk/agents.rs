@@ -308,7 +308,10 @@ impl Desk {
                     .slots
                     .iter()
                     .filter(|s| {
-                        s.host == host && s.running() && !self.agent_busy(host, &s.entry.id)
+                        s.host == host
+                            && s.running()
+                            && s.used.elapsed() >= std::time::Duration::from_mins(5)
+                            && !self.agent_busy(host, &s.entry.id)
                     })
                     .map(|s| s.entry.id.clone())
                     .collect();

@@ -382,7 +382,7 @@ impl Desk {
         faces: &Faces,
     ) -> SRow {
         self.local_srow(id, crate::tr(title), crate::tr(about))
-            .text_input(field, faces, false)
+            .text_input(field, "", faces, false)
     }
 
     /// The language dictation listens for, among those macOS hears: as the

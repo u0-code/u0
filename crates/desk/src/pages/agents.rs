@@ -718,6 +718,7 @@ impl Desk {
                 .child(
                     CarbonInput::new("custom-agent-name", &self.pages.custom_agent_name)
                         .label(crate::tr("Name"))
+                        .placeholder(crate::tr("My agent"))
                         .size(FieldSize::Sm)
                         .layer(LayerLevel::Two)
                         .disabled(custom_locked),
@@ -725,6 +726,7 @@ impl Desk {
                 .child(
                     CarbonInput::new("custom-agent-cmd", &self.pages.custom_agent_cmd)
                         .label(crate::tr("ACP command"))
+                        .placeholder("/usr/local/bin/my-agent --acp")
                         .size(FieldSize::Sm)
                         .layer(LayerLevel::Two)
                         .disabled(custom_locked),

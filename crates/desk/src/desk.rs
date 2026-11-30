@@ -539,15 +539,20 @@ impl Desk {
             },
         )
         .detach();
-        let rename = cx.new(|cx| InputState::new(window, cx).placeholder(crate::tr("Name")));
-        cx.subscribe(&rename, |this, input, e: &InputEvent, cx| {
-            if matches!(e, InputEvent::PressEnter { .. } | InputEvent::Blur)
-                && this.renaming.is_some()
-            {
-                let text = input.read(cx).value().trim().to_owned();
-                this.finish_rename(&text, cx);
-            }
-        })
+        let rename = cx.new(|cx| InputState::new(window, cx));
+        cx.subscribe_in(
+            &rename,
+            window,
+            |this, input, e: &InputEvent, window, cx| {
+                if matches!(e, InputEvent::PressEnter { .. } | InputEvent::Blur)
+                    && this.renaming.is_some()
+                {
+                    let text = input.read(cx).value().trim().to_owned();
+                    let restore = matches!(e, InputEvent::PressEnter { .. }).then_some(window);
+                    this.finish_rename(&text, restore, cx);
+                }
+            },
+        )
         .detach();
 
         // In the window, for what comes back to change what is typed there.
@@ -2060,7 +2065,7 @@ impl Desk {
         } else if self.palette.open {
             self.palette_back(window, cx);
         } else if self.renaming.is_some() {
-            self.cancel_rename(cx);
+            self.cancel_rename(window, cx);
         } else if self.telling.is_some() {
             self.cancel_tell(window, cx);
         } else if self.find.open && typing_in(&self.find.input, cx) {

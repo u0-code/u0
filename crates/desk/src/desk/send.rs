@@ -576,20 +576,9 @@ impl Desk {
         cx: &mut Context<Self>,
     ) {
         self.focus_session(key, window, cx);
-        let placeholder = if revise {
-            crate::tr("What to change in the plan")
-        } else {
-            let name = self
-                .sessions
-                .at(key)
-                .map(|s| self.name_of(&s.meta.agent))
-                .unwrap_or_default();
-            crate::tr_with("Tell %{name} what to do instead", &[("name", &name)])
-        };
         self.telling = Some((key, request, revise));
         self.tell_input.update(cx, |i, cx| {
             i.set_value("", window, cx);
-            i.set_placeholder(placeholder, window, cx);
             window.focus(&gpui::Focusable::focus_handle(&*i, cx), cx);
         });
         cx.notify();

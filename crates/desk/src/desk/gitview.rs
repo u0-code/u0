@@ -59,8 +59,7 @@ impl Review {
             }
         })
         .detach();
-        let comment =
-            cx.new(|cx| InputState::new(window, cx).placeholder(crate::tr("What of this line?")));
+        let comment = cx.new(|cx| InputState::new(window, cx));
         cx.subscribe_in(
             &comment,
             window,

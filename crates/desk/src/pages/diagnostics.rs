@@ -317,7 +317,7 @@ impl Desk {
                     cx.notify();
                 });
             })
-            .text_input(&self.pages.otlp_input, faces, true)
+            .text_input(&self.pages.otlp_input, "http://localhost:4318", faces, true)
             .into_search_row(),
         );
 

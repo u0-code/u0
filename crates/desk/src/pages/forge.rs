@@ -449,6 +449,7 @@ impl Desk {
                 t.action(
                     div().w(px(200.)).child(
                         Input::new("forge-linear-team", &f.team)
+                            .placeholder(crate::tr("A Linear team's key, such as ENG"))
                             .size(FieldSize::Sm)
                             .layer(LayerLevel::One),
                     ),
@@ -1222,10 +1223,15 @@ impl Desk {
             )
             .child(
                 Input::new("forge-form-title", &self.forge.title)
+                    .placeholder(crate::tr("Title"))
                     .size(FieldSize::Md)
                     .layer(LayerLevel::Two),
             )
-            .child(Textarea::new("forge-form-body", &self.forge.body).layer(LayerLevel::Two))
+            .child(
+                Textarea::new("forge-form-body", &self.forge.body)
+                    .placeholder(crate::tr("What it is about"))
+                    .layer(LayerLevel::Two),
+            )
             .child(
                 div()
                     .flex()

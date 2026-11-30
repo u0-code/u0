@@ -289,9 +289,16 @@ impl SRow {
 
     /// `300px` `field-02` text input (`mono: true` for paths, prefixes and
     /// commands).
-    pub fn text_input(mut self, state: &Entity<InputState>, faces: &Faces, mono: bool) -> Self {
+    pub fn text_input(
+        mut self,
+        state: &Entity<InputState>,
+        placeholder: impl Into<SharedString>,
+        faces: &Faces,
+        mono: bool,
+    ) -> Self {
         let id = (self.id.clone(), "input");
         let state = state.clone();
+        let placeholder = placeholder.into();
         let mono_family = faces.mono.clone();
         self.control = Some(Box::new(move |locked| {
             div()
@@ -299,6 +306,7 @@ impl SRow {
                 .when(mono, |d| d.font_family(mono_family))
                 .child(
                     CarbonInput::new(id, &state)
+                        .placeholder(placeholder)
                         .layer(LayerLevel::Two)
                         .size(FieldSize::Sm)
                         .disabled(locked),

@@ -442,6 +442,7 @@ impl Desk {
             metarow = metarow.child(
                 div().w(px(200.)).child(
                     Input::new("wf-run-input", inp)
+                        .placeholder(crate::tr("Input, such as 1.4.0"))
                         .size(FieldSize::Sm)
                         .layer(LayerLevel::One)
                         .disabled(!can_start),

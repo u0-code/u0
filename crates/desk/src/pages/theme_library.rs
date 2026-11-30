@@ -380,6 +380,9 @@ impl Desk {
                 .child(
                     div().flex_1().min_w(px(0.)).child(
                         CarbonInput::new("theme-ask-input", input)
+                            .placeholder(crate::tr(
+                                "Describe it: warm paper, dark ink, amber links",
+                            ))
                             .layer(LayerLevel::One)
                             .size(FieldSize::Sm),
                     ),

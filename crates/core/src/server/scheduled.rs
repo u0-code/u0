@@ -195,8 +195,7 @@ impl Shared {
         });
     }
 
-    /// Background git fetches (`fetch_every` + `auto_pull` + `background_activity`)
-    /// and idle-agent compaction (`compact_idle` + `health_check_mins`).
+    /// Background git fetches (`fetch_every` + `auto_pull` + `background_activity`).
     fn periodic_maintenance(&self, mins: u64) {
         let settings = Settings::load(&self.home).0;
         let factor: u64 = match settings.background_activity {
@@ -225,19 +224,6 @@ impl Shared {
                         }
                     });
                 }
-            }
-        }
-        if settings.compact_idle {
-            let idle_cadence = (u64::from(settings.health_check_mins.max(5)) * factor).max(5);
-            if mins.is_multiple_of(idle_cadence) {
-                let mut agents = self.agents.lock().expect("agents");
-                agents.retain(|id, _| {
-                    let active = self.happened.any_busy_for(id);
-                    if !active {
-                        tracing::info!("stopping idle agent {id} (compact_idle)");
-                    }
-                    active
-                });
             }
         }
     }

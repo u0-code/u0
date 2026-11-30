@@ -150,9 +150,7 @@ pub struct Viewer {
 
 impl Viewer {
     pub fn new(window: &mut Window, cx: &mut Context<Desk>) -> Self {
-        let note = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(crate::tr("Say what of these lines"))
-        });
+        let note = cx.new(|cx| InputState::new(window, cx));
         cx.subscribe_in(
             &note,
             window,
@@ -2199,6 +2197,7 @@ impl Desk {
                     .child(
                         div().flex_1().child(
                             u0ui::components::Input::new("file-line-note", &self.viewer.note)
+                                .placeholder(crate::tr("Say what of these lines"))
                                 .size(FieldSize::Sm)
                                 .layer(LayerLevel::Two),
                         ),

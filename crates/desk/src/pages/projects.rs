@@ -814,6 +814,7 @@ impl Desk {
                     .child(
                         div().w(px(140.)).child(
                             CarbonInput::new("proj-action-name", &self.pages.proj_action_name)
+                                .placeholder("test")
                                 .layer(LayerLevel::Two)
                                 .size(FieldSize::Sm)
                                 .disabled(offline),
@@ -822,6 +823,7 @@ impl Desk {
                     .child(
                         div().flex_1().child(
                             CarbonInput::new("proj-action-cmd", &self.pages.proj_action_cmd)
+                                .placeholder("npm test")
                                 .layer(LayerLevel::Two)
                                 .size(FieldSize::Sm)
                                 .disabled(offline),

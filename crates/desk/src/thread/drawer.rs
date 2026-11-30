@@ -308,9 +308,13 @@ impl Desk {
             .drawer
             .writing
             .filter(|w| Some(w.key) == self.current)?;
-        let field = |id: &'static str, input: &Entity<InputState>, width: f32| {
+        let field = |id: &'static str,
+                     input: &Entity<InputState>,
+                     placeholder: SharedString,
+                     width: f32| {
             div().w(px(width)).font_family(faces.mono.clone()).child(
                 CarbonInput::new(id, input)
+                    .placeholder(placeholder)
                     .size(FieldSize::Sm)
                     .layer(LayerLevel::Two),
             )
@@ -354,9 +358,24 @@ impl Desk {
             .bg(theme::role(ColorRole::Layer01))
             .border_b_1()
             .border_color(theme::role(ColorRole::BorderSubtle01))
-            .child(field("script-name-in", &self.drawer.name, 120.))
-            .child(field("script-cmd-in", &self.drawer.command, 280.))
-            .child(field("script-prev-in", &self.drawer.preview, 220.))
+            .child(field(
+                "script-name-in",
+                &self.drawer.name,
+                "dev".into(),
+                120.,
+            ))
+            .child(field(
+                "script-cmd-in",
+                &self.drawer.command,
+                crate::tr("npm run dev"),
+                280.,
+            ))
+            .child(field(
+                "script-prev-in",
+                &self.drawer.preview,
+                crate::tr("Preview: http://localhost:3000"),
+                220.,
+            ))
             .child(flag(
                 "script-worktree",
                 "In each new worktree",

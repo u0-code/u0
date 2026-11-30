@@ -1490,7 +1490,15 @@ impl Desk {
             }
             Act::SwitchAgent(agent) => {
                 if let Some(s) = self.session().filter(|s| !self.is_read_only_host(s.host)) {
-                    let (key, draft) = (s.key, s.is_draft());
+                    let (host, key, draft, same) =
+                        (s.host, s.key, s.is_draft(), s.meta.agent == agent);
+                    if same
+                        || !self
+                            .slot(host, &agent)
+                            .is_some_and(crate::hub::Slot::usable)
+                    {
+                        return;
+                    }
                     if draft {
                         self.switch_agent(&agent, cx);
                     } else {

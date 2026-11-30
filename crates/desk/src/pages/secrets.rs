@@ -410,6 +410,7 @@ impl Desk {
                                         "secret-new-name",
                                         &self.pages.secret_new_name,
                                     )
+                                    .placeholder("API_KEY")
                                     .layer(LayerLevel::Two)
                                     .size(FieldSize::Sm)
                                     .disabled(offline),
@@ -418,6 +419,9 @@ impl Desk {
                             .child(
                                 div().flex_1().child(
                                     CarbonInput::new("secret-new-val", &self.pages.secret_new_val)
+                                        .placeholder(crate::tr(
+                                            "Secret value or op://vault/item/field",
+                                        ))
                                         .layer(LayerLevel::Two)
                                         .size(FieldSize::Sm)
                                         .password(!self.pages.secret_new_op)

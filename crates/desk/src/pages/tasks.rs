@@ -618,6 +618,7 @@ impl Desk {
                 .child(
                     CarbonInput::new("ed-task-flow-input", &draft.flow_input)
                         .label(crate::tr("Input"))
+                        .placeholder(crate::tr("Input (optional)"))
                         .helper_text(crate::tr(
                             "Passed as {{input}} to the workflow's steps (optional).",
                         ))
@@ -957,6 +958,7 @@ impl Desk {
                         .child(
                             CarbonInput::new("ed-task-title", &draft.title)
                                 .label(crate::tr("Name"))
+                                .placeholder(crate::tr("Morning triage"))
                                 .size(FieldSize::Sm)
                                 .layer(LayerLevel::Two),
                         )
@@ -965,6 +967,7 @@ impl Desk {
                             d.child(
                                 CarbonTextarea::new("ed-task-prompt", &draft.prompt)
                                     .label(crate::tr("Prompt"))
+                                    .placeholder(crate::tr("What to say to the agent each time"))
                                     .rows(3)
                                     .layer(LayerLevel::Two),
                             )
@@ -1097,6 +1100,7 @@ impl Desk {
             Schedule::Every(_) => div().flex().flex_col().gap(px(8.)).child(
                 CarbonInput::new("ed-task-every", &draft.every)
                     .label(crate::tr("Every"))
+                    .placeholder(crate::tr("Minutes, or 2h"))
                     .helper_text(crate::tr("Minutes, or a duration such as 2h."))
                     .size(FieldSize::Sm)
                     .layer(LayerLevel::Two),
@@ -1104,6 +1108,7 @@ impl Desk {
             Schedule::Once(_) => div().flex().flex_col().gap(px(8.)).child(
                 CarbonInput::new("ed-task-once", &draft.at)
                     .label(crate::tr("When"))
+                    .placeholder("tomorrow, 5pm, in 3h")
                     .helper_text(crate::tr("Such as tomorrow, 5pm, in 3h."))
                     .size(FieldSize::Sm)
                     .layer(LayerLevel::Two),
@@ -1389,6 +1394,7 @@ impl Desk {
         out.child(
             CarbonInput::new("ed-hook-only", &draft.only)
                 .label(crate::tr("Only when"))
+                .placeholder("body.action = opened; header.x-github-event = pull_request")
                 .helper_text(crate::tr("Each rule must hold; empty, every call runs it."))
                 .size(FieldSize::Sm)
                 .layer(LayerLevel::Two),

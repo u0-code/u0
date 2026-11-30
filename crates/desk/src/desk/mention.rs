@@ -249,8 +249,7 @@ impl Composer {
             }
         })
         .detach();
-        let note =
-            cx.new(|cx| InputState::new(window, cx).placeholder(crate::tr("Your note on it")));
+        let note = cx.new(|cx| InputState::new(window, cx));
         cx.subscribe_in(&note, window, |this, _, e: &InputEvent, window, cx| {
             if matches!(e, InputEvent::PressEnter { .. }) {
                 this.keep_note(window, cx);

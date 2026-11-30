@@ -66,9 +66,7 @@ impl Desk {
     /// input is typed in.
     pub(crate) fn read_flows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.flows.input.is_none() {
-            self.flows.input = Some(cx.new(|cx| {
-                InputState::new(window, cx).placeholder(crate::tr("Input, such as 1.4.0"))
-            }));
+            self.flows.input = Some(cx.new(|cx| InputState::new(window, cx)));
         }
         let host = self.flows_host();
         if self.flows.host != Some(host) {
@@ -96,9 +94,7 @@ impl Desk {
             let name = flow.name.clone();
             let wf = name.clone();
             self.flows.row_inputs.entry(name).or_insert_with(|| {
-                let state = cx.new(|cx| {
-                    InputState::new(window, cx).placeholder(crate::tr("Input (optional)"))
-                });
+                let state = cx.new(|cx| InputState::new(window, cx));
                 cx.subscribe_in(
                     &state,
                     window,

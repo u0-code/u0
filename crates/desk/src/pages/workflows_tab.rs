@@ -396,6 +396,7 @@ impl Desk {
                         d.child(
                             div().w(px(200.)).child(
                                 CarbonInput::new(input_id, &state)
+                                    .placeholder(crate::tr("Input (optional)"))
                                     .layer(LayerLevel::Two)
                                     .size(FieldSize::Sm)
                                     .disabled(!can_start),

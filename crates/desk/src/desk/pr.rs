@@ -114,11 +114,7 @@ type Written = Result<String, String>;
 
 impl Review {
     pub(super) fn new(home: &std::path::Path, window: &mut Window, cx: &mut Context<Desk>) -> Self {
-        let note = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(2, 6)
-                .placeholder(crate::tr("Comment on this line"))
-        });
+        let note = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 6));
         cx.subscribe_in(
             &note,
             window,

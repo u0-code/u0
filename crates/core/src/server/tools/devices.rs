@@ -57,8 +57,15 @@ fn may_start(settings: &Settings, running: usize) -> Result<(), String> {
 }
 
 impl Tools {
-    /// The settings here, unless they say agents may not use devices.
+    /// The settings here, unless they say agents may not use devices or the
+    /// caller is a read-only paired device.
     fn devices_allowed(&self) -> Result<Settings, String> {
+        if matches!(
+            self.caller(),
+            Some(super::Caller::Device(crate::access::Scope::Read))
+        ) {
+            return Err(super::READS.into());
+        }
         let settings = Settings::load(&self.shared.home).0;
         if settings.agent_devices == DeviceAccess::Off {
             return Err("Agents may not use devices here: Settings › Simulators & devices".into());
@@ -117,6 +124,7 @@ impl Tools {
     #[tool]
     async fn use_device(&self, Parameters(ask): Parameters<UseDevice>) -> Result<String, String> {
         let settings = self.devices_allowed()?;
+        self.session().ok_or(super::OUTSIDE)?;
         let (device, running) = found(ask.device.clone()).await?;
         if ask.act == Act::Start && !device.running {
             may_start(&settings, running)?;
@@ -133,7 +141,13 @@ impl Tools {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use serde_json::json;
+
+    use super::{
+        super::{OUTSIDE, READS, tests::Client},
+        *,
+    };
+    use crate::server::tests::server;
 
     #[test]
     fn an_agent_starts_a_device_only_where_starting_is_on_and_fewer_than_the_most_run() {
@@ -149,5 +163,30 @@ mod tests {
         );
         settings.local_simulators = false;
         assert!(may_start(&settings, 0).is_err());
+    }
+
+    #[test]
+    fn use_device_refuses_read_only_devices_and_outside_callers_even_when_always_allowed() {
+        let home = tempfile::tempdir().unwrap();
+        let settings = json!({"enabled": [], "folders": [], "agent_devices": "allow"});
+        std::fs::write(home.path().join("settings.json"), settings.to_string()).unwrap();
+        let (srv, _said) = server(home.path());
+
+        let mut outside = Client::new(home.path(), None);
+        outside.call("use_device", &json!({"device": "sim-1", "act": "start"}));
+        assert_eq!(outside.result(), (OUTSIDE.to_owned(), true));
+
+        let ro_key = srv
+            .shared
+            .let_in(super::super::Caller::Device(crate::access::Scope::Read));
+        let mut reader = Client::new(home.path(), Some(&ro_key));
+        for (tool, args) in [
+            ("list_devices", json!({})),
+            ("device_screen", json!({"device": "sim-1"})),
+            ("use_device", json!({"device": "sim-1", "act": "start"})),
+        ] {
+            reader.call(tool, &args);
+            assert_eq!(reader.result(), (READS.to_owned(), true), "{tool}");
+        }
     }
 }

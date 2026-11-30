@@ -132,15 +132,8 @@ impl Desk {
     }
 
     fn draft_task(&mut self, task: Task, window: &mut Window, cx: &mut Context<Self>) {
-        let field = |text: String,
-                     placeholder: gpui::SharedString,
-                     window: &mut Window,
-                     cx: &mut Context<Self>| {
-            cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(placeholder)
-                    .default_value(text)
-            })
+        let field = |text: String, window: &mut Window, cx: &mut Context<Self>| {
+            cx.new(|cx| InputState::new(window, cx).default_value(text))
         };
         let (every, at) = match &task.schedule {
             Schedule::Every(m) => (m.to_string(), "09:00".to_owned()),
@@ -162,23 +155,17 @@ impl Desk {
             String::new()
         };
         let draft = Draft {
-            title: field(task.title.clone(), crate::tr("Morning triage"), window, cx),
+            title: field(task.title.clone(), window, cx),
             prompt: cx.new(|cx| {
                 TextareaState::new(window, cx)
                     .auto_grow(3, 10)
-                    .placeholder(crate::tr("What to say to the agent each time"))
                     .default_value(task.prompt.clone())
             }),
-            flow_input: field(flow_initial, crate::tr("Input (optional)"), window, cx),
-            every: field(every, crate::tr("Minutes, or 2h"), window, cx),
-            at: field(at, "tomorrow, 5pm, in 3h".into(), window, cx),
+            flow_input: field(flow_initial, window, cx),
+            every: field(every, window, cx),
+            at: field(at, window, cx),
             secret: String::new(),
-            only: field(
-                only,
-                "body.action = opened; header.x-github-event = pull_request".into(),
-                window,
-                cx,
-            ),
+            only: field(only, window, cx),
             task,
             wrong: None,
         };

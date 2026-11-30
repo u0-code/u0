@@ -1765,6 +1765,7 @@ impl Desk {
                 .child(
                     div().flex_1().min_w(px(0.)).child(
                         CarbonInput::new("chip-note-input", &self.composer.note)
+                            .placeholder(crate::tr("Your note on it"))
                             .size(FieldSize::Sm)
                             .layer(LayerLevel::Two),
                     ),

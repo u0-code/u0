@@ -655,6 +655,7 @@ impl Desk {
                     .child(
                         div().w(px(140.)).child(
                             CarbonInput::new("devices-named-host", &self.pages.named_host)
+                                .placeholder("u0.example.com")
                                 .size(FieldSize::Sm)
                                 .layer(LayerLevel::Two)
                                 .disabled(named_locked),
@@ -663,6 +664,7 @@ impl Desk {
                     .child(
                         div().w(px(140.)).child(
                             CarbonInput::new("devices-named-token", &self.pages.named_token)
+                                .placeholder(crate::tr("Tunnel token"))
                                 .password(true)
                                 .size(FieldSize::Sm)
                                 .layer(LayerLevel::Two)

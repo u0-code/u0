@@ -208,6 +208,7 @@ impl Desk {
                 div().w_full().child(
                     CarbonInput::new("snapshots-never-input", &self.pages.snap_never_input)
                         .label(crate::tr("App names, commas between"))
+                        .placeholder(crate::tr("1Password, Keychain Access"))
                         .layer(LayerLevel::Two)
                         .size(FieldSize::Sm)
                         .disabled(never_locked),
