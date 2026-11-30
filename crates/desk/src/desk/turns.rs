@@ -425,7 +425,11 @@ impl Desk {
         action: &crate::repo::GitAction,
         result: Result<String, String>,
     ) {
-        if let crate::repo::GitAction::RemoveWorktree(target_wt) = action {
+        if let crate::repo::GitAction::RemoveWorktree {
+            worktree: target_wt,
+            ..
+        } = action
+        {
             if let Some(s) = self.sessions.at_mut(key) {
                 s.git.step = None;
             }

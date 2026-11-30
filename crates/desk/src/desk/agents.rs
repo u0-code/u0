@@ -292,36 +292,39 @@ impl Desk {
     /// installed (or its command now here) is started; one that stopped is
     /// tried again, updated first if it is behind. Every hour, read the
     /// registry again.
-    pub(crate) fn check_agents(&mut self) {
+    pub(crate) fn check_agents(&mut self, cx: &mut Context<Self>) {
         self.health_tick += 1;
+        let mut released = false;
         let hosts: Vec<Host> = self.machines.iter().map(|m| m.host).collect();
         for host in hosts {
             let mins = self.settings_on(host).health_check_mins.max(1);
             if self.health_tick.is_multiple_of(mins) {
                 self.look_here(host);
             }
-            if !self.is_read_only_host(host)
-                && self.settings_on(host).compact_idle
-                && self.health_tick.is_multiple_of(15)
-            {
+            if !self.is_read_only_host(host) && self.settings_on(host).compact_idle {
                 let idle: Vec<String> = self
                     .slots
                     .iter()
                     .filter(|s| {
                         s.host == host
                             && s.running()
-                            && s.used.elapsed() >= std::time::Duration::from_mins(5)
+                            && s.used.elapsed() >= std::time::Duration::from_mins(10)
                             && !self.agent_busy(host, &s.entry.id)
                     })
                     .map(|s| s.entry.id.clone())
                     .collect();
                 for id in idle {
                     self.let_go(host, &id);
+                    tracing::info!("{id} was idle and is let go");
+                    released = true;
                 }
             }
         }
         if self.settings.check_agents && self.health_tick.is_multiple_of(60) {
             self.call(Host::HERE, Call::Fetch);
+        }
+        if released {
+            cx.notify();
         }
     }
 

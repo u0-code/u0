@@ -65,6 +65,7 @@ struct Facts {
     busy: bool,
     fork: bool,
     is_beside: bool,
+    has_other: bool,
     repo: bool,
     id: Option<String>,
     link: Option<String>,
@@ -204,6 +205,7 @@ impl Desk {
             busy,
             fork: self.can_fork(s),
             is_beside: s.beside.is_some(),
+            has_other: self.ordered().into_iter().any(|k| k != s.key),
             repo: s.git_dir().is_some(),
             id: s.meta.id.as_ref().map(|id| id.0.to_string()),
             link: (s.meta.id.as_ref())
@@ -348,7 +350,7 @@ fn thread_menu(menu: PopupMenu, f: &Facts, here: bool, desk: &Entity<Desk>, cx: 
             crate::tr("Open beside"),
             CarbonIcon::RightPanelOpen,
             String::new(),
-            false,
+            !f.has_other,
             on(Desk::open_beside),
         ))
         .item(shortcut_item(

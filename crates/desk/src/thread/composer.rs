@@ -252,7 +252,11 @@ impl Desk {
             .child(self.add_menu(s, cx))
             .child(self.model_chip(faces, s, cx))
             .children(self.effort_chip(s, cx))
-            .children(self.mode_chip(faces, s, cx));
+            .children(self.mode_chip(faces, s, cx))
+            .children(
+                (s.meta.id.is_some() && s.parent.is_none() && !self.is_read_only_host(s.host))
+                    .then(|| self.later_menu(faces, s, cx)),
+            );
 
         let foot_right = div()
             .flex()
@@ -339,6 +343,7 @@ impl Desk {
             .children(self.dictation_row(cx))
             .children(self.mention_chips(faces, s, cx))
             .child(box_el)
+            .children(self.scheduled_later_rows(faces, s, cx))
     }
 
     /// `.tc-dict` (`VoiceInputPill`): Apple's on-device speech bar, the Writer
@@ -950,27 +955,23 @@ impl Desk {
     fn workspace_strip(
         &self,
         faces: &Faces,
-        s: &Session,
+        _s: &Session,
         docked: Option<f32>,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let mut row = div()
-            .flex()
-            .items_center()
-            .gap(px(2.))
-            .when_some(docked, |d, col| d.w(px(col)))
-            .when(docked.is_none(), gpui::Styled::w_full)
-            .mb(px(6.));
-        let mut any = false;
-        if !self.composer.stashed.is_empty() {
-            row = row.child(self.stash_menu(faces, cx));
-            any = true;
+        if self.composer.stashed.is_empty() {
+            return None;
         }
-        if s.meta.id.is_some() && s.parent.is_none() {
-            row = row.child(self.later_menu(faces, s, cx));
-            any = true;
-        }
-        any.then_some(row)
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .when_some(docked, |d, col| d.w(px(col)))
+                .when(docked.is_none(), gpui::Styled::w_full)
+                .mb(px(6.))
+                .child(self.stash_menu(faces, cx)),
+        )
     }
 
     /// `+` attach trigger in the Carbon footer left group.
@@ -2152,11 +2153,6 @@ fn window_preview_row(title: &str, app: &str) -> Div {
 /// the box.
 pub(super) fn over_box(menu: Popover, corner: gpui::Anchor) -> Popover {
     menu.anchor(corner).offset(px(4.))
-}
-
-/// A menu of the composer's at its left.
-pub(super) fn over_line(menu: Popover) -> Popover {
-    over_box(menu, gpui::Anchor::BottomLeft)
 }
 
 fn active_work_label(s: &Session) -> (WorkingState, Option<String>) {

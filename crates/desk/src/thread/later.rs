@@ -1,6 +1,6 @@
 //! What waits beside the composer: what you put aside from it (⌘S), and
-//! what is to be said later in the session, each a chip under the box
-//! with its list over it.
+//! what is to be said later in the session (`.cmb-sched` status rows and
+//! the `Say it later` footer clock popover from `ComposerMore.dc.html`).
 
 use gpui::component::{
     menu::{PopupMenu, PopupMenuItem},
@@ -8,12 +8,19 @@ use gpui::component::{
 };
 use gpui::{Context, Div, Entity, SharedString, Window, div, prelude::*, px};
 use u0ui::{
-    components::button::{Button as CarbonButton, ButtonSize, ButtonVariant},
-    icons::CarbonIcon,
+    components::{
+        button::{Button as CarbonButton, ButtonSize, ButtonVariant},
+        form::FieldSize,
+        input::Input as CarbonInput,
+    },
+    icons::{CarbonIcon, Icon as CarbonGlyph, IconSize},
     t3::composer::ComposerControl,
+    theme::LayerLevel,
+    tokens::{ColorRole, TypeStyle},
+    typography::TypeStyled as _,
 };
 
-use super::composer::{over_box, over_line};
+use super::composer::over_box;
 use crate::{
     desk::{Desk, Popup},
     fonts::Faces,
@@ -145,8 +152,10 @@ impl Desk {
         menu
     }
 
-    /// The clock: what is in the composer said later, once or each day,
-    /// and what is waiting to be said, each can be let go.
+    /// The clock chip in the composer footer (`ComposerMore.dc.html:151-163`):
+    /// presets (`In 30 minutes`, `In an hour`, `In 3 hours`, `Tomorrow at 9:00`,
+    /// `Each day at 9:00`) plus a custom `"Say when, such as tomorrow, 5pm or in 3h."`
+    /// Carbon input.
     pub(super) fn later_menu(
         &self,
         faces: &Faces,
@@ -160,58 +169,149 @@ impl Desk {
             "Say it later",
             self.popup == Popup::Later,
         );
-        let (faces, key) = (faces.clone(), s.key);
-        over_line(self.menu(
-            Popup::Later,
-            mark,
-            move |d, menu, desk, cx| d.later_list(&faces, key, menu, desk, cx),
-            cx,
-        ))
+        let anchor = if self.is_new_thread_page() {
+            gpui::Anchor::TopLeft
+        } else {
+            gpui::Anchor::BottomLeft
+        };
+        over_box(
+            self.popover(Popup::Later, mark, |d, _, cx| d.later_panel(cx), cx)
+                .p_0(),
+            anchor,
+        )
     }
 
-    /// When to say what is written, and what waits to be said.
-    fn later_list(
-        &self,
-        faces: &Faces,
-        key: u64,
-        mut menu: PopupMenu,
-        desk: &Entity<Self>,
-        cx: &gpui::App,
-    ) -> PopupMenu {
+    fn later_panel(&self, cx: &mut Context<Self>) -> Div {
         use crate::desk::Later;
         let written = !self.typed(cx).trim().is_empty();
-        menu = menu.label(crate::tr(if written {
-            "Say what you wrote"
-        } else {
-            "Write it first, then say when"
-        }));
-        if written {
-            for (label, when) in [
-                ("In 30 minutes", Later::In(30)),
-                ("In an hour", Later::In(60)),
-                ("In 3 hours", Later::In(180)),
-                ("Tomorrow at 9:00", Later::Tomorrow),
-                ("Each day at 9:00", Later::Daily),
-            ] {
-                menu = menu.item(Self::menu_item(
-                    desk,
-                    crate::tr(label),
-                    move |this, window, cx| {
-                        this.send_later(when, window, cx);
-                    },
-                ));
-            }
+        let desk = cx.entity();
+        let mut panel = div()
+            .w(px(280.))
+            .py(px(4.))
+            .flex()
+            .flex_col()
+            .bg(theme::role(ColorRole::Layer02))
+            .child(
+                div()
+                    .px(px(12.))
+                    .pt(px(8.))
+                    .pb(px(4.))
+                    .type_style(TypeStyle::Label01)
+                    .text_color(theme::role(ColorRole::TextSecondary))
+                    .child(crate::tr(if written {
+                        "Say it later"
+                    } else {
+                        "Write it first, then say when"
+                    })),
+            );
+        for (idx, (label, when)) in [
+            ("In 30 minutes", Later::In(30)),
+            ("In an hour", Later::In(60)),
+            ("In 3 hours", Later::In(180)),
+            ("Tomorrow at 9:00", Later::Tomorrow),
+            ("Each day at 9:00", Later::Daily),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let click_desk = desk.clone();
+            panel = panel.child(
+                div()
+                    .id(SharedString::from(format!("later-preset-{idx}")))
+                    .min_h(px(32.))
+                    .px(px(12.))
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .type_style(TypeStyle::BodyCompact01)
+                    .text_color(theme::role(if written {
+                        ColorRole::TextPrimary
+                    } else {
+                        ColorRole::TextDisabled
+                    }))
+                    .when(written, |row| {
+                        row.cursor_pointer()
+                            .hover(|s| s.bg(theme::role(ColorRole::LayerHover02)))
+                            .on_click(move |_, window, cx| {
+                                click_desk.update(cx, |this, cx| {
+                                    this.send_later(when, window, cx);
+                                });
+                            })
+                    })
+                    .child(crate::tr(label)),
+            );
         }
-        let (host, waiting) = self
-            .sessions
-            .at(key)
-            .map_or((crate::hub::Host::HERE, Vec::new()), |s| {
-                (s.host, self.waiting_in(s))
-            });
-        if !waiting.is_empty() {
-            let now = std::time::SystemTime::now();
-            menu = menu.separator().label(crate::tr("Waiting to be said"));
-            for task in waiting {
+        panel
+            .child(
+                div()
+                    .my(px(4.))
+                    .h(px(1.))
+                    .w_full()
+                    .bg(theme::role(ColorRole::BorderSubtle01)),
+            )
+            .child(
+                div()
+                    .px(px(12.))
+                    .pt(px(4.))
+                    .pb(px(8.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .type_style(TypeStyle::Label01)
+                            .text_color(theme::role(ColorRole::TextSecondary))
+                            .child(crate::tr("Say when, such as tomorrow, 5pm or in 3h.")),
+                    )
+                    .child(
+                        CarbonInput::new("later-when-input", &self.composer.later_when)
+                            .placeholder(crate::tr("tomorrow, 5pm, in 3h"))
+                            .size(FieldSize::Sm)
+                            .layer(LayerLevel::One)
+                            .disabled(!written),
+                    ),
+            )
+    }
+
+    /// Parse the custom `"Say when"` input and schedule the composer message.
+    pub(crate) fn submit_custom_later(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self.composer.later_when.read(cx).value().trim().to_owned();
+        if raw.is_empty() || self.typed(cx).trim().is_empty() {
+            return;
+        }
+        let Some(at) = crate::when::ahead(&raw, std::time::SystemTime::now()) else {
+            self.trouble(
+                crate::tr("Could not read when to say it"),
+                Some(crate::tr("Say when, such as tomorrow, 5pm or in 3h.").into()),
+                None,
+            );
+            return;
+        };
+        self.composer
+            .later_when
+            .update(cx, |i, cx| i.set_value("", window, cx));
+        self.send_later(crate::desk::Later::At(at), window, cx);
+    }
+
+    /// `.cmb-sched` status rows beneath the composer (`ComposerMore.dc.html:78-81, 165-167`)
+    /// showing scheduled tasks queued for this thread.
+    pub(super) fn scheduled_later_rows(
+        &self,
+        faces: &Faces,
+        s: &crate::session::Session,
+        cx: &mut Context<Self>,
+    ) -> Vec<Div> {
+        let waiting = self.waiting_in(s);
+        if waiting.is_empty() {
+            return Vec::new();
+        }
+        let now = std::time::SystemTime::now();
+        let host = s.host;
+        let read_only = self.is_read_only_host(host);
+        let desk = cx.entity();
+        waiting
+            .into_iter()
+            .map(|task| {
                 let id = task.id;
                 let when = match &task.schedule {
                     crate::tasks::Schedule::Once(at) => {
@@ -220,29 +320,59 @@ impl Desk {
                     other => other.said(self.settings.twelve),
                 };
                 let prompt = task.prompt.lines().next().unwrap_or_default().to_owned();
-                let line = move |faces: &Faces| {
-                    div()
-                        .child(
-                            ui::text(faces, when.clone())
-                                .flex_none()
-                                .text_size(px(crate::style::CAPTION))
-                                .text_color(theme::faint()),
+                let drop_desk = desk.clone();
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .min_h(px(36.))
+                    .pl(px(12.))
+                    .pr(px(4.))
+                    .bg(theme::role(ColorRole::Layer01))
+                    .border_1()
+                    .border_color(theme::role(ColorRole::BorderSubtle01))
+                    .child(
+                        CarbonGlyph::carbon(CarbonIcon::Time)
+                            .size(IconSize::S16)
+                            .color(theme::role(ColorRole::IconSecondary)),
+                    )
+                    .child(
+                        ui::one_line(
+                            ui::text(faces, prompt)
+                                .type_style(TypeStyle::BodyCompact01)
+                                .text_color(theme::role(ColorRole::TextPrimary)),
                         )
-                        .child(
-                            ui::one_line(
-                                ui::text(faces, prompt.clone()).text_size(px(crate::style::LABEL)),
+                        .flex_1()
+                        .min_w(px(0.)),
+                    )
+                    .child(
+                        ui::text(
+                            faces,
+                            crate::tr_with("%{when} · in Scheduled tasks", &[("when", &when)]),
+                        )
+                        .flex_none()
+                        .type_style(TypeStyle::Label01)
+                        .text_color(theme::role(ColorRole::TextSecondary)),
+                    )
+                    .when(!read_only, |row| {
+                        row.child(
+                            CarbonButton::new(
+                                SharedString::from(format!("later-drop-{}-{id}", s.key)),
+                                crate::tr("Don’t say it"),
                             )
-                            .flex_1()
-                            .min_w(px(0.)),
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Sm)
+                            .icon(CarbonIcon::Close)
+                            .icon_only(true)
+                            .on_click(move |_, _, cx| {
+                                drop_desk.update(cx, |this, _| {
+                                    this.drop_task_on(host, id);
+                                });
+                            }),
                         )
-                };
-                let drop = SharedString::from(format!("later-drop-{key}-{id}"));
-                menu = menu.item(Self::going_item(desk, drop, line, faces, move |this| {
-                    this.drop_task_on(host, id);
-                }));
-            }
-        }
-        menu
+                    })
+            })
+            .collect()
     }
     /// The scheduled tasks said in the session `s` that are still to run.
     fn waiting_in(&self, s: &crate::session::Session) -> Vec<&crate::tasks::Task> {

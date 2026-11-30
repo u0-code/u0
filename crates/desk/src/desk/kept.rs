@@ -349,27 +349,6 @@ impl Desk {
         self.open_when_running(host, &agent, key);
     }
 
-    /// Let go of each agent idle for a while, with nothing going on in its
-    /// sessions: its sessions close (their records are written) and it is
-    /// started again, and they resumed, when one is written in.
-    pub(crate) fn release_idle(&mut self, cx: &mut Context<Self>) {
-        const IDLE: std::time::Duration = std::time::Duration::from_mins(10);
-        let idle: Vec<(Host, String)> = self
-            .slots
-            .iter()
-            .filter(|s| !self.is_read_only_host(s.host))
-            .filter(|s| matches!(s.stage, crate::hub::Stage::Running { .. }))
-            .filter(|s| s.used.elapsed() >= IDLE)
-            .filter(|slot| !self.agent_busy(slot.host, &slot.entry.id))
-            .map(|s| (s.host, s.entry.id.clone()))
-            .collect();
-        for (host, agent) in idle {
-            self.let_go(host, &agent);
-            tracing::info!("{agent} was idle and is let go");
-        }
-        cx.notify();
-    }
-
     /// Let go of the process of `agent` on `host`: its sessions' records
     /// are written and they close, to be resumed when one is written in.
     pub(crate) fn let_go(&mut self, host: Host, agent: &str) {

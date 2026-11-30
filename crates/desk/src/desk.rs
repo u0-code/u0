@@ -119,14 +119,10 @@ pub enum Popup {
     /// The choices of one of the session's options, by id, beside it in
     /// the model picker.
     Option(String),
-    /// The branches to check out, in the column beside.
-    Branch,
     /// What you put aside from the composer, to take back.
     Stash,
     /// What is to be said later in the session, and when to say it.
     Later,
-    /// The branch a new worktree begins from.
-    Base,
     /// The branch the session's branch is compared with.
     Compare,
     Repository,
@@ -524,20 +520,11 @@ impl Desk {
         )
         .detach();
         let menu_search = cx.new(|cx| InputState::new(window, cx).placeholder(crate::tr("Search")));
-        cx.subscribe_in(
-            &menu_search,
-            window,
-            |this, input, e: &InputEvent, _, cx| {
-                if !matches!(e, InputEvent::PressEnter { .. }) {
-                    cx.notify();
-                    return;
-                }
-                let text = input.read(cx).value().trim().to_owned();
-                if this.popup == Popup::Branch {
-                    this.new_branch(&text, cx);
-                }
-            },
-        )
+        cx.subscribe_in(&menu_search, window, |_, _, e: &InputEvent, _, cx| {
+            if !matches!(e, InputEvent::PressEnter { .. }) {
+                cx.notify();
+            }
+        })
         .detach();
         let rename = cx.new(|cx| InputState::new(window, cx));
         cx.subscribe_in(
@@ -599,12 +586,11 @@ impl Desk {
                     .await;
                 if this
                     .update(cx, |this, cx| {
-                        this.release_idle(cx);
                         this.relist();
                         this.refresh_projects();
                         this.update_due();
                         this.poll_prs();
-                        this.check_agents();
+                        this.check_agents(cx);
                     })
                     .is_err()
                 {
@@ -1220,12 +1206,20 @@ impl Desk {
     /// Focus `key` without breaking an active split pane when `key` is
     /// `split.other`.
     pub(crate) fn focus_session(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if self.current != Some(key) && self.sessions.at(key).is_some() {
-            if self.split.is_some_and(|sp| sp.other == key) {
-                self.focus_split_other(window, cx);
-            } else {
-                self.bring(key, window, cx);
-            }
+        if self.sessions.at(key).is_none() {
+            return;
+        }
+        if self.pages.open {
+            self.close_settings(window, cx);
+        }
+        if self.current == Some(key) {
+            self.page = Page::Thread;
+            self.popup = Popup::Closed;
+            cx.notify();
+        } else if self.split.is_some_and(|sp| sp.other == key) {
+            self.focus_split_other(window, cx);
+        } else {
+            self.bring(key, window, cx);
         }
     }
 
@@ -1543,20 +1537,9 @@ impl Desk {
         // in it, or you kept it.
         if let Some(wt) = s.meta.worktree
             && !self.keep_worktree.remove(&key)
-            && !self.sessions.all.iter().any(|o| {
-                o.host == s.host
-                    && (o.meta.folder.starts_with(&wt.path)
-                        || o.meta.worktree.as_ref().is_some_and(|w| w.path == wt.path))
-            })
-            && !(s.host == self.flows_host()
-                && self
-                    .flows
-                    .runs
-                    .iter()
-                    .flatten()
-                    .any(|r| !r.over() && r.worktree.as_ref().is_some_and(|w| w.path == wt.path)))
+            && self.worktree_removable_on_delete(s.host, &wt.path, &[key])
         {
-            self.remove_checkout_on(s.host, prefix, wt, key);
+            self.remove_checkout_on(s.host, prefix, wt, true, key);
         }
         self.clean_split(key);
         cx.notify();
@@ -1853,21 +1836,17 @@ impl Desk {
             }
             return;
         }
-        if matches!(
-            popup,
-            Popup::Mode | Popup::Model | Popup::ModelMode | Popup::Base | Popup::Branch
-        ) {
+        if matches!(popup, Popup::Mode | Popup::Model | Popup::ModelMode) {
             self.ensure_thread_session(window, cx);
         }
-        // The pull requests a worktree can begin from are asked for once,
-        // as their menu opens.
-        if *popup == Popup::Base {
-            self.want_offers();
+        if *popup == Popup::Later {
+            self.composer
+                .later_when
+                .update(cx, |i, cx| i.set_value("", window, cx));
         }
         // The menu's line says what it takes there; the picker's mode menu
         // leaves the picker's search as it is.
         let says = match popup {
-            Popup::Branch => Some(crate::tr("A new branch: its name, then Return")),
             Popup::ModelMode => None,
             _ => Some(crate::tr("Search")),
         };

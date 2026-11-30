@@ -838,16 +838,17 @@ impl Tools {
         if summary.is_empty() {
             return Err("Feedback summary cannot be empty.".into());
         }
+        self.session().ok_or(OUTSIDE)?;
+        let settings = crate::settings::Settings::load(&self.shared.home).0;
+        if !settings.agent_feedback {
+            return Err("Agent feedback is turned off in Settings › Labs.".into());
+        }
         self.allowed(
             "u0_feedback",
             format!("Record u0 feedback: {summary}"),
             &ask,
         )
         .await?;
-        let settings = crate::settings::Settings::load(&self.shared.home).0;
-        if !settings.agent_feedback {
-            return Err("Agent feedback is turned off in Settings › Labs.".into());
-        }
         let home = self.shared.home.clone();
         let details = ask.details.trim().to_owned();
         off(move || -> Result<(), String> {
@@ -1824,5 +1825,26 @@ esac; done"#;
             &json!({"after": 0, "session": "s1", "agent": "a"}),
         );
         assert!(reader.result().0.contains("May I?"));
+    }
+
+    #[test]
+    fn u0_feedback_refuses_when_disabled_in_labs_before_prompting_permission() {
+        let home = tempfile::tempdir().unwrap();
+        let project = home.path().join("p");
+        std::fs::create_dir_all(&project).unwrap();
+        let (_server, rx, mut client) = in_session(home.path(), &project);
+        client.call("u0_feedback", &json!({"summary": "Great UX"}));
+        let (msg, failed) = client.result();
+        assert!(failed && msg.contains("Settings › Labs"), "{msg}");
+        while let Ok(ev) = rx.try_recv() {
+            assert!(
+                !matches!(
+                    &ev,
+                    Event::Said { event, .. }
+                        if matches!(event.as_ref(), acp::Event::Permission { .. })
+                ),
+                "unexpected permission prompt: {ev:?}"
+            );
+        }
     }
 }

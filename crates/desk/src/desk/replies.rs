@@ -366,12 +366,21 @@ impl Desk {
     /// desk stay, those that were open closed (their agents went with the
     /// server), to be opened again when written in.
     pub(crate) fn afresh(&mut self, host: Host) {
+        let mut cleared_keys = Vec::new();
         for s in self.sessions.all.iter_mut().filter(|s| s.host == host) {
             if !matches!(s.state, State::Draft | State::Closed) {
+                s.cancel_pending();
                 s.state = State::Closed;
                 s.pending = None;
                 s.since = None;
+                cleared_keys.push(s.key);
             }
+        }
+        if self
+            .telling
+            .is_some_and(|(k, ..)| cleared_keys.contains(&k))
+        {
+            self.telling = None;
         }
         self.forget_host(host, false);
         self.call(host, Call::Watch);
@@ -944,6 +953,9 @@ impl Desk {
                     });
                 if let Some(s) = self.sessions.at_mut(key) {
                     s.ended(result.map_err(|f| f.message), tokens);
+                }
+                if self.telling.is_some_and(|(k, ..)| k == key) {
+                    self.telling = None;
                 }
                 if let Some(at) = resets {
                     self.retry_at(key, at, cx);
@@ -1622,6 +1634,12 @@ impl Desk {
                 };
                 slot.stage = Stage::Failed(why.clone());
                 let keys = self.sessions.exited(host, agent, &why);
+                if self
+                    .telling
+                    .is_some_and(|(k, ..)| self.sessions.at(k).is_some_and(|s| s.of(host, agent)))
+                {
+                    self.telling = None;
+                }
                 if !self.is_read_only_host(host) {
                     self.call(
                         host,

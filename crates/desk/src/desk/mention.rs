@@ -104,6 +104,7 @@ pub struct Composer {
     pub suggested: Option<(u64, String)>,
     pub noting: Option<usize>,
     pub note: Entity<InputState>,
+    pub later_when: Entity<InputState>,
     pub drafts: HashMap<u64, Draft>,
     pub pending_line: Option<String>,
     pub pending_dictated: Option<(Option<u64>, String)>,
@@ -256,6 +257,17 @@ impl Composer {
             }
         })
         .detach();
+        let later_when = cx.new(|cx| InputState::new(window, cx));
+        cx.subscribe_in(
+            &later_when,
+            window,
+            |this, _, e: &InputEvent, window, cx| {
+                if matches!(e, InputEvent::PressEnter { .. }) {
+                    this.submit_custom_later(window, cx);
+                }
+            },
+        )
+        .detach();
         Self {
             input,
             offer: 0,
@@ -271,6 +283,7 @@ impl Composer {
             suggested: None,
             noting: None,
             note,
+            later_when,
             drafts: HashMap::new(),
             pending_line: None,
             pending_dictated: None,

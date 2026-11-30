@@ -183,10 +183,6 @@ impl Desk {
 
     #[allow(
         clippy::too_many_arguments,
-        reason = "a text setting row binds its key, copy, field and the setting it writes"
-    )]
-    #[allow(
-        clippy::too_many_arguments,
         reason = "srow key, copy, placeholder, state accessor, settings accessor, and fonts"
     )]
     fn text_srow(

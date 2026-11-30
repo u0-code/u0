@@ -972,7 +972,7 @@ impl Server {
                 left_out,
                 key,
             } => {
-                if let crate::repo::GitAction::RemoveWorktree(wt) = &action {
+                if let crate::repo::GitAction::RemoveWorktree { worktree: wt, .. } = &action {
                     let run_uses =
                         (self.shared.runs.lock().expect("runs").as_ref()).is_ok_and(|runs| {
                             runs.runs.iter().any(|r| {

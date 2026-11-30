@@ -228,6 +228,9 @@ impl Sessions {
         let mut closed = Vec::new();
         for s in self.of(host, agent) {
             let open = !matches!(s.state, State::Draft | State::Closed);
+            if open {
+                s.cancel_pending();
+            }
             if s.meta.id.is_some() && open {
                 // The agent keeps it: opened again, it is loaded.
                 s.note(&crate::tr_with(

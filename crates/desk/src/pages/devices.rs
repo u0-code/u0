@@ -998,6 +998,7 @@ impl Desk {
                     .child(
                         div().w(px(260.)).child(
                             CarbonInput::new("devices-pair-link", &self.pages.pair_link)
+                                .placeholder("u0://pair?host=…")
                                 .size(FieldSize::Sm)
                                 .layer(LayerLevel::Two),
                         ),

@@ -1710,7 +1710,10 @@ mod tests {
             },
             Call::Git {
                 dir: dir.clone(),
-                action: GitAction::RemoveWorktree(worktree.clone()),
+                action: GitAction::RemoveWorktree {
+                    worktree: worktree.clone(),
+                    force: false,
+                },
                 prefix: "u0/".into(),
                 left_out: vec!["b.rs".into()],
                 key: 1,

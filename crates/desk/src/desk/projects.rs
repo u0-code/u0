@@ -228,19 +228,20 @@ impl Desk {
         else {
             return;
         };
-        self.remove_checkout_on(host, prefix, wt, key);
+        self.remove_checkout_on(host, prefix, wt, false, key);
     }
 
     pub(crate) fn remove_checkout_on(
         &mut self,
         host: crate::hub::Host,
         prefix: String,
-        wt: crate::git::Worktree,
+        worktree: crate::git::Worktree,
+        force: bool,
         key: u64,
     ) {
         let call = crate::proto::Call::Git {
-            dir: wt.repo.clone(),
-            action: crate::repo::GitAction::RemoveWorktree(wt),
+            dir: worktree.repo.clone(),
+            action: crate::repo::GitAction::RemoveWorktree { worktree, force },
             prefix,
             left_out: Vec::new(),
             key,

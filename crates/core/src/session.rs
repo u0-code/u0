@@ -1516,16 +1516,26 @@ impl Session {
                 });
             }
         }
-        for item in &mut self.items {
-            if let Item::Asked(a) = item
-                && a.chosen.is_none()
-            {
-                a.chosen = Some(("Cancelled".into(), PermissionOptionKind::RejectOnce));
-            }
-        }
+        self.cancel_pending();
         self.state = State::Idle;
         self.since = None;
         self.meta.updated = SystemTime::now();
+    }
+
+    /// Mark any unanswered permission or elicitation request as cancelled so
+    /// an ended turn or stopped agent never leaves a dead card waiting.
+    pub fn cancel_pending(&mut self) {
+        for item in &mut self.items {
+            match item {
+                Item::Asked(a) if a.chosen.is_none() => {
+                    a.chosen = Some(("Cancelled".into(), PermissionOptionKind::RejectOnce));
+                }
+                Item::Elicited(e) if e.answered.is_none() => {
+                    e.answered = Some("Cancelled".into());
+                }
+                _ => {}
+            }
+        }
     }
 
     /// A thought being streamed is over: it is timed.
@@ -3108,5 +3118,20 @@ mod tests {
         assert_eq!(turn1_files.len(), 1);
         assert_eq!(turn1_files[0].path, "src/parser.rs");
         assert_eq!((turn1_files[0].added, turn1_files[0].gone), (1, 1));
+    }
+
+    #[test]
+    fn ending_a_turn_cancels_unanswered_elicitations_and_permissions() {
+        let mut s = Session::new(1, "claude", PathBuf::from("/tmp/p"));
+        s.items.push(Item::Elicited(Elicit {
+            id: 42,
+            message: "Enter token".into(),
+            form: None,
+            url: None,
+            answered: None,
+        }));
+        assert!(s.asks());
+        s.ended(Ok(StopReason::EndTurn), Vec::new());
+        assert!(!s.asks());
     }
 }

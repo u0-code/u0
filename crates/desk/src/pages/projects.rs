@@ -358,6 +358,7 @@ impl Desk {
                 .w(px(220.))
                 .child(
                     CarbonInput::new("proj-rename-input", &self.rename)
+                        .placeholder(crate::tr("Name"))
                         .layer(LayerLevel::Two)
                         .size(FieldSize::Sm),
                 )
@@ -405,6 +406,7 @@ impl Desk {
                 d.child(
                     div().w(px(80.)).child(
                         CarbonInput::new("proj-mark-input", &self.rename)
+                            .placeholder(crate::tr("Name"))
                             .layer(LayerLevel::Two)
                             .size(FieldSize::Sm),
                     ),

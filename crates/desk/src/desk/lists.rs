@@ -478,6 +478,50 @@ impl Desk {
         }
     }
 
+    /// Whether `wt_path` on `host` has no other non-deleting session or active
+    /// workflow run working inside it once `deleting` are removed.
+    pub(crate) fn worktree_removable_on_delete(
+        &self,
+        host: hub::Host,
+        wt_path: &std::path::Path,
+        deleting: &[u64],
+    ) -> bool {
+        let used_by_session = self.sessions.all.iter().any(|o| {
+            o.host == host
+                && !deleting.contains(&o.key)
+                && !self.deleting(o.key)
+                && (o.meta.folder.starts_with(wt_path)
+                    || o.meta.worktree.as_ref().is_some_and(|w| w.path == wt_path))
+        });
+        let used_by_flow = host == self.flows_host()
+            && self
+                .flows
+                .runs
+                .iter()
+                .flatten()
+                .any(|r| !r.over() && r.worktree.as_ref().is_some_and(|w| w.path == wt_path));
+        !(used_by_session || used_by_flow)
+    }
+
+    /// Worktrees owned solely by `keys` (deduplicated by `(host, path)`).
+    pub(crate) fn sole_worktrees_on_delete(
+        &self,
+        keys: &[u64],
+    ) -> Vec<(u64, crate::git::Worktree)> {
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for &key in keys {
+            if let Some(s) = self.sessions.at(key).filter(|s| !self.worktree_removed(s))
+                && let Some(wt) = &s.meta.worktree
+                && self.worktree_removable_on_delete(s.host, &wt.path, keys)
+                && seen.insert((s.host, wt.path.clone()))
+            {
+                out.push((key, wt.clone()));
+            }
+        }
+        out
+    }
+
     /// Ask before deleting the sessions `keys`, in t3code's words, if you
     /// said to; and for one that alone works in its worktree, whether that
     /// goes too. Each is deleted after a moment in which it can be taken
@@ -491,23 +535,8 @@ impl Desk {
         if keys.is_empty() {
             return;
         }
-        let alone = match keys.as_slice() {
-            [key] => self
-                .sessions
-                .at(*key)
-                .filter(|s| !self.worktree_removed(s))
-                .and_then(|s| s.meta.worktree.as_ref())
-                .is_some_and(|wt| {
-                    self.sessions
-                        .all
-                        .iter()
-                        .filter(|o| o.meta.worktree.as_ref().is_some_and(|w| w.path == wt.path))
-                        .count()
-                        == 1
-                }),
-            _ => false,
-        };
-        if alone || self.settings.confirm.delete {
+        let has_sole_wt = !self.sole_worktrees_on_delete(&keys).is_empty();
+        if has_sole_wt || self.settings.confirm.delete {
             self.open_delete_dialog(keys, window, cx);
         } else {
             self.undoable(Undone::Delete, &keys, cx);
@@ -537,6 +566,7 @@ impl Desk {
     pub fn take_back(&mut self, cx: &mut Context<Self>) {
         let Some(u) = self.undo.take() else { return };
         for (key, flags) in u.before {
+            self.keep_worktree.remove(&key);
             if let Some(f) = self.flags_mut(key) {
                 *f = flags;
             }

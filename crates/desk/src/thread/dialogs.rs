@@ -707,31 +707,27 @@ impl Desk {
         if keys.is_empty() {
             return None;
         }
-        let sole_wt = match keys.as_slice() {
-            [only] => self
-                .sessions
-                .at(*only)
-                .filter(|s| !self.worktree_removed(s))
-                .and_then(|s| s.meta.worktree.clone())
-                .filter(|wt| {
-                    self.sessions
-                        .all
-                        .iter()
-                        .filter(|o| o.meta.worktree.as_ref().is_some_and(|w| w.path == wt.path))
-                        .count()
-                        == 1
-                }),
-            _ => None,
-        };
-        let dirty: Vec<String> = match keys.as_slice() {
-            [only] if sole_wt.is_some() => self
-                .sessions
-                .at(*only)
-                .and_then(|s| s.total())
-                .map(|files| files.iter().map(|f| f.path.clone()).collect())
-                .unwrap_or_default(),
-            _ => Vec::new(),
-        };
+        let sole_wts = self.sole_worktrees_on_delete(&keys);
+        let sole_wt = sole_wts.first().map(|(_, wt)| wt.clone());
+        let mut dirty: Vec<String> = Vec::new();
+        for &k in &keys {
+            if let Some(s) = self.sessions.at(k)
+                && s.meta.worktree.as_ref().is_some_and(|w| {
+                    sole_wts.iter().any(|(sk, sw)| {
+                        self.sessions
+                            .at(*sk)
+                            .is_some_and(|os| os.host == s.host && sw.path == w.path)
+                    })
+                })
+                && let Some(files) = s.total()
+            {
+                for f in files {
+                    if !dirty.contains(&f.path) {
+                        dirty.push(f.path.clone());
+                    }
+                }
+            }
+        }
         let heading = match keys.as_slice() {
             [only] => crate::tr_with(
                 "Delete “%{title}”?",
@@ -811,10 +807,8 @@ impl Desk {
                 desk_ok.update(cx, |d, cx| {
                     d.dialogs.active = None;
                     let keys = std::mem::take(&mut d.dialogs.delete_keys);
-                    if d.dialogs.delete_keep_wt
-                        && let [only] = keys.as_slice()
-                    {
-                        d.keep_worktree.insert(*only);
+                    if d.dialogs.delete_keep_wt {
+                        d.keep_worktree.extend(keys.iter().copied());
                     }
                     d.undoable(lists::Undone::Delete, &keys, cx);
                 });

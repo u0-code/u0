@@ -247,10 +247,9 @@ pub struct Pages {
 
 impl Pages {
     pub fn new(settings: &Settings, window: &mut Window, cx: &mut Context<Desk>) -> Self {
-        let field = |_: &'static str, window: &mut Window, cx: &mut Context<Desk>| {
-            cx.new(|cx| InputState::new(window, cx))
-        };
-        let settings_search = field("Search settings", window, cx);
+        let field =
+            |window: &mut Window, cx: &mut Context<Desk>| cx.new(|cx| InputState::new(window, cx));
+        let settings_search = field(window, cx);
         // Filter the open page first (including an open Agent subpage);
         // if the active page has no hits, advance to the first matching tab.
         cx.subscribe_in(
@@ -286,10 +285,10 @@ impl Pages {
             },
         )
         .detach();
-        let agent_search = field("Search the ACP registry", window, cx);
+        let agent_search = field(window, cx);
         cx.subscribe(&agent_search, |_, _, _: &InputEvent, cx| cx.notify())
             .detach();
-        let theme_search = field("Search themes and Open VSX", window, cx);
+        let theme_search = field(window, cx);
         cx.subscribe(&theme_search, |this, _, _: &InputEvent, cx| {
             this.search_vsx(cx);
             cx.notify();
@@ -346,7 +345,7 @@ impl Pages {
             }
         })
         .detach();
-        let keys_search = field("Search commands, or type keys like ⌘J", window, cx);
+        let keys_search = field(window, cx);
         cx.subscribe(&keys_search, |_, _, _: &InputEvent, cx| cx.notify())
             .detach();
         let snap_never_input = cx.new(|cx| {
@@ -467,10 +466,10 @@ impl Pages {
             sizes: crate::tidy::StorageReport::default(),
             tidied: None,
             agent: None,
-            command: field("/path/to/agent --acp", window, cx),
-            model: field("a model id", window, cx),
-            var_name: field("NAME", window, cx),
-            account: field("Work", window, cx),
+            command: field(window, cx),
+            model: field(window, cx),
+            var_name: field(window, cx),
+            account: field(window, cx),
             var_value: cx.new(|cx| InputState::new(window, cx).masked(true)),
             var_secret: true,
             project: None,
@@ -498,7 +497,7 @@ impl Pages {
                 .map(|_| cx.new(|cx| InputState::new(window, cx).masked(true))),
             on: crate::hub::Host::HERE,
             shared: None,
-            named_host: field("u0.example.com", window, cx),
+            named_host: field(window, cx),
             named_token: cx.new(|cx| InputState::new(window, cx).masked(true)),
             servers: crate::servers::Servers::default(),
             servers_refused: None,
@@ -517,8 +516,8 @@ impl Pages {
             confirmations_focus: cx.focus_handle(),
             show_all_agents: false,
             show_add_custom_agent: false,
-            custom_agent_name: field("My agent", window, cx),
-            custom_agent_cmd: field("/usr/local/bin/my-agent --acp", window, cx),
+            custom_agent_name: field(window, cx),
+            custom_agent_cmd: field(window, cx),
             show_add_instance: false,
             agent_show_add_account: false,
             agent_signing_in: None,
@@ -536,19 +535,19 @@ impl Pages {
             otlp_input,
             devices_subtab: 0,
             secrets_adding: false,
-            secret_new_name: field("API_KEY", window, cx),
+            secret_new_name: field(window, cx),
             secret_new_val,
             secret_new_op: false,
             threads_snooze_open: false,
             hosts_editing: None,
             proj_adding_action: false,
-            proj_action_name: field("test", window, cx),
-            proj_action_cmd: field("npm test", window, cx),
+            proj_action_name: field(window, cx),
+            proj_action_cmd: field(window, cx),
             confirm_remove_project: None,
             confirm_reset_keys: false,
             confirm_clear_website_data: false,
             confirm_delete_task: false,
-            pair_link: field("u0://pair?host=…", window, cx),
+            pair_link: field(window, cx),
             pairing: false,
             grant: crate::access::Grant::default(),
             offered: None,
@@ -557,7 +556,6 @@ impl Pages {
             recently_approved: None,
             changes: instructions_field(
                 &settings.writer.changes,
-                "As the repository's recent commits do",
                 "writer.changes",
                 |w| &mut w.changes,
                 window,
@@ -565,7 +563,6 @@ impl Pages {
             ),
             titles: instructions_field(
                 &settings.writer.titles,
-                "What it is about, in 3 to 8 words",
                 "writer.titles",
                 |w| &mut w.titles,
                 window,
@@ -573,7 +570,6 @@ impl Pages {
             ),
             branches: instructions_field(
                 &settings.writer.branches,
-                "2 to 6 words, lower case, joined by hyphens",
                 "writer.branches",
                 |w| &mut w.branches,
                 window,
@@ -581,7 +577,6 @@ impl Pages {
             ),
             transcripts: instructions_field(
                 &settings.writer.transcripts,
-                "Correct what was misheard, take out fillers, punctuate",
                 "writer.transcripts",
                 |w| &mut w.transcripts,
                 window,
@@ -589,7 +584,6 @@ impl Pages {
             ),
             guides: instructions_field(
                 &settings.writer.guides,
-                "Group the files by what they do, the riskiest first",
                 "writer.guides",
                 |w| &mut w.guides,
                 window,
@@ -620,7 +614,6 @@ impl Pages {
 /// you type.
 fn instructions_field(
     now: &str,
-    _: &'static str,
     key: &'static str,
     set: fn(&mut crate::settings::Writer) -> &mut String,
     window: &mut Window,

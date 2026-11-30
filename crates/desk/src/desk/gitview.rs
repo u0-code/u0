@@ -398,46 +398,6 @@ impl Desk {
         }
     }
 
-    /// Make the branch `name` where the session works, and check it out.
-    pub fn new_branch(&mut self, name: &str, cx: &mut Context<Self>) {
-        let name = name.trim().replace(' ', "-");
-        if !name.is_empty() {
-            self.branch_action(crate::repo::GitAction::NewBranch(name), cx);
-        }
-    }
-
-    /// Check out, or make, a branch where the session on screen works:
-    /// not while a session is at work in that checkout.
-    fn branch_action(&mut self, action: crate::repo::GitAction, cx: &mut Context<Self>) {
-        self.popup = super::Popup::Closed;
-        let Some(s) = self.session() else { return };
-        let (host, key, prefix) = (s.host, s.key, self.branch_prefix(s));
-        let Some(dir) = s.git_dir() else { return };
-        let busy = self.sessions.all.iter().any(|o| {
-            o.host == host
-                && (o.meta.folder == dir || dir.starts_with(&o.meta.folder))
-                && matches!(o.state, State::Working | State::Opening)
-        });
-        if busy {
-            self.trouble(
-                crate::tr("The branch is not switched"),
-                Some(crate::tr("A thread is at work in this checkout.").into()),
-                None,
-            );
-            cx.notify();
-            return;
-        }
-        let call = Call::Git {
-            dir,
-            action,
-            prefix,
-            left_out: Vec::new(),
-            key,
-        };
-        self.call(host, call);
-        cx.notify();
-    }
-
     /// Begin a session in the worktree the session `key` works in.
     pub fn new_in_worktree(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(fresh) = self

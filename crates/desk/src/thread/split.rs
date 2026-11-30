@@ -66,6 +66,11 @@ impl Desk {
         };
         if cur == key {
             if let Some(other) = self.ordered().into_iter().find(|k| *k != cur) {
+                if self.pages.open {
+                    self.close_settings(window, cx);
+                }
+                self.page = crate::desk::Page::Thread;
+                self.popup = crate::desk::Popup::Closed;
                 self.panes.whole = false;
                 self.split = Some(Split {
                     other,

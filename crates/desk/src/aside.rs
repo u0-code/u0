@@ -1397,7 +1397,10 @@ impl Desk {
                                     let wt = wt_for_click.clone();
                                     desk.update(cx, |this, cx| {
                                         this.git_action(
-                                            crate::repo::GitAction::RemoveWorktree(wt),
+                                            crate::repo::GitAction::RemoveWorktree {
+                                                worktree: wt,
+                                                force: false,
+                                            },
                                             cx,
                                         );
                                     });

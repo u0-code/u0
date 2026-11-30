@@ -43,7 +43,10 @@ pub enum GitAction {
         title: String,
         body: String,
     },
-    RemoveWorktree(git::Worktree),
+    RemoveWorktree {
+        worktree: git::Worktree,
+        force: bool,
+    },
     /// Check out this branch.
     Switch(String),
     /// Rename the worktree's branch, unless it is pushed.
@@ -81,7 +84,7 @@ impl GitAction {
             Self::Commit(_) => "commit",
             Self::CommitPush(_) => "commit and push",
             Self::PullRequest { .. } => "open the pull request",
-            Self::RemoveWorktree(_) => "remove the worktree",
+            Self::RemoveWorktree { .. } => "remove the worktree",
             Self::Switch(_) => "switch the branch",
             Self::RenameBranch(_) => "rename the branch",
             Self::Merge(..) => "merge the pull request",
@@ -453,8 +456,10 @@ pub fn git_action_with(
             )
         }),
         GitAction::RenameBranch(b) => git::rename_branch(dir, b).map(|()| b.clone()),
-        GitAction::RemoveWorktree(wt) => git::remove_worktree(wt)
-            .map(|()| format!("Worktree removed; the branch {} is kept", wt.branch)),
+        GitAction::RemoveWorktree { worktree, force } => {
+            git::remove_worktree_with(worktree, !force)
+                .map(|()| format!("Worktree removed; the branch {} is kept", worktree.branch))
+        }
         GitAction::StashPush(m) => {
             git::stash_push(dir, m.as_deref()).map(|_| "Changes stashed".into())
         }
