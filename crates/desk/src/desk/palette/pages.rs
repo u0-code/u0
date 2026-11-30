@@ -110,7 +110,10 @@ impl Desk {
     pub(super) fn palette_page(&mut self, sub: Sub, window: &mut Window, cx: &mut Context<Self>) {
         let typed = self.palette.input.read(cx).value().to_string();
         self.palette.pages.push((sub, typed));
-        if matches!(sub, Sub::Add | Sub::Clone | Sub::Make) && self.palette.pages.len() == 1 {
+        if matches!(sub, Sub::Add | Sub::Clone | Sub::Make)
+            && (self.palette.pages.len() == 1
+                || self.setting_locked_on(self.palette.on, &["folders"]))
+        {
             self.palette.on = self
                 .session()
                 .map(|s| s.host)
@@ -725,9 +728,9 @@ impl Desk {
             .filter(|m| m.up == crate::hub::Up::On && !self.setting_locked_on(m.host, &["folders"]))
             .collect();
         if writable.len() < 2
-            && writable
-                .first()
-                .is_none_or(|m| m.host == crate::hub::Host::HERE)
+            && writable.first().is_none_or(|m| {
+                m.host == crate::hub::Host::HERE && self.palette.on == crate::hub::Host::HERE
+            })
         {
             return Vec::new();
         }

@@ -709,7 +709,12 @@ impl Desk {
     /// Open the find bar over the thread, or close it (⌘F).
     pub fn toggle_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.find.open = !self.find.open;
-        if !self.find.open && self.has_writable_composer() {
+        if self.find.open {
+            window.focus(
+                &gpui::Focusable::focus_handle(self.find.input.read(cx), cx),
+                cx,
+            );
+        } else if self.has_writable_composer() {
             window.focus(
                 &gpui::Focusable::focus_handle(self.composer.input.read(cx), cx),
                 cx,
@@ -725,8 +730,13 @@ impl Desk {
             self.find
                 .input
                 .update(cx, |i, cx| i.set_value(&chosen, window, cx));
+            self.find.at = usize::MAX;
         }
         self.find.open = true;
+        window.focus(
+            &gpui::Focusable::focus_handle(self.find.input.read(cx), cx),
+            cx,
+        );
         cx.notify();
     }
 
@@ -760,9 +770,9 @@ impl Desk {
                 desk_view.update(cx, |this, cx| this.set_view(next, cx));
             });
 
-        let (desk_q, desk_prev, desk_next, desk_close) =
-            (cx.entity(), cx.entity(), cx.entity(), cx.entity());
+        let (desk_prev, desk_next, desk_close) = (cx.entity(), cx.entity(), cx.entity());
         let bar = ThreadFindBar::new("thread-find", query)
+            .input(&self.find.input)
             .matches(current, hits.len())
             .texts(FindTexts {
                 placeholder: crate::tr("Find in thread"),
@@ -773,15 +783,6 @@ impl Desk {
                 previous: crate::tr("Previous match (⇧↵)"),
                 next: crate::tr("Next match (↵)"),
                 close: crate::tr("Close (Esc)"),
-            })
-            .on_query(move |q, window, cx| {
-                desk_q.update(cx, |this, cx| {
-                    this.find
-                        .input
-                        .update(cx, |i, cx| i.set_value(q.as_ref(), window, cx));
-                    this.find.at = usize::MAX;
-                    cx.notify();
-                });
             })
             .on_previous(move |_, cx| {
                 desk_prev.update(cx, |this, cx| this.find_next(true, cx));

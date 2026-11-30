@@ -251,8 +251,12 @@ impl Desk {
             }
         }
         crate::hub::knock(key, address, self.tx.clone());
+        let was_preview = self.current == Some(key) && self.surface() == Some(Surface::Preview);
         self.columns.entry(key).or_default().open(Surface::Preview);
         if self.current == Some(key) {
+            if !was_preview {
+                self.panes.whole = false;
+            }
             self.panes.right = true;
         }
         cx.notify();

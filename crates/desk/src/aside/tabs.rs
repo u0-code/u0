@@ -197,6 +197,7 @@ impl Desk {
 
     /// Show `surface` in the column, opening it if it is not open.
     pub fn open_surface(&mut self, surface: Surface, cx: &mut Context<Self>) {
+        let was_diff = self.surface() == Some(Surface::Diff);
         let surface = if self.surface_visible(self.session(), &surface) {
             surface
         } else {
@@ -221,7 +222,7 @@ impl Desk {
         if let Some(c) = self.column_mut() {
             c.open(surface);
         }
-        if self.surface() != Some(Surface::Diff) {
+        if !was_diff || self.surface() != Some(Surface::Diff) {
             self.panes.whole = false;
         }
         self.panes.right = true;

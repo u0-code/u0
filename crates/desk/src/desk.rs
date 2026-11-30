@@ -1265,6 +1265,7 @@ impl Desk {
             self.drop_queue_edit(cx);
             self.swap_drafts(self.current, key);
             self.reset_review_draft();
+            self.panes.whole = false;
             self.drawer.writing = None;
             self.review.pending_clear_message = false;
             self.review
@@ -2088,6 +2089,8 @@ impl Desk {
             cx.notify();
         } else if self.pages.open {
             self.close_settings(window, cx);
+        } else if self.find.open && self.page == Page::Thread {
+            self.toggle_find(window, cx);
         } else if self.panes.whole && self.page == Page::Thread {
             self.panes.whole = false;
             cx.notify();

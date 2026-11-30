@@ -118,11 +118,15 @@ impl Desk {
 
     /// What runs of the agent `id` on `host` is let go, and it starts
     /// again as the settings there, saved now, say.
-    fn start_again(&mut self, host: Host, id: &str, cx: &mut Context<Self>) {
+    pub(crate) fn start_again(&mut self, host: Host, id: &str, cx: &mut Context<Self>) {
         self.save_settings_on(host);
         // What runs is let go; it starts again the new way, once the
         // server says it can.
         self.let_go(host, id);
+        if let Some(slot) = self.slot_mut(host, id) {
+            slot.reset();
+            slot.stage = Stage::Ready;
+        }
         self.look_here(host);
         cx.notify();
     }
@@ -656,6 +660,7 @@ impl Desk {
             self.let_go(host, id);
         }
         if let Some(slot) = self.slot_mut(host, id) {
+            slot.reset();
             slot.stage = Stage::Installing(hub::Install {
                 what: crate::tr("Starting").into(),
                 share: None,
@@ -712,6 +717,7 @@ impl Desk {
                     // One running stops first.
                     this.call(host, Call::Stop { agent: id.clone() });
                     if let Some(slot) = this.slot_mut(host, &id) {
+                        slot.reset();
                         slot.stage = Stage::Ready;
                     }
                     this.call(host, Call::Uninstall { entry });
@@ -732,6 +738,7 @@ impl Desk {
             },
         );
         if let Some(slot) = self.slot_mut(host, id) {
+            slot.reset();
             slot.stage = Stage::Ready;
         }
         self.look_here(host);

@@ -121,14 +121,27 @@ impl Slot {
         registry::launch_with(&self.entry, home, self.command.as_deref())
     }
 
+    /// Clear what was learned from a previous run of this agent so the next
+    /// start asks it afresh.
+    pub fn reset(&mut self) {
+        self.known = None;
+        self.probe = None;
+        self.auth = Auth::Unknown;
+        self.commands.clear();
+    }
+
     /// Where it stands now that the server says it can (or cannot) be
-    /// started; one running or on its way is left as it is.
+    /// started; one running or on its way is left as it is, and one that
+    /// failed stays failed unless its binary or runner is now missing.
     pub fn restage(&mut self, here: Option<&Here>) {
-        if matches!(
-            self.stage,
-            Stage::Missing(_) | Stage::Ready | Stage::Failed(_)
-        ) {
-            self.stage = stage(here);
+        match self.stage {
+            Stage::Missing(_) | Stage::Ready => self.stage = stage(here),
+            Stage::Failed(_) => {
+                if let Some(missing) = here.and_then(|h| h.missing.clone()) {
+                    self.stage = Stage::Missing(missing);
+                }
+            }
+            Stage::Installing(_) | Stage::Starting | Stage::Running { .. } => {}
         }
     }
 
@@ -166,5 +179,51 @@ impl Slot {
     /// or started before it.
     pub fn runs(&self, pid: Option<u32>) -> bool {
         matches!(self.stage, Stage::Running { pid: p } if p == pid)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restage_keeps_failed_until_missing_and_reset_clears_cached_metadata() {
+        let mut slot = Slot::new(
+            crate::hub::Host::HERE,
+            registry::custom_entry(
+                "my-agent",
+                &crate::settings::CustomAgent {
+                    name: "My Agent".into(),
+                    command: "/bin/echo".into(),
+                },
+            ),
+            Some(&Here {
+                missing: None,
+                installed: None,
+                cli: None,
+            }),
+            Some("/bin/echo".into()),
+        );
+        slot.stage = Stage::Failed("boom".into());
+        slot.auth = Auth::Ready;
+        slot.restage(Some(&Here {
+            missing: None,
+            installed: None,
+            cli: None,
+        }));
+        assert!(matches!(slot.stage, Stage::Failed(ref w) if w == "boom"));
+
+        slot.restage(Some(&Here {
+            missing: Some(Missing::Command("bad".into())),
+            installed: None,
+            cli: None,
+        }));
+        assert!(matches!(slot.stage, Stage::Missing(Missing::Command(_))));
+
+        slot.reset();
+        assert!(slot.known.is_none());
+        assert!(slot.probe.is_none());
+        assert!(matches!(slot.auth, Auth::Unknown));
+        assert!(slot.commands.is_empty());
     }
 }

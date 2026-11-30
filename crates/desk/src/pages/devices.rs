@@ -1041,6 +1041,7 @@ impl Desk {
                 reset_host = true;
             }
         }
+        self.reset_stale_host_targets();
         for s in wanted {
             if !(self.machines.iter()).any(|m| m.paired.as_ref() == Some(&s)) {
                 self.last_host += 1;

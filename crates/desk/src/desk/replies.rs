@@ -295,16 +295,14 @@ impl Desk {
                         Err(why) => (crate::settings::Settings::default(), Some(why)),
                     };
                 }
-                if host != Host::HERE && scope == crate::access::Scope::Read {
-                    if self.adding.on == host {
-                        self.adding.cloning = None;
-                        self.adding.url = None;
-                    }
-                    if self.pages.on == host {
-                        self.set_settings_host(Host::HERE);
-                        self.reload_after_host_reset(window, cx);
-                    }
+                if host != Host::HERE
+                    && scope == crate::access::Scope::Read
+                    && self.pages.on == host
+                {
+                    self.set_settings_host(Host::HERE);
+                    self.reload_after_host_reset(window, cx);
                 }
+                self.reset_stale_host_targets();
                 if resumed {
                     if matches!(was, hub::Up::Lost(_)) {
                         self.done(crate::tr_with("%{name} is back", &[("name", &name)]), None);
@@ -316,10 +314,7 @@ impl Desk {
             State::Lost(why) => {
                 m.lost_since.get_or_insert_with(std::time::SystemTime::now);
                 let was = std::mem::replace(&mut m.up, hub::Up::Lost(why.clone()));
-                if self.adding.on == host {
-                    self.adding.cloning = None;
-                    self.adding.url = None;
-                }
+                self.reset_stale_host_targets();
                 if was == hub::Up::On {
                     self.trouble(
                         crate::tr_with("Lost %{name}; reaching it again", &[("name", &name)]),
@@ -331,12 +326,30 @@ impl Desk {
             State::Refused(why) => {
                 m.lost_since = None;
                 m.up = hub::Up::Refused(why.clone());
+                self.reset_stale_host_targets();
                 self.trouble(
                     crate::tr_with("%{name} turned this Mac away", &[("name", &name)]),
                     Some(why),
                     None,
                 );
             }
+        }
+    }
+
+    /// Re-home `adding` and `palette.on` when the server they point at goes
+    /// offline, becomes read-only, or is removed.
+    pub(crate) fn reset_stale_host_targets(&mut self) {
+        if self.adding.cloning.is_some() && self.setting_locked_on(self.adding.on, &["folders"]) {
+            self.adding.cloning = None;
+            self.adding.url = None;
+        }
+        if self.setting_locked_on(self.palette.on, &["folders"]) {
+            self.palette.on = self
+                .machines
+                .iter()
+                .map(|m| m.host)
+                .find(|&h| !self.setting_locked_on(h, &["folders"]))
+                .unwrap_or(Host::HERE);
         }
     }
 
@@ -419,6 +432,7 @@ impl Desk {
         }
         self.slots.retain(|s| s.host != host);
         self.drawer.terminals.retain(|t| t.host != host);
+        self.reset_stale_host_targets();
     }
 
     /// What the server `host` says.
@@ -498,12 +512,17 @@ impl Desk {
                 }
             }
             Event::Cloning { what, share } => {
-                if let Some(c) = &mut self.adding.cloning {
+                if self.adding.on == host
+                    && let Some(c) = &mut self.adding.cloning
+                {
                     c.what = what;
                     c.share = share.or(c.share);
                 }
             }
             Event::Cloned { dir, result } => {
+                if self.adding.on != host || self.adding.cloning.is_none() {
+                    return;
+                }
                 self.adding.cloning = None;
                 let url = self.adding.url.take();
                 match result {
@@ -794,7 +813,11 @@ impl Desk {
                         Err(why) if why != crate::registry::CANCELLED => {
                             slot.stage = Stage::Failed(why);
                         }
-                        _ => slot.stage = Stage::Ready,
+                        Ok(()) => {
+                            slot.reset();
+                            slot.stage = Stage::Ready;
+                        }
+                        Err(_) => slot.stage = Stage::Ready,
                     }
                 }
                 self.look_here(host);

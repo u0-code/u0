@@ -218,28 +218,81 @@ fn deleted_file_text(patch: &str) -> String {
     out
 }
 
-/// Whether `full` / `rel_display` was created or modified by an agent tool call
-/// in `s` (`AGENTS.md`: an agent-authored HTML file stays source).
-fn agent_authored_html(s: &Session, full: &Path, rel_display: &str) -> bool {
-    let matches_path =
-        |p: &Path| p == full || p == Path::new(rel_display) || p.ends_with(rel_display);
-    s.tools().any(|t| {
-        let diff_hit = t.call.content.iter().any(|c| match c {
-            ToolCallContent::Diff(d) => matches_path(&d.path),
-            _ => false,
-        });
-        if diff_hit {
+/// Whether `full` / `rel_display` was created or modified by an agent in
+/// `sess` (`AGENTS.md`: an agent-authored HTML file stays source).
+fn session_authored_html(sess: &Session, full: &Path, rel_display: &str) -> bool {
+    let matches_path = |p: &Path| {
+        if p == full
+            || p == Path::new(rel_display)
+            || (!rel_display.is_empty() && p.ends_with(rel_display))
+        {
             return true;
         }
-        if matches!(t.call.kind, ToolKind::Edit)
-            && let Some(obj) = t.call.raw_input.as_ref().and_then(|v| v.as_object())
-        {
-            for k in ["file_path", "path", "TargetFile"] {
+        !p.is_absolute() && sess.meta.folder.join(p) == full
+    };
+    if sess
+        .total()
+        .into_iter()
+        .flatten()
+        .any(|fd| matches_path(Path::new(&fd.path)))
+    {
+        return true;
+    }
+    if sess
+        .turns
+        .iter()
+        .filter_map(|t| t.diff.as_ref())
+        .flatten()
+        .any(|fd| matches_path(Path::new(&fd.path)))
+    {
+        return true;
+    }
+    let file_name = full
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    sess.tools().any(|t| {
+        if t.call.content.iter().any(|c| match c {
+            ToolCallContent::Diff(d) => matches_path(&d.path),
+            _ => false,
+        }) {
+            return true;
+        }
+        let non_read = !matches!(
+            t.call.kind,
+            ToolKind::Read | ToolKind::Search | ToolKind::Fetch | ToolKind::Think
+        );
+        if non_read && t.call.locations.iter().any(|l| matches_path(&l.path)) {
+            return true;
+        }
+        if non_read && let Some(obj) = t.call.raw_input.as_ref().and_then(|v| v.as_object()) {
+            for k in [
+                "file_path",
+                "path",
+                "TargetFile",
+                "Path",
+                "destination",
+                "to",
+            ] {
                 if let Some(val) = obj.get(k).and_then(|v| v.as_str())
                     && matches_path(Path::new(val))
                 {
                     return true;
                 }
+            }
+        }
+        if t.call.kind == ToolKind::Execute {
+            let cmd = t.command_line();
+            let names_target = (!rel_display.is_empty() && cmd.contains(rel_display))
+                || (!file_name.is_empty() && cmd.contains(file_name));
+            let writes = cmd.contains('>')
+                || cmd.contains("tee ")
+                || cmd.contains("cp ")
+                || cmd.contains("mv ")
+                || cmd.contains("touch ")
+                || cmd.contains("write");
+            if names_target && writes {
+                return true;
             }
         }
         false
@@ -567,6 +620,18 @@ impl Desk {
         }
     }
 
+    /// Whether `full` was created or modified by an agent in `s` or any sibling
+    /// or subagent session sharing `s`'s workspace on `s.host`.
+    fn is_agent_authored_html(&self, s: &Session, full: &Path, rel_display: &str) -> bool {
+        self.sessions.all.iter().any(|sess| {
+            sess.host == s.host
+                && (sess.meta.folder == s.meta.folder
+                    || full.starts_with(&sess.meta.folder)
+                    || s.meta.folder.starts_with(&sess.meta.folder))
+                && session_authored_html(sess, full, rel_display)
+        })
+    }
+
     /// Keep the open HTML file's `WKWebView` in sync with column visibility and mode.
     #[cfg(target_os = "macos")]
     pub(crate) fn sync_html_view(
@@ -595,7 +660,7 @@ impl Desk {
             let rel_display = full
                 .strip_prefix(&s.meta.folder)
                 .map_or_else(|_| Desk::shown(&full), |rel| rel.display().to_string());
-            (is_html && !agent_authored_html(s, &full, &rel_display)).then_some(full)
+            (is_html && !self.is_agent_authored_html(s, &full, &rel_display)).then_some(full)
         } else {
             None
         };
@@ -1282,7 +1347,7 @@ impl Desk {
             Some(Shown::Text { total_bytes, .. }) if is_html => {
                 let size_str = format_bytes(*total_bytes);
                 let picked = full.clone();
-                let agent_authored = agent_authored_html(s, &full, &rel_display);
+                let agent_authored = self.is_agent_authored_html(s, &full, &rel_display);
                 let can_render = cfg!(target_os = "macos")
                     && !self.preview_policy_disabled()
                     && !agent_authored
@@ -2585,5 +2650,55 @@ mod tests {
         assert!(parse_hex_color("#éa").is_none());
         assert!(parse_hex_color("#f0a").is_some());
         assert!(parse_hex_color("#ff00aa").is_some());
+    }
+
+    #[test]
+    fn session_authored_html_catches_checkpoint_diffs_locations_and_shell_writes() {
+        let root = std::path::PathBuf::from("/tmp/proj");
+        let full = root.join("public/out.html");
+
+        let mut by_turn = Session::new(1, "claude", root.clone());
+        by_turn.turns.push(crate::session::Turn {
+            diff: Some(vec![crate::git::FileDiff {
+                path: "public/out.html".into(),
+                patch: String::new(),
+                added: 3,
+                gone: 0,
+            }]),
+            ..Default::default()
+        });
+        assert!(session_authored_html(&by_turn, &full, "public/out.html"));
+
+        let mut by_shell = Session::new(2, "claude", root.clone());
+        let mut call =
+            agent_client_protocol::v1::schema::ToolCall::new("c1", "`echo hi > public/out.html`")
+                .kind(ToolKind::Execute);
+        call.raw_input =
+            Some(serde_json::json!({ "command": "echo '<h1>hi</h1>' > public/out.html" }));
+        by_shell
+            .items
+            .push(crate::session::Item::Tool(Box::new(crate::session::Tool {
+                call,
+                started: None,
+                took: None,
+                starts: Vec::new(),
+            })));
+        assert!(session_authored_html(&by_shell, &full, "public/out.html"));
+
+        let mut by_read = Session::new(3, "claude", root);
+        let read_call = agent_client_protocol::v1::schema::ToolCall::new("c2", "Read")
+            .kind(ToolKind::Read)
+            .locations(vec![
+                agent_client_protocol::v1::schema::ToolCallLocation::new(full.clone()),
+            ]);
+        by_read
+            .items
+            .push(crate::session::Item::Tool(Box::new(crate::session::Tool {
+                call: read_call,
+                started: None,
+                took: None,
+                starts: Vec::new(),
+            })));
+        assert!(!session_authored_html(&by_read, &full, "public/out.html"));
     }
 }

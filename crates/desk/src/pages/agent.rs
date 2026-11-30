@@ -571,7 +571,8 @@ impl Desk {
         let name = self.name_of(id);
         let named = [("name", &name as &dyn std::fmt::Display)];
         let mut alerts = Vec::new();
-        let has_custom_cmd = self.settings_on(host).commands.contains_key(id);
+        let has_custom_cmd = self.settings_on(host).commands.contains_key(id)
+            || self.settings_on(host).custom_agents.contains_key(id);
         match self.stage_of(host, id) {
             Some(Stage::Failed(why)) if !has_custom_cmd => alerts.push(
                 ui::alert("agent-failed", AlertVariant::Error)
@@ -944,7 +945,7 @@ impl Desk {
                         .on_change(move |text, _, cx| {
                             let (a, v) = (a_c.clone(), v_c.clone());
                             let txt = text.to_string();
-                            desk_c.update(cx, |this, _| match source {
+                            desk_c.update(cx, |this, cx| match source {
                                 SecretSource::OnePassword => {
                                     if !txt.starts_with("op://") {
                                         return;
@@ -959,9 +960,7 @@ impl Desk {
                                         return;
                                     }
                                     vars.insert(v, Some(txt));
-                                    this.save_settings_on(host);
-                                    this.let_go(host, &a);
-                                    this.look_here(host);
+                                    this.start_again(host, &a, cx);
                                 }
                                 SecretSource::Plain | SecretSource::Keychain => {
                                     if txt.starts_with("op://") {
@@ -977,9 +976,7 @@ impl Desk {
                                             .entry(a.clone())
                                             .or_default()
                                             .insert(v, Some(txt));
-                                        this.save_settings_on(host);
-                                        this.let_go(host, &a);
-                                        this.look_here(host);
+                                        this.start_again(host, &a, cx);
                                     } else if !txt.is_empty() && !txt.chars().all(|c| c == '•') {
                                         this.call(
                                             host,
@@ -988,8 +985,7 @@ impl Desk {
                                                 value: Some(txt),
                                             },
                                         );
-                                        this.let_go(host, &a);
-                                        this.look_here(host);
+                                        this.start_again(host, &a, cx);
                                     }
                                 }
                             });
@@ -1017,10 +1013,7 @@ impl Desk {
                                         },
                                     );
                                 }
-                                this.save_settings_on(host);
-                                this.let_go(host, &a);
-                                this.look_here(host);
-                                cx.notify();
+                                this.start_again(host, &a, cx);
                             });
                         });
                 }
@@ -1057,15 +1050,17 @@ impl Desk {
                                     if this.held("env") {
                                         return;
                                     }
-                                    this.settings_on_mut(host)
+                                    let vars = this
+                                        .settings_on_mut(host)
                                         .env
                                         .entry(a.clone())
-                                        .or_default()
-                                        .insert(v, Some(val));
-                                    this.save_settings_on(host);
-                                    this.let_go(host, &a);
-                                    this.look_here(host);
-                                    cx.notify();
+                                        .or_default();
+                                    if vars.get(&v).and_then(Option::as_deref) == Some(val.as_str())
+                                    {
+                                        return;
+                                    }
+                                    vars.insert(v, Some(val));
+                                    this.start_again(host, &a, cx);
                                 });
                             }
                         })
@@ -1136,10 +1131,7 @@ impl Desk {
                                             .or_default()
                                             .insert(v, Some(String::new()));
                                     }
-                                    this.save_settings_on(host);
-                                    this.let_go(host, &a);
-                                    this.look_here(host);
-                                    cx.notify();
+                                    this.start_again(host, &a, cx);
                                 });
                             }),
                     )

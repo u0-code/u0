@@ -66,6 +66,7 @@ impl Desk {
         };
         if cur == key {
             if let Some(other) = self.ordered().into_iter().find(|k| *k != cur) {
+                self.panes.whole = false;
                 self.split = Some(Split {
                     other,
                     other_left: false,
@@ -83,6 +84,7 @@ impl Desk {
             }
             return;
         }
+        self.panes.whole = false;
         self.split = Some(Split {
             other: cur,
             other_left: true,
@@ -166,6 +168,7 @@ impl Desk {
                 .map(|s| s.meta.unsent.clone())
                 .unwrap_or_default();
             self.composer.pending_line = Some(unsent);
+            self.panes.whole = false;
             self.reset_review_draft();
             self.drawer.writing = None;
             self.current = Some(other);
@@ -192,6 +195,7 @@ impl Desk {
             self.composer.previewing_chip = None;
             self.composer.viewing_attached = None;
             self.composer.pending_line = Some(String::new());
+            self.panes.whole = false;
             self.reset_review_draft();
             self.drawer.writing = None;
             self.current = None;
