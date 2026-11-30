@@ -1659,7 +1659,7 @@ impl Desk {
                     div()
                         .w_full()
                         .h(px(24.))
-                        .px(px(16.))
+                        .px(u0ui::tokens::SPACING_04)
                         .flex()
                         .items_center()
                         .type_style(TypeStyle::Label01)
@@ -2000,12 +2000,22 @@ fn carbon_icon(name: &str) -> Option<CarbonIcon> {
 /// thread glyphs, agent brand marks, and project icons.
 fn row_view(faces: &Faces, row: &Row, _selected: bool) -> gpui::Div {
     let lead = match &row.lead {
-        Lead::Icon(icon) => ui::icon(icon, 16.)
-            .text_color(color(ColorRole::IconSecondary))
-            .into_any_element(),
+        Lead::Icon(icon) => carbon_icon(icon).map_or_else(
+            || {
+                ui::icon(icon, 14.)
+                    .text_color(color(ColorRole::IconSecondary))
+                    .into_any_element()
+            },
+            |c| {
+                CarbonUiIcon::carbon(c)
+                    .size_length(gpui::rems(1.))
+                    .color(color(ColorRole::IconSecondary))
+                    .into_any_element()
+            },
+        ),
         Lead::Thread(g, key) => crate::sidebar::list::glyph(*g, *key),
-        Lead::Mark(mark) => ui::mark(faces, mark, 16.),
-        Lead::Project(icon) => super::projects::project_icon(icon.clone(), 16.),
+        Lead::Mark(mark) => ui::mark(faces, mark, 14.),
+        Lead::Project(icon) => super::projects::project_icon(icon.clone(), 14.),
     };
     let title = row.title.clone();
     let title_color = if row.dim {
@@ -2029,22 +2039,27 @@ fn row_view(faces: &Faces, row: &Row, _selected: bool) -> gpui::Div {
         })
         .collect();
     let single_line = row.sub.is_none();
+    let row_h = u0ui::density::current().row();
     div()
         .flex()
         .items_center()
-        .gap(px(12.))
+        .gap(u0ui::tokens::SPACING_03)
         .w_full()
         .min_w(px(0.))
-        .px(px(16.))
-        .when(single_line, |d| d.min_h(px(32.)).py(px(6.)))
-        .when(!single_line, |d| d.py(px(6.)))
+        .px(u0ui::tokens::SPACING_04)
+        .when(single_line, |d| d.h(row_h))
+        .when(!single_line, |d| {
+            d.min_h(row_h).py(u0ui::tokens::SPACING_02)
+        })
         .font_family(faces.ui.clone())
         .child(
             div()
                 .flex()
                 .flex_none()
                 .items_center()
-                .h(px(20.))
+                .justify_center()
+                .w(gpui::rems(1.))
+                .h(gpui::rems(1.))
                 .child(lead),
         )
         .child(
@@ -2075,7 +2090,6 @@ fn row_view(faces: &Faces, row: &Row, _selected: bool) -> gpui::Div {
         .children(row.end.clone().map(|(end, c)| {
             div()
                 .flex_none()
-                .h(px(20.))
                 .flex()
                 .items_center()
                 .justify_end()
@@ -2092,12 +2106,10 @@ fn row_view(faces: &Faces, row: &Row, _selected: bool) -> gpui::Div {
         })
         .when(matches!(row.act, Act::Sub(_)) || row.active, |d| {
             d.child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .h(px(20.))
-                    .items_center()
-                    .child(ui::icon("chevron-right", 16.)),
+                CarbonUiIcon::carbon(CarbonIcon::ChevronRight)
+                    .size_length(gpui::rems(1.))
+                    .color(color(ColorRole::IconSecondary))
+                    .flex_none(),
             )
         })
 }
