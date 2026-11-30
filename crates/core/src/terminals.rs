@@ -63,7 +63,7 @@ impl Terminals {
         // Opening starts a process, and reading waits: a thread of its own.
         std::thread::spawn(move || {
             let settings = crate::settings::Settings::load(&home).0;
-            let extra_env = crate::secrets::project_env(&home, &settings, Some(&dir));
+            let extra_env = crate::secrets::project_env(&settings, Some(&dir));
             let (pty, title, mut from) =
                 match Pty::open(&dir, shell.as_deref(), first.as_deref(), size, &extra_env) {
                     Ok(opened) => opened,

@@ -115,11 +115,8 @@ ureq = { version = "3.5", default-features = false, features = ["rustls-no-provi
 semver = "1.0"
 # The commit a build is made from, stamped in by git's command line.
 vergen-gitcl = "10.1"
-# The macOS Keychain, where secrets are kept: the crate rustls already
-# brings into the tree.
-security-framework = "3.7"
 # An organisation's policy on a Mac: the managed preferences a configuration
-# profile sets, read with CFPreferences (the crates security-framework brings).
+# profile sets, read with CFPreferences.
 core-foundation = "0.10"
 core-foundation-sys = "0.8"
 # u0 reached from another machine: a WebSocket, through a tunnel that

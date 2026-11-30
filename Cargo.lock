@@ -9788,7 +9788,6 @@ dependencies = [
  "rmcp",
  "rustls",
  "schemars 1.2.3",
- "security-framework",
  "semver",
  "serde",
  "serde_json",

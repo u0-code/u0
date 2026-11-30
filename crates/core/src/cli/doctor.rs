@@ -92,7 +92,7 @@ pub fn doctor(home: &Path) -> (String, bool) {
         for s in &paired.servers {
             check(
                 &format!("key for {}", s.name),
-                s.reach().map(|_| "in the Keychain".into()),
+                s.reach().map(|_| "saved locally".into()),
             );
         }
     }

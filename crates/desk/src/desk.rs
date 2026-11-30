@@ -2456,24 +2456,7 @@ impl Desk {
                 self.call(on, Call::Devices);
             }
             crate::pages::Tab::Projects => {
-                self.pages.secret_providers.clear();
-                self.pages.secret_refs.clear();
-                self.pages.secrets_error = None;
                 self.pages.proj_sent_secrets.clear();
-                self.call(on, Call::Secrets);
-            }
-            crate::pages::Tab::Secrets => {
-                self.pages.secret_providers.clear();
-                self.pages.secret_refs.clear();
-                self.pages.secrets_error = None;
-                self.pages.secrets_adding = false;
-                self.pages.secret_new_op = false;
-                (self.pages.secret_new_name).update(cx, |i, cx| i.set_value("", window, cx));
-                (self.pages.secret_new_val).update(cx, |i, cx| {
-                    i.set_value("", window, cx);
-                    i.set_masked(true, window, cx);
-                });
-                self.call(on, Call::Secrets);
             }
             crate::pages::Tab::Usage => {
                 self.read_used();
@@ -2550,10 +2533,6 @@ impl Desk {
         self.pages.recently_approved = None;
         self.pages.forges.clear();
         self.pages.hosts_editing = None;
-        self.pages.secret_providers.clear();
-        self.pages.secret_refs.clear();
-        self.pages.secrets_error = None;
-        self.pages.secrets_adding = false;
         self.pages.proj_sent_secrets.clear();
         self.pages.sizes = crate::tidy::StorageReport::default();
         self.pages.tidied = None;

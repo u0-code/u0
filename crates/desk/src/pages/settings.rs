@@ -108,12 +108,11 @@ pub enum Tab {
     Threads,
     Diffs,
     Simulators,
-    Secrets,
 }
 
 impl Tab {
     /// Each tab, in canonical index order.
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 25] = [
         Self::General,
         Self::Devices,
         Self::Appearance,
@@ -127,7 +126,6 @@ impl Tab {
         Self::SourceControl,
         Self::Worktrees,
         Self::Simulators,
-        Self::Secrets,
         Self::Agents,
         Self::NewThreads,
         Self::Writing,
@@ -143,7 +141,7 @@ impl Tab {
     ];
 
     /// Every tab in sidebar display order (for cross-page search auto-advance).
-    pub(crate) const NAV_ORDER: [Self; 26] = [
+    pub(crate) const NAV_ORDER: [Self; 25] = [
         Self::General,
         Self::Appearance,
         Self::Chat,
@@ -165,7 +163,6 @@ impl Tab {
         Self::Worktrees,
         Self::Simulators,
         Self::Devices,
-        Self::Secrets,
         Self::Diagnostics,
         Self::Telemetry,
         Self::Labs,
@@ -206,7 +203,7 @@ impl Tab {
                 Self::Simulators,
             ],
         ),
-        ("Access", &[Self::Devices, Self::Secrets]),
+        ("Access", &[Self::Devices]),
         ("Upkeep", &[Self::Diagnostics]),
     ];
 
@@ -240,7 +237,6 @@ impl Tab {
             Self::Threads => "Threads",
             Self::Diffs => "Diffs & pull requests",
             Self::Simulators => "Simulators & devices",
-            Self::Secrets => "Secrets",
         })
     }
 
@@ -270,7 +266,6 @@ impl Tab {
             Self::Threads => CarbonIcon::ListBulleted,
             Self::Diffs => CarbonIcon::PullRequest,
             Self::Simulators => CarbonIcon::Mobile,
-            Self::Secrets => CarbonIcon::Password,
             Self::Labs => CarbonIcon::Idea,
             Self::About => CarbonIcon::Information,
         }
@@ -303,7 +298,6 @@ impl Tab {
             Self::Threads => "list",
             Self::Diffs => "pull-request",
             Self::Simulators => "mobile",
-            Self::Secrets => "password",
         }
     }
 
@@ -584,7 +578,6 @@ impl Tab {
                 "Pairing link",
                 "Other Macs",
             ],
-            Self::Secrets => &["Keychain", "1Password", "Secrets", "Tokens"],
             Self::Diagnostics => &[
                 "Maintenance",
                 "Build",

@@ -61,7 +61,6 @@ markdown.workspace = true
 sysinfo.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
-security-framework.workspace = true
 core-foundation.workspace = true
 core-foundation-sys.workspace = true
 
@@ -73,5 +72,5 @@ vergen-gitcl.workspace = true
 
 [features]
 # For the desk's tests: no home but a temporary one (`settings::home`), and
-# secrets kept in memory, never in the Keychain, as this crate's own tests.
+# secrets kept in memory, never on disk, as this crate's own tests.
 test = []

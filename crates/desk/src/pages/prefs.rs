@@ -427,7 +427,6 @@ impl Desk {
             Tab::Threads => self.threads_tab(query, faces, cx),
             Tab::Diffs => self.diffs_tab(query, faces, cx),
             Tab::Simulators => self.simulators_tab(query, faces, cx),
-            Tab::Secrets => self.secrets_tab(query, faces, cx),
             Tab::Appearance => self.appearance_tab(query, faces, cx),
             Tab::Keybindings => self.keybindings_tab(query, faces, cx),
             Tab::Voice => self.voice_tab(query, faces, cx),

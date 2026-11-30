@@ -79,13 +79,9 @@ impl Desk {
             } else {
                 TokenState::Missing
             };
-            let host_sub = match (cli_ver, has_token) {
-                (Some(v), _) => format!("{} · {v}", forge_domain(host)),
-                (None, true) => {
-                    crate::tr_with("%{domain} · Keychain", &[("domain", &forge_domain(host))])
-                        .to_string()
-                }
-                (None, false) => forge_domain(host).to_owned(),
+            let host_sub = match cli_ver {
+                Some(v) => format!("{} · {v}", forge_domain(host)),
+                None => forge_domain(host).to_owned(),
             };
             let texts = AccountRowTexts {
                 state: Rc::new(|t| {

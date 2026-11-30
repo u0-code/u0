@@ -131,7 +131,7 @@ impl Server {
     /// How to reach it, and the key to come in with.
     pub fn reach(&self) -> Result<(Way, Key), String> {
         let kept = crate::secrets::get(&account(&self.key))?
-            .ok_or("This Mac's key for it is not in the Keychain: pair again")?;
+            .ok_or("This Mac's key for it is missing: pair again")?;
         let way = Way {
             host: self.host.clone(),
             pin: self.pin.clone(),

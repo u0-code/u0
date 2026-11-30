@@ -374,7 +374,7 @@ impl Shared {
         let home = self.home.clone();
         let out = tokio::task::spawn_blocking(move || {
             let settings = crate::settings::Settings::load(&home).0;
-            let extra_env = crate::secrets::project_env(&home, &settings, Some(&dir));
+            let extra_env = crate::secrets::project_env(&settings, Some(&dir));
             std::process::Command::new("/bin/sh")
                 .args(["-c", &line, "u0"])
                 .args(values)

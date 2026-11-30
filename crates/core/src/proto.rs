@@ -478,16 +478,6 @@ pub enum Call {
     Forges,
     /// Check who is signed in to this forge, and list the forges again.
     CheckForge(crate::forge::Host),
-    /// Secret providers and named secret references on this machine.
-    Secrets,
-    /// Save or update a named secret reference, storing `value` in the
-    /// Keychain when applicable.
-    SetSecretRef {
-        entry: crate::secrets::SecretRef,
-        value: Option<String>,
-    },
-    /// Remove a named secret reference and any Keychain item for it.
-    DropSecretRef(String),
     /// The repositories `gh` can clone (`github::repos`).
     Repos,
     /// Open the terminal `id` in `dir`, running
@@ -802,9 +792,6 @@ impl Call {
             | Self::ResumeFlow(_)
             | Self::CancelFlow(_)
             | Self::CheckForge(_)
-            | Self::Secrets
-            | Self::SetSecretRef { .. }
-            | Self::DropSecretRef(_)
             | Self::NewToolsKey => return None,
         })
     }
@@ -1170,11 +1157,6 @@ pub enum Event {
     Tidied(String),
     /// What is known of each forge here.
     Forges(Vec<crate::forge::Seen>),
-    /// Secret providers and named secret references here.
-    Secrets {
-        providers: Vec<crate::secrets::SecretProvider>,
-        refs: Result<Vec<crate::secrets::SecretRef>, String>,
-    },
     /// The repositories `gh` listed for cloning.
     Repos(Result<Vec<crate::github::Repo>, String>),
     /// The terminal `id` opened, called what it is called in its tab, or
@@ -1249,10 +1231,6 @@ impl Event {
             | Self::Index(Err(_))
             | Self::Tasks(Err(_)) => Told::Same,
             Self::Settings(settings) => Told::As(Self::Settings(Box::new(settings.for_reader()))),
-            Self::Secrets { .. } => Told::As(Self::Secrets {
-                providers: Vec::new(),
-                refs: Ok(Vec::new()),
-            }),
             Self::Index(Ok(index)) => Told::As(Self::Index(Ok(store::Index {
                 sessions: (index.sessions.iter())
                     .filter(|m| roots.hold(&m.project))
@@ -1739,17 +1717,6 @@ mod tests {
             },
             Call::Forges,
             Call::CheckForge(crate::forge::Host::GitHub),
-            Call::Secrets,
-            Call::SetSecretRef {
-                entry: crate::secrets::SecretRef {
-                    name: "STRIPE_KEY".into(),
-                    source: crate::secrets::SecretSource::Keychain,
-                    reference: None,
-                    projects: vec![dir.clone()],
-                },
-                value: Some("sk_test".into()),
-            },
-            Call::DropSecretRef("STRIPE_KEY".into()),
             Call::Devices,
             Call::Device {
                 device: crate::devices::Device {
@@ -1948,20 +1915,6 @@ mod tests {
                 token: true,
                 login: Some("octocat".into()),
             }]),
-            Event::Secrets {
-                providers: vec![crate::secrets::SecretProvider {
-                    id: "keychain".into(),
-                    name: "macOS Keychain".into(),
-                    detail: "Built in".into(),
-                    connected: true,
-                }],
-                refs: Ok(vec![crate::secrets::SecretRef {
-                    name: "STRIPE_KEY".into(),
-                    source: crate::secrets::SecretSource::OnePassword,
-                    reference: Some("op://Dev/Stripe/key".into()),
-                    projects: vec![dir.clone()],
-                }]),
-            },
             Event::Repos(Ok(vec![crate::github::Repo {
                 name: "acme/u0".into(),
                 description: "app".into(),

@@ -21,7 +21,6 @@ pub(crate) mod pr;
 mod prefs;
 mod projects;
 mod scope;
-mod secrets;
 mod settings;
 mod simulators;
 mod snapshots;
@@ -114,10 +113,6 @@ pub struct Pages {
     /// What is known of each forge here, and a token of yours for each,
     /// as it is typed (by `forge::Host::ALL`).
     pub forges: Vec<crate::forge::Seen>,
-    /// Where the server shown reads secrets from, and its named references.
-    pub secret_providers: Vec<crate::secrets::SecretProvider>,
-    pub(super) secret_refs: Vec<crate::secrets::SecretRef>,
-    pub(super) secrets_error: Option<String>,
     pub tokens: [Entity<InputState>; 5],
     /// Themes of yours that did not read, each said.
     pub themes_refused: Vec<String>,
@@ -219,11 +214,6 @@ pub struct Pages {
     pub(super) otlp_input: Entity<InputState>,
     /// Devices subtab (`0 = This Mac, shared`, `1 = Macs this one controls`).
     pub(super) devices_subtab: u8,
-    /// Inline add-reference state in Settings › Secrets.
-    pub(super) secrets_adding: bool,
-    pub(super) secret_new_name: Entity<InputState>,
-    pub(super) secret_new_val: Entity<InputState>,
-    pub(super) secret_new_op: bool,
     /// Toggle for inline snooze presets editor in Settings › Threads.
     pub(super) threads_snooze_open: bool,
     /// Forge host whose token input is currently expanded in Source control.
@@ -451,7 +441,6 @@ impl Pages {
             }
         })
         .detach();
-        let secret_new_val = cx.new(|cx| InputState::new(window, cx).masked(true));
         Self {
             open: false,
             tab: Tab::General,
@@ -478,9 +467,6 @@ impl Pages {
             usage_host: None,
             scope: None,
             forges: Vec::new(),
-            secret_providers: Vec::new(),
-            secret_refs: Vec::new(),
-            secrets_error: None,
             themes_refused: Vec::new(),
             theme_search,
             vsx: None,
@@ -534,10 +520,6 @@ impl Pages {
             branch_template_input,
             otlp_input,
             devices_subtab: 0,
-            secrets_adding: false,
-            secret_new_name: field(window, cx),
-            secret_new_val,
-            secret_new_op: false,
             threads_snooze_open: false,
             hosts_editing: None,
             proj_adding_action: false,

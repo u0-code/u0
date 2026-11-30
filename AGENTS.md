@@ -176,7 +176,7 @@ crates/core/src/
   policy.rs     an organisation's policy (/etc/u0/policy.json): settings set as
                 defaults or locked; limits the server enforces
   policy/       profile: on a Mac, the policy a configuration profile forces (CFPreferences)
-  secrets.rs    what is kept secret: in the macOS Keychain, or a 1Password reference
+  secrets.rs    what is kept secret: in ~/.u0/secrets.json (0600), or a 1Password reference
   store.rs      sessions.json and each session's record; the writer thread
   tasks.rs      scheduled tasks: a prompt, its agent and project, its schedule (tasks.json)
   workflows.rs  workflows (your workflows/*.json): steps an agent, a command, a question;
@@ -207,7 +207,7 @@ crates/desk/src/
   hub/          agent (each agent's slot, as the desk sees it)
   sessions.rs   the sessions on the desk, by key and by the agent's id; what agents say of them
   macos.rs      what u0 asks of macOS: icon, badge, dictation, a notification's
-                sound, the Keychain
+                sound
   voice.rs      what you say, heard by gpui-kit's speech (the system's recognizer, on
                 this Mac alone): your dictionary, the fillers; text read aloud
   keys.rs       the window's actions and keys; ~/.u0/keybindings.json
@@ -333,8 +333,8 @@ telemetry/      the Cloudflare Worker the batches go to (D1), deployed with `cf 
   when `POST /hook/<token>` reaches the link's listener (and its tunnel),
   what it sent put where the prompt says `{{body}}`, `{{body.<a>.<b>}}`,
   `{{header.<name>}}`, marked as data from outside. A hook is
-  `signed` unless you turn it off (HMAC-SHA256 of the body, its secret `hook/<token>` in the
-  Keychain; else 401), hold `only` rules (`at` is one of `is`; else 204),
+  `signed` unless you turn it off (HMAC-SHA256 of the body, its secret `hook/<token>` in
+  `secrets.json`; else 401), hold `only` rules (`at` is one of `is`; else 204),
   and runs each delivery its sender names, and each signed body (by its
   SHA-256), once (200 again): what was heard is kept a month in
   `~/.u0/heard.json` (`tasks::Heard`), so a restart forgets none;
@@ -347,12 +347,11 @@ telemetry/      the Cloudflare Worker the batches go to (D1), deployed with `cf 
   workflows so. Workflows are your JSON files in
   `~/.u0/workflows/`, read as they are listed or started; their runs
   are the server's, in `~/.u0/runs.json`.
-- A secret (an agent's variable marked so, a forge's token, a named secret
-  reference's typed value under `ref/<name>`) is kept in the
-  macOS Keychain under the service `u0 <home>`, never in a file (the
-  server's TLS certificate and key for a network too, `share/tls`);
-  `settings.json` and `~/.u0/secrets.json` (project-scoped secret
-  references, `deny_unknown_fields`) name them or `op://` pointers only.
+- A secret (an agent's variable marked so, a project secret env var under
+  `ref/<name>`, a forge's token, a paired server's private key, a webhook
+  secret, the server's TLS certificate and key `share/tls`, or the MCP key
+  `mcp/key`) is kept in `~/.u0/secrets.json` (mode 0600, written atomically);
+  `settings.json` names them or `op://` pointers only.
 - `~/.u0/devices.json` (on the server) holds the devices paired and
   how u0 is shared (listening, on which port: the same at each start;
   where another program holds it, the window's server with no named
@@ -500,9 +499,8 @@ telemetry/      the Cloudflare Worker the batches go to (D1), deployed with `cf 
 - Never point a test or experiment at `~/.u0`: set `U0_HOME` to a
   temporary directory.
 - Two u0s on one machine each take a `U0_HOME` of their own, and
-  a `port` of their own in its `devices.json` (4317 unless set). A test
-  of the Keychain uses a service of its own and removes what it kept;
-  the unit tests keep secrets in memory, never in the Keychain, and
+  a `port` of their own in its `devices.json` (4317 unless set). The unit
+  tests keep secrets in memory, never on disk, and
   have no home but a temporary `U0_HOME` (`settings::home` panics
   otherwise). The desk's tests get both by building `u0-core` with its
   feature `test`.

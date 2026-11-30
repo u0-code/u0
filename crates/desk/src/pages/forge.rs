@@ -1001,7 +1001,7 @@ impl Desk {
                                 .variant(AlertVariant::Info)
                                 .title(crate::tr("Only what is public"))
                                 .description(crate::tr_with(
-                                    "%{project} is private; add a %{host} token (kept in the Keychain).",
+                                    "%{project} is private; add a %{host} token.",
                                     &[("host", &host_name), ("project", &project)],
                                 )),
                         )
@@ -1012,12 +1012,14 @@ impl Desk {
                             )
                             .variant(ButtonVariant::Ghost)
                             .size(ButtonSize::Sm)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if let Some(h) = host {
-                                    this.set_settings_host(h);
-                                }
-                                this.open_tab(crate::pages::Tab::SourceControl, window, cx);
-                            })),
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    if let Some(h) = host {
+                                        this.set_settings_host(h);
+                                    }
+                                    this.open_tab(crate::pages::Tab::SourceControl, window, cx);
+                                },
+                            )),
                         ),
                 )
             }

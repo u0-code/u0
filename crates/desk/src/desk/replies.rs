@@ -678,21 +678,6 @@ impl Desk {
                     self.pages.forges = seen;
                 }
             }
-            Event::Secrets { providers, refs } => {
-                if host == self.pages.on {
-                    self.pages.secret_providers = providers;
-                    match refs {
-                        Ok(list) => {
-                            self.pages.secret_refs = list;
-                            self.pages.secrets_error = None;
-                        }
-                        Err(e) => {
-                            self.pages.secret_refs.clear();
-                            self.pages.secrets_error = Some(e);
-                        }
-                    }
-                }
-            }
             Event::Devices {
                 found,
                 missing,
@@ -1216,7 +1201,6 @@ impl Desk {
             Event::Sizes(_)
                 | Event::Tidied(_)
                 | Event::Forges(_)
-                | Event::Secrets { .. }
                 | Event::Weighed { .. }
                 | Event::Troubles(_)
                 | Event::Shared(_)

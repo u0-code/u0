@@ -997,59 +997,19 @@ impl Desk {
                                 .unwrap_or(&key)
                                 .to_owned();
                             if !var.value.is_empty() && !var.value.chars().all(|c| c == '•') {
-                                let trimmed = var.value.trim();
                                 let cache_key = (dir.host.0, dir.folder.clone(), sec_name.clone());
                                 if this.pages.proj_sent_secrets.get(&cache_key) != Some(&var.value)
                                 {
                                     this.pages
                                         .proj_sent_secrets
                                         .insert(cache_key, var.value.clone());
-                                    let existing = this
-                                        .pages
-                                        .secret_refs
-                                        .iter()
-                                        .find(|r| r.name == sec_name)
-                                        .cloned();
-                                    let projects = match existing {
-                                        Some(r) if r.projects.is_empty() => Vec::new(),
-                                        Some(mut r) => {
-                                            if !r.projects.contains(&dir.folder) {
-                                                r.projects.push(dir.folder.clone());
-                                            }
-                                            r.projects
-                                        }
-                                        None => vec![dir.folder.clone()],
-                                    };
-                                    let (source, reference, value) = if trimmed.starts_with("op://")
-                                    {
-                                        (
-                                            crate::secrets::SecretSource::OnePassword,
-                                            Some(trimmed.to_owned()),
-                                            None,
-                                        )
-                                    } else {
-                                        (
-                                            crate::secrets::SecretSource::Plain,
-                                            None,
-                                            Some(var.value.clone()),
-                                        )
-                                    };
-                                    let entry = crate::secrets::SecretRef {
-                                        name: sec_name.clone(),
-                                        source,
-                                        reference,
-                                        projects,
-                                    };
-                                    match this
-                                        .pages
-                                        .secret_refs
-                                        .iter_mut()
-                                        .find(|r| r.name == sec_name)
-                                    {
-                                        Some(r) => *r = entry.clone(),
-                                        None => this.pages.secret_refs.push(entry.clone()),
-                                    }
-                                    this.call(dir.host, Call::SetSecretRef { entry, value });
+                                    this.call(
+                                        dir.host,
+                                        Call::Secret {
+                                            account: crate::secrets::ref_account(&sec_name),
+                                            value: Some(var.value.clone()),
+                                        },
+                                    );
                                 }
                             }
                             format!("secret:{sec_name}")
@@ -1090,7 +1050,7 @@ impl Desk {
             )],
         )
         .description(crate::tr(
-            "Given to agents and actions in this project. A secret is a reference to an entry in Secrets, never a value stored here.",
+            "Given to agents and actions in this project. Secret values are stored locally in secrets.json.",
         ))
     }
 

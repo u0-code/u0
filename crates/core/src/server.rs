@@ -205,15 +205,9 @@ impl Shared {
     ) -> Result<(Arc<Agent>, Started), Error> {
         crate::policy::allows(crate::policy::Limit::Agent(agent))
             .map_err(|why| Error::internal_error().data(why))?;
-        let (of, home) = (agent.to_owned(), self.home.clone());
-        // Read from the Keychain, or 1Password, which may ask you first.
-        let vars = tokio::task::spawn_blocking(move || -> Result<Vec<(String, String)>, String> {
-            let settings = crate::settings::Settings::load(&home).0;
-            let mut all = crate::secrets::project_env(&home, &settings, None);
-            all.extend(crate::secrets::env(&of, &env)?);
-            Ok(all)
-        })
-        .await;
+        let of = agent.to_owned();
+        // Read secret values from `secrets.json` (or 1Password `op://`).
+        let vars = tokio::task::spawn_blocking(move || crate::secrets::env(&of, &env)).await;
         launch.env.extend(
             vars.expect("the variables read")
                 .map_err(|why| Error::internal_error().data(why))?,
@@ -487,9 +481,9 @@ impl Server {
             } => self.start(&entry, command.as_deref(), &env),
             Call::Secret { account, value } => self.off(move || {
                 Event::Notice(match crate::secrets::set(&account, value.as_deref()) {
-                    Ok(()) if value.is_some() => Ok("Kept in the Keychain".into()),
-                    Ok(()) => Ok("Taken out of the Keychain".into()),
-                    Err(e) => Err(("The Keychain refused it".into(), e)),
+                    Ok(()) if value.is_some() => Ok("Secret saved".into()),
+                    Ok(()) => Ok("Secret removed".into()),
+                    Err(e) => Err(("Couldn't save secret".into(), e)),
                 })
             }),
             Call::Stop { agent } => self.stop(&agent),
@@ -1051,43 +1045,6 @@ impl Server {
                         )))),
                     }
                     Event::Forges(list)
-                });
-            }
-            Call::Secrets => {
-                let home = self.shared.home.clone();
-                self.off(move || Event::Secrets {
-                    providers: crate::secrets::providers(),
-                    refs: crate::secrets::load_refs(&home),
-                });
-            }
-            Call::SetSecretRef { entry, value } => {
-                let (home, send) = (self.shared.home.clone(), self.shared.send.clone());
-                self.off(move || {
-                    if let Err(why) = crate::secrets::set_ref(&home, entry, value.as_deref()) {
-                        send(Event::Notice(Err((
-                            "Couldn't save secret reference".into(),
-                            why,
-                        ))));
-                    }
-                    Event::Secrets {
-                        providers: crate::secrets::providers(),
-                        refs: crate::secrets::load_refs(&home),
-                    }
-                });
-            }
-            Call::DropSecretRef(name) => {
-                let (home, send) = (self.shared.home.clone(), self.shared.send.clone());
-                self.off(move || {
-                    if let Err(why) = crate::secrets::drop_ref(&home, &name) {
-                        send(Event::Notice(Err((
-                            "Couldn't remove secret reference".into(),
-                            why,
-                        ))));
-                    }
-                    Event::Secrets {
-                        providers: crate::secrets::providers(),
-                        refs: crate::secrets::load_refs(&home),
-                    }
                 });
             }
             Call::Repos => {

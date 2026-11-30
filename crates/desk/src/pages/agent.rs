@@ -165,18 +165,13 @@ impl Desk {
                         .any(|acct| self.name_of(acct).to_lowercase().contains(q))
             }
             "vars" => {
-                has_term(&[
-                    "Variables",
-                    "Environment",
-                    "Secret",
-                    "Keychain",
-                    "1Password",
-                ]) || settings
-                    .env
-                    .get(id)
-                    .into_iter()
-                    .flatten()
-                    .any(|(k, _)| k.to_lowercase().contains(q))
+                has_term(&["Variables", "Environment", "Secret", "1Password"])
+                    || settings
+                        .env
+                        .get(id)
+                        .into_iter()
+                        .flatten()
+                        .any(|(k, _)| k.to_lowercase().contains(q))
             }
             "tools" => has_term(&["u0's tools", "Give its threads u0's tools", "MCP", "tools"]),
             "command" => {
@@ -903,7 +898,7 @@ impl Desk {
         };
         let held = self.held("env");
         let mut section = SettingsSection::new(crate::tr("Variables")).description(crate::tr(
-            "Set in the agent's environment as it starts. A secret one is kept in the macOS Keychain, never in u0's files; a value may be a 1Password reference, read by op as it starts.",
+            "Set in the agent's environment as it starts. Secret values are stored locally in secrets.json; a value may also be a 1Password reference read by op.",
         ));
         if let Some(by) = managed(host, faces, "env") {
             section = section.action(by);
