@@ -478,8 +478,48 @@ impl Desk {
         }
     }
 
+    fn goes_with_deleted(&self, mut cur: u64, deleting: &[u64]) -> bool {
+        let mut depth = 0usize;
+        loop {
+            if deleting.contains(&cur) || self.deleting(cur) {
+                return true;
+            }
+            depth += 1;
+            if depth > self.sessions.all.len() {
+                return false;
+            }
+            let Some(s) = self.sessions.at(cur) else {
+                return false;
+            };
+            let Some(up) = s.parent.or_else(|| s.beside.map(|(up, _)| up)) else {
+                return false;
+            };
+            cur = up;
+        }
+    }
+
+    /// Whether any session or active workflow run on `host` is currently running
+    /// inside `wt_path`.
+    pub(crate) fn worktree_busy(&self, host: hub::Host, wt_path: &std::path::Path) -> bool {
+        let session_busy = self.sessions.all.iter().any(|o| {
+            o.host == host
+                && matches!(o.state, State::Working | State::Opening)
+                && (o.meta.folder.starts_with(wt_path)
+                    || o.meta.worktree.as_ref().is_some_and(|w| w.path == wt_path))
+        });
+        let flow_busy = host == self.flows_host()
+            && self
+                .flows
+                .runs
+                .iter()
+                .flatten()
+                .any(|r| !r.over() && r.worktree.as_ref().is_some_and(|w| w.path == wt_path));
+        session_busy || flow_busy
+    }
+
     /// Whether `wt_path` on `host` has no other non-deleting session or active
-    /// workflow run working inside it once `deleting` are removed.
+    /// workflow run working inside it once `deleting` (and their subagents /
+    /// side chats) are removed.
     pub(crate) fn worktree_removable_on_delete(
         &self,
         host: hub::Host,
@@ -488,8 +528,7 @@ impl Desk {
     ) -> bool {
         let used_by_session = self.sessions.all.iter().any(|o| {
             o.host == host
-                && !deleting.contains(&o.key)
-                && !self.deleting(o.key)
+                && !self.goes_with_deleted(o.key, deleting)
                 && (o.meta.folder.starts_with(wt_path)
                     || o.meta.worktree.as_ref().is_some_and(|w| w.path == wt_path))
         });
@@ -1046,6 +1085,7 @@ impl Desk {
     }
 
     fn branch(&mut self, key: u64, upto: Option<(usize, MessageId)>, cx: &mut Context<Self>) {
+        self.ensure_session_read(key);
         let Some((host, agent)) = (self.sessions.at(key)).map(|s| (s.host, s.meta.agent.clone()))
         else {
             return;
@@ -1109,10 +1149,15 @@ impl Desk {
             }
         };
         let end = at.unwrap_or(origin.items.len());
-        let yours = origin.items[..end]
-            .iter()
-            .filter(|i| matches!(i, Item::You(_)))
-            .count();
+        let unrecorded_whole = at.is_none() && !origin.recorded && origin.items.is_empty();
+        let yours = if unrecorded_whole {
+            usize::MAX
+        } else {
+            origin.items[..end]
+                .iter()
+                .filter(|i| matches!(i, Item::You(_)))
+                .count()
+        };
         // Taken back to a message: the branch is the session now, in its
         // place; the old one is archived.
         let rewound = self.rewinding.take_if(|k| *k == from).is_some();
@@ -1153,6 +1198,10 @@ impl Desk {
         s.modes = r.modes;
         s.options = r.config_options.unwrap_or_default();
         s.state = State::Idle;
+        s.cancel_pending();
+        if unrecorded_whole {
+            self.ensure_session_read(from);
+        }
         // Its record: the origin's, with what is not yet written, up to
         // where it was branched off (side chats are ephemeral, not recorded).
         if !side && let Some(id) = origin.meta.id {

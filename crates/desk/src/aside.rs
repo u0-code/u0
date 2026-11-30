@@ -58,7 +58,7 @@ use crate::{
     desk::{Desk, TOPBAR, draggable},
     fonts::Faces,
     proto::Call,
-    session::{Item, Session, State},
+    session::{Item, Session},
     settings::Detail,
     theme, thread, ui,
     usage::Use,
@@ -1352,8 +1352,8 @@ impl Desk {
         }
 
         if let Some(wt) = &s.meta.worktree {
-            let removable = !self.is_read_only_host(s.host)
-                && !matches!(s.state, State::Working | State::Opening);
+            let removable =
+                !self.is_read_only_host(s.host) && !self.worktree_busy(s.host, &wt.path);
             let wt_for_click = wt.clone();
             let desk = cx.entity();
             let base = s

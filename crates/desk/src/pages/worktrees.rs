@@ -382,9 +382,16 @@ impl Desk {
                 )
                 .into_any_element()
         } else {
-            let lookup: Vec<(String, crate::git::Worktree, u64)> = items
+            let lookup: Vec<(String, crate::git::Worktree, u64, bool)> = items
                 .iter()
-                .map(|(wt, key, ..)| (wt.path.display().to_string(), wt.clone(), *key))
+                .map(|(wt, key, ..)| {
+                    (
+                        wt.path.display().to_string(),
+                        wt.clone(),
+                        *key,
+                        self.worktree_busy(on, &wt.path),
+                    )
+                })
                 .collect();
             let rows: Vec<DataTableRow> = items
                 .into_iter()
@@ -413,7 +420,8 @@ impl Desk {
                         let found = lookup_single
                             .iter()
                             .find(|(id, ..)| *id == row_id)
-                            .map(|(_, wt, k)| (wt.clone(), *k));
+                            .map(|(_, wt, k, busy)| (wt.clone(), *k, *busy));
+                        let busy = found.as_ref().is_some_and(|(_, _, b)| *b);
                         let d = desk_single.clone();
                         CarbonButton::new(
                             SharedString::from(format!("wt-rm-{}", row.id)),
@@ -421,9 +429,9 @@ impl Desk {
                         )
                         .variant(ButtonVariant::Ghost)
                         .size(ButtonSize::Sm)
-                        .disabled(offline)
+                        .disabled(offline || busy)
                         .on_click(move |_, _, cx| {
-                            if let Some((wt, key)) = found.clone() {
+                            if let Some((wt, key, _)) = found.clone() {
                                 d.update(cx, |this, cx| {
                                     this.remove_checkout(wt, key);
                                     cx.notify();
@@ -457,7 +465,7 @@ impl Desk {
                                 lookup
                                     .iter()
                                     .find(|(k, ..)| k == id.as_ref())
-                                    .map(|(_, wt, key)| (wt.clone(), *key))
+                                    .map(|(_, wt, key, _)| (wt.clone(), *key))
                             })
                             .collect();
                         desk_batch.update(cx, |this, cx| {

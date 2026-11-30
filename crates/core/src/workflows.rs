@@ -290,6 +290,7 @@ fn read(path: &Path, name: String) -> Result<Workflow, (String, String)> {
 
 /// The workflow `name` in `home`.
 pub fn find(home: &Path, name: &str) -> Result<Workflow, String> {
+    valid_flow_name(name)?;
     read(&folder(home).join(format!("{name}.json")), name.to_owned()).map_err(|(_, why)| why)
 }
 

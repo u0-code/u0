@@ -1060,15 +1060,37 @@ impl Desk {
             }
             Event::Record { key, events } => {
                 self.record_read(key, events);
-                if let Some((title, body)) = self
+                if let Some((
+                    origin_host,
+                    origin_id,
+                    title,
+                    body,
+                    origin_items,
+                    origin_marks,
+                    origin_plan,
+                )) = self
                     .sessions
                     .at(key)
                     .filter(|s| !s.items.is_empty())
-                    .map(|s| (s.meta.title.clone(), super::mention::said_in(s)))
+                    .map(|s| {
+                        (
+                            s.host,
+                            s.meta.id.as_ref().map(|id| id.0.to_string()),
+                            s.meta.title.clone(),
+                            super::mention::said_in(s),
+                            s.items.clone(),
+                            s.marks.clone(),
+                            s.plan.clone(),
+                        )
+                    })
                 {
                     let uri = format!("u0://session/{key}");
                     let full = format!("The thread “{title}”:\n\n{body}");
+                    let added = origin_items.len();
                     for sess in &mut self.sessions.all {
+                        if sess.key == key {
+                            continue;
+                        }
                         for block in &mut sess.attached {
                             if let agent_client_protocol::v1::schema::ContentBlock::Resource(r) =
                                 block
@@ -1077,6 +1099,27 @@ impl Desk {
                             {
                                 t.text.clone_from(&full);
                             }
+                        }
+                        if sess.beside == Some((key, 0)) {
+                            sess.items.splice(0..0, origin_items.clone());
+                            for (idx, _) in &mut sess.marks {
+                                *idx += added;
+                            }
+                            sess.marks.splice(0..0, origin_marks.clone());
+                            sess.beside = Some((key, added));
+                            sess.cancel_pending();
+                        } else if sess.beside.is_none()
+                            && sess.host == origin_host
+                            && origin_id.is_some()
+                            && sess.meta.from == origin_id
+                            && sess.items.is_empty()
+                        {
+                            sess.items.clone_from(&origin_items);
+                            sess.marks.clone_from(&origin_marks);
+                            if sess.plan.is_none() {
+                                sess.plan.clone_from(&origin_plan);
+                            }
+                            sess.cancel_pending();
                         }
                     }
                 }
@@ -1104,8 +1147,7 @@ impl Desk {
     /// unread if you looked elsewhere, you are told as you asked, and what
     /// was said meanwhile goes now.
     pub(super) fn turn_over(&mut self, key: u64, ok: bool, cx: &mut Context<Self>) {
-        let away = self.current != Some(key)
-            && !(self.panes.right && self.surface() == Some(super::Surface::Side(key)));
+        let away = !self.session_on_screen(key);
         let behind = self.behind;
         if let Some(s) = self.sessions.at_mut(key) {
             // Kept, so the list says so before its record is read back.
@@ -1542,6 +1584,7 @@ impl Desk {
         if self.settings.announcements != crate::settings::Announcements::Off {
             crate::macos::announce(&format!("{name}: {}", crate::tr("Asks before it goes on")));
         }
+        let away = !self.session_on_screen(key);
         if !self.settings.notify_on.asks {
             // Not told, as you asked.
         } else if self.behind {
@@ -1550,7 +1593,7 @@ impl Desk {
                 format!("{name} · {title}"),
                 &crate::tr("Asks before it goes on"),
             );
-        } else if self.current != Some(key) {
+        } else if away {
             self.done(
                 crate::tr_with(
                     "%{name} asks before it goes on in “%{title}”",
@@ -1559,10 +1602,15 @@ impl Desk {
                 Some(super::notices::Way::Asks(key)),
             );
         }
-        if self.current != Some(key)
+        if (away || self.behind)
             && let Some(s) = self.sessions.at_mut(key)
+            && !s.meta.flags.unread
         {
+            let host = s.host;
             s.meta.flags.unread = true;
+            if !self.is_read_only_host(host) {
+                self.save_index();
+            }
         }
     }
 

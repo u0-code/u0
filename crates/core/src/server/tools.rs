@@ -1847,4 +1847,49 @@ esac; done"#;
             );
         }
     }
+
+    #[test]
+    fn start_workflow_refuses_when_missing_or_disabled_before_prompting_permission() {
+        let home = tempfile::tempdir().unwrap();
+        let project = home.path().join("p");
+        std::fs::create_dir_all(&project).unwrap();
+        let (_server, rx, mut client) = in_session(home.path(), &project);
+
+        client.call(
+            "start_workflow",
+            &json!({"workflow": "missing", "input": ""}),
+        );
+        let (msg, failed) = client.result();
+        assert!(failed && !msg.is_empty(), "{msg}");
+
+        client.call(
+            "start_workflow",
+            &json!({"workflow": "../settings", "input": ""}),
+        );
+        let (msg, failed) = client.result();
+        assert!(failed && msg.contains("plain file stem"), "{msg}");
+
+        std::fs::write(
+            home.path().join("settings.json"),
+            json!({"workflows_enabled": false}).to_string(),
+        )
+        .unwrap();
+        client.call(
+            "start_workflow",
+            &json!({"workflow": "missing", "input": ""}),
+        );
+        let (msg, failed) = client.result();
+        assert!(failed && msg.contains("Settings › Workflows"), "{msg}");
+
+        while let Ok(ev) = rx.try_recv() {
+            assert!(
+                !matches!(
+                    &ev,
+                    Event::Said { event, .. }
+                        if matches!(event.as_ref(), acp::Event::Permission { .. })
+                ),
+                "unexpected permission prompt: {ev:?}"
+            );
+        }
+    }
 }

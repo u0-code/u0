@@ -973,25 +973,37 @@ impl Server {
                 key,
             } => {
                 if let crate::repo::GitAction::RemoveWorktree { worktree: wt, .. } = &action {
-                    let run_uses =
-                        (self.shared.runs.lock().expect("runs").as_ref()).is_ok_and(|runs| {
-                            runs.runs.iter().any(|r| {
-                                !r.over()
-                                    && r.worktree.as_ref().is_some_and(|w| {
-                                        w.path.starts_with(&wt.path)
-                                            || wt.path.starts_with(&w.path)
-                                            || w.repos.iter().any(|s| {
-                                                s.path.starts_with(&wt.path)
-                                                    || wt.path.starts_with(&s.path)
-                                            })
-                                    })
+                    let wt_matches = |w: &git::Worktree| {
+                        w.path.starts_with(&wt.path)
+                            || wt.path.starts_with(&w.path)
+                            || w.repos.iter().any(|s| {
+                                s.path.starts_with(&wt.path) || wt.path.starts_with(&s.path)
+                            })
+                    };
+                    let session_busy = (self.shared.index.lock().expect("index").as_ref())
+                        .is_ok_and(|idx| {
+                            idx.sessions.iter().any(|m| {
+                                m.id.as_ref()
+                                    .is_some_and(|id| self.shared.happened.busy(&m.agent, id))
+                                    && (m.folder.starts_with(&wt.path)
+                                        || m.worktree.as_ref().is_some_and(wt_matches))
                             })
                         });
-                    if run_uses {
+                    let run_uses =
+                        (self.shared.runs.lock().expect("runs").as_ref()).is_ok_and(|runs| {
+                            runs.runs
+                                .iter()
+                                .any(|r| !r.over() && r.worktree.as_ref().is_some_and(wt_matches))
+                        });
+                    if session_busy || run_uses {
                         (self.shared.send)(Event::Git {
                             key,
                             action,
-                            result: Err("An active workflow run works in this worktree.".into()),
+                            result: Err(if session_busy {
+                                "An active turn works in this worktree.".into()
+                            } else {
+                                "An active workflow run works in this worktree.".into()
+                            }),
                         });
                         return;
                     }

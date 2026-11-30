@@ -392,6 +392,14 @@ impl Desk {
             }
         }
         let (host, dir) = (s.host, s.git_dir().unwrap_or_else(|| s.meta.folder.clone()));
+        if let crate::repo::GitAction::RemoveWorktree {
+            worktree,
+            force: false,
+        } = &action
+            && self.worktree_busy(host, &worktree.path)
+        {
+            return;
+        }
         let prefix = self.branch_prefix(s);
         let sub_prefix = s.subrepo_prefix();
         let left_out: Vec<String> = s

@@ -415,14 +415,18 @@ impl Desk {
                 CarbonButton::new("script-save", crate::tr("Save"))
                     .variant(ButtonVariant::Primary)
                     .size(ButtonSize::Sm)
-                    .on_click(cx.listener(|this, _, _, cx| this.save_script(true, cx))),
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.save_script(true, window, cx)),
+                    ),
             );
         if w.at.is_some() {
             form = form.child(
                 CarbonButton::new("script-delete", crate::tr("Delete"))
                     .variant(ButtonVariant::Ghost)
                     .size(ButtonSize::Sm)
-                    .on_click(cx.listener(|this, _, _, cx| this.save_script(false, cx))),
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.save_script(false, window, cx)),
+                    ),
             );
         }
         Some(
@@ -430,9 +434,8 @@ impl Desk {
                 CarbonButton::new("script-cancel", crate::tr("Cancel"))
                     .variant(ButtonVariant::Ghost)
                     .size(ButtonSize::Sm)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.drawer.writing = None;
-                        cx.notify();
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.close_script_form(window, cx);
                     })),
             ),
         )

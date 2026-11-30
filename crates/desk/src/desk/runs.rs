@@ -908,9 +908,28 @@ impl Desk {
         cx.notify();
     }
 
+    /// Close the inline script form and restore focus to the drawer or composer
+    /// if a script input field held focus.
+    pub(crate) fn close_script_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.drawer.writing.take().is_none() {
+            return;
+        }
+        let form_focused = self.drawer.name.focus_handle(cx).is_focused(window)
+            || self.drawer.command.focus_handle(cx).is_focused(window)
+            || self.drawer.preview.focus_handle(cx).is_focused(window);
+        if form_focused {
+            if self.drawer.open {
+                window.focus(&self.drawer.focus, cx);
+            } else if self.has_writable_composer() {
+                window.focus(&self.composer.input.focus_handle(cx), cx);
+            }
+        }
+        cx.notify();
+    }
+
     /// Keep the script being written in `u0.json`, or (`keep` false)
     /// take it away.
-    pub fn save_script(&mut self, keep: bool, cx: &mut Context<Self>) {
+    pub fn save_script(&mut self, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(w) = self.drawer.writing else {
             return;
         };
@@ -919,8 +938,7 @@ impl Desk {
             .filter(|s| s.key == w.key && !s.meta.folder.as_os_str().is_empty())
             .map(|s| (s.host, s.key, s.meta.folder.clone()))
         else {
-            self.drawer.writing = None;
-            cx.notify();
+            self.close_script_form(window, cx);
             return;
         };
         let preview = self.drawer.preview.read(cx).value().trim().to_owned();
@@ -941,7 +959,6 @@ impl Desk {
             cx.notify();
             return;
         }
-        self.drawer.writing = None;
         let call = Call::SaveScript {
             dir,
             at: w.at,
@@ -949,7 +966,7 @@ impl Desk {
             key,
         };
         self.call(host, call);
-        cx.notify();
+        self.close_script_form(window, cx);
     }
 
     /// Fit the terminal `id` to its pane as laid out: `cols` by `rows`.

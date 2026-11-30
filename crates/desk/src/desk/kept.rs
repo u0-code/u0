@@ -282,6 +282,9 @@ impl Desk {
         .and_then(|slot| slot.probe.as_ref());
         match self.sessions.read_back(key, events, probe) {
             Read::Replayed => {
+                if let Some(s) = self.sessions.at_mut(key) {
+                    s.cancel_pending();
+                }
                 self.place(key);
                 // A record from before its index named its subagents names them.
                 self.subagents_back(key);

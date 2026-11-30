@@ -77,6 +77,14 @@ impl Tools {
         &self,
         Parameters(ask): Parameters<StartWorkflow>,
     ) -> Result<String, String> {
+        self.session().ok_or(super::OUTSIDE)?;
+        if !crate::settings::Settings::load(&self.shared.home)
+            .0
+            .workflows_enabled
+        {
+            return Err("Workflows are turned off in Settings › Workflows.".into());
+        }
+        crate::workflows::find(&self.shared.home, &ask.workflow)?;
         // What its steps are given, whole: you allow a run on it.
         let title = if ask.input.is_empty() {
             format!("Run the workflow “{}” with no input", ask.workflow)

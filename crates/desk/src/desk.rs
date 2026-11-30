@@ -1203,6 +1203,35 @@ impl Desk {
         }
     }
 
+    /// Whether the session `key` is currently visible in a thread or side-chat
+    /// pane (not covered by Settings, another page, or a widened right column).
+    pub(crate) fn session_on_screen(&self, key: u64) -> bool {
+        if self.pages.open || self.page != Page::Thread {
+            return false;
+        }
+        if self.panes.right && self.surface() == Some(Surface::Side(key)) {
+            return true;
+        }
+        if self.panes.whole && self.panes.right {
+            return false;
+        }
+        self.current == Some(key) || self.split.is_some_and(|sp| sp.other == key)
+    }
+
+    /// Clear `unread` and any expired `snoozed` timestamp when `key` is shown.
+    pub(crate) fn mark_session_seen(&mut self, key: u64) {
+        if let Some(s) = self.sessions.at_mut(key)
+            && (s.meta.flags.unread || lists::woke(s))
+        {
+            let host = s.host;
+            s.meta.flags.unread = false;
+            s.meta.flags.snoozed = None;
+            if !self.is_read_only_host(host) {
+                self.save_index();
+            }
+        }
+    }
+
     /// Focus `key` without breaking an active split pane when `key` is
     /// `split.other`.
     pub(crate) fn focus_session(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
@@ -1215,6 +1244,8 @@ impl Desk {
         if self.current == Some(key) {
             self.page = Page::Thread;
             self.popup = Popup::Closed;
+            self.panes.whole = false;
+            self.mark_session_seen(key);
             cx.notify();
         } else if self.split.is_some_and(|sp| sp.other == key) {
             self.focus_split_other(window, cx);
@@ -1264,7 +1295,6 @@ impl Desk {
             self.drop_queue_edit(cx);
             self.swap_drafts(self.current, key);
             self.reset_review_draft();
-            self.panes.whole = false;
             self.drawer.writing = None;
             self.review.pending_clear_message = false;
             self.review
@@ -1276,20 +1306,12 @@ impl Desk {
         if self.sessions.at(key).is_some_and(|s| s.parent.is_some()) {
             self.tabs.insert(key, true);
         }
+        self.panes.whole = false;
         self.page = Page::Thread;
         self.popup = Popup::Closed;
         self.close_settings(window, cx);
         // Looked at: read, and no longer just woken.
-        if let Some(s) = self.sessions.at_mut(key)
-            && (s.meta.flags.unread || lists::woke(s))
-        {
-            let host = s.host;
-            s.meta.flags.unread = false;
-            s.meta.flags.snoozed = None;
-            if !self.is_read_only_host(host) {
-                self.save_index();
-            }
-        }
+        self.mark_session_seen(key);
         self.refresh_git(key);
         // Its branch read again: it may have changed since it ran.
         self.look(key);
@@ -2073,6 +2095,8 @@ impl Desk {
             cx.notify();
         } else if self.pages.open {
             self.close_settings(window, cx);
+        } else if self.drawer.open && self.drawer.writing.is_some() {
+            self.close_script_form(window, cx);
         } else if self.find.open && self.page == Page::Thread {
             self.toggle_find(window, cx);
         } else if self.panes.whole && self.page == Page::Thread {
@@ -2155,10 +2179,15 @@ impl Desk {
     /// Close the menu open; the keys its search had go back to the
     /// composer.
     pub(crate) fn close_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let had_popup_focus = self.menu_search.focus_handle(cx).is_focused(window)
+            || self.composer.later_when.focus_handle(cx).is_focused(window);
         self.popup = Popup::Closed;
         self.menu_search
             .update(cx, |i, cx| i.set_value("", window, cx));
-        if self.menu_search.focus_handle(cx).is_focused(window) && self.has_writable_composer() {
+        self.composer
+            .later_when
+            .update(cx, |i, cx| i.set_value("", window, cx));
+        if had_popup_focus && self.has_writable_composer() {
             window.focus(&self.composer.input.focus_handle(cx), cx);
         }
         cx.notify();

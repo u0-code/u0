@@ -228,6 +228,9 @@ impl Desk {
         else {
             return;
         };
+        if self.worktree_busy(host, &wt.path) {
+            return;
+        }
         self.remove_checkout_on(host, prefix, wt, false, key);
     }
 

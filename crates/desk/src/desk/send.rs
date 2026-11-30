@@ -110,8 +110,13 @@ impl Desk {
             return;
         }
         self.put_line("", window, cx);
-        self.popup = Popup::Closed;
-        cx.notify();
+        self.close_popup(window, cx);
+        if self.has_writable_composer() {
+            window.focus(
+                &gpui::Focusable::focus_handle(self.composer.input.read(cx), cx),
+                cx,
+            );
+        }
     }
 
     /// Say `text` in the session `key` when `when` says: a scheduled task
